@@ -302,8 +302,8 @@ in
           local probe_exit=0
           # The probe separates the local validator verdict from the encrypted
           # transport, so a slow or unreachable DoT upstream can never masquerade
-          # as a signature error. Each TLS exchange has a 5s total deadline,
-          # in addition to the 8s local query; the first usable upstream wins.
+          # as a signature error. The 8s local query runs alongside the TLS
+          # checks, which try configured upstreams with a 5s deadline each.
           dot_result=$(NETSEC_DOT_PROBE_UPSTREAMS=${lib.escapeShellArg dotProbeUpstreams} \
             ${pkgs.python3}/bin/python3 ${./dnssec_probe.py} ${toString port.unbound}) || probe_exit=$?
           # A failed helper must not break state publication or look secure.

@@ -38,7 +38,7 @@ regular_map() {
   [[ -f "$1" && ! -L "$1" && -w "$1" ]] && [[ "$(yq 'tag' "$1" 2>/dev/null)" == '!!map' ]]
 }
 preferences() {
-  local target="$data/verge.yaml" kind current
+  local target="$data/verge.yaml" kind current='' expression
   [[ -e "$target" || -L "$target" ]] || return 0
   regular_map "$target" || return 1
   kind=$(yq '.default_latency_test | tag' "$target" 2>/dev/null) || return 1
@@ -46,12 +46,21 @@ preferences() {
     '!!null') ;;
     '!!str')
       current=$(yq '.default_latency_test' "$target") || return 1
-      [[ "$current" != "$1" ]] || return 0
       ;;
     *) return 1 ;;
   esac
   export LF_GUI_DELAY_DEFAULT="$1"
-  publish "$target" '.default_latency_test = strenv(LF_GUI_DELAY_DEFAULT)'
+  expression='.default_latency_test = strenv(LF_GUI_DELAY_DEFAULT)'
+  if [[ -n "${LF_CLASH_TRANSPARENT:-}" ]]; then
+    # Verge uses native sockets for Website Tests only with both flags off.
+    expression+=' | .enable_system_proxy = false | .enable_tun_mode = false'
+    if [[ "$current" == "$1" ]] && yq -e '.enable_system_proxy == false and .enable_tun_mode == false' "$target" >/dev/null 2>&1; then
+      return 0
+    fi
+  elif [[ "$current" == "$1" ]]; then
+    return 0
+  fi
+  publish "$target" "$expression"
 }
 profiles() {
   local target="$data/profiles.yaml" kind bad changed

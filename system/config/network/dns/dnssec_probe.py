@@ -4,6 +4,7 @@ An authenticated answer can come from positive, expired or aggressive NSEC
 cache. It never substitutes for a new TLS/DNS exchange with an upstream.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import secrets
@@ -249,15 +250,17 @@ def main(argv):
     # The fresh production name must not exist, so its type is irrelevant; a
     # fixture name keeps the historical DNSKEY default.
     rrtype = int(os.environ.get("NETSEC_DNSSEC_PROBE_TYPE", "48" if override else "1"))
-    local = probe(port, name=name, rrtype=rrtype, timeout=timeout)
-    transport = None
     # A fixture name changes only the query, never the transport requirement.
     upstreams = os.environ.get("NETSEC_DOT_PROBE_UPSTREAMS", "").split()
+    transport = None
     if upstreams:
-        transport = probe_transport(
-            upstreams, float(os.environ.get("NETSEC_PROBE_TRANSPORT_TIMEOUT",
-                                           DEFAULT_TRANSPORT_TIMEOUT)),
-            name=name, rrtype=rrtype)
+        transport_timeout = float(os.environ.get("NETSEC_PROBE_TRANSPORT_TIMEOUT", DEFAULT_TRANSPORT_TIMEOUT))
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            pending = workers.submit(probe_transport, upstreams, transport_timeout, name=name, rrtype=rrtype)
+            local = probe(port, name=name, rrtype=rrtype, timeout=timeout)
+            transport = pending.result()
+    else:
+        local = probe(port, name=name, rrtype=rrtype, timeout=timeout)
     result = verdict(local, transport)
     result["probe_name"] = name
     print(json.dumps(result))

@@ -66,6 +66,11 @@ in
   my.proxy.healthBudgetSeconds = 18;
   my.proxy.delayTestUrl = "https://www.gstatic.com/generate_204";
   my.proxy.delayTestFallbackUrl = "https://cp.cloudflare.com/generate_204";
+  my.proxy.applicationProbeUrl = lib.mkIf (config.my.proxy.controlledSources
+    && config.my.proxy.transparentApplications && config.my.proxy.remoteOnlyCatchAll)
+    (lib.mkDefault "https://connectivitycheck.gstatic.com/generate_204");
+  my.proxy.probeDomains = lib.mkIf (config.my.proxy.applicationProbeUrl != null)
+    (lib.mkDefault ((import ./proxy/probe-domains.nix) ++ [ "connectivitycheck.gstatic.com" ]));
 
   # Keep the offline content audit in blocking mode for this host. Reusable
   # modules and VM fixtures retain the warn default.

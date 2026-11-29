@@ -12,6 +12,7 @@
   # IP echo and address-information APIs.
   "ip.sb" "ip.3322.net" "ip.me" "ip-api.com" "ipapi.co" "ipapi.is"
   "ipify.org" "icanhazip.com" "ifconfig.me" "ifconfig.co" "ident.me"
+  "ipwho.is" "ip.api.skk.moe" "get.geojs.io"
   "seeip.org" "checkip.amazonaws.com" "checkip.dyndns.org" "pv.sohu.com"
 
   # Split-routing and IP-quality checks, including their own echo APIs.

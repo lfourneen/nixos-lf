@@ -715,6 +715,8 @@ in
         ignore-cd-flag = true;
         harden-dnssec-stripped = true;
         ede = true;
+        prefetch = true;
+        prefetch-key = true;
 
         # Upstream failures are otherwise silent at verbosity 1, which is why the
         # last outage could only be inferred from the statistics counter.

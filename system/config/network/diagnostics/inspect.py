@@ -244,6 +244,7 @@ def main():
     result["services"] = command(service_args)
     result["drops"] = collect_drops(settings)
     result['routing'] = state.routing_view()
+    result['application_health'] = state.application_health()
     result["profile_refresh"] = state.profile_refresh(history=True)
     if args.deep:
         result['core_recovery'] = {

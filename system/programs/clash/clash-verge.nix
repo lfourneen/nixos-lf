@@ -221,6 +221,7 @@ in
           --replace-fail 'exec -a "$0"' "exec -a \"$out/bin/clash-verge\""
         makeWrapper "${guiProcess}/bin/clash-verge-gui-prepare" "$out/bin/clash-verge" \
           ${lib.optionalString config.my.proxy.controlledSources "--set LF_CLASH_CONTROLLED_REFRESH 1"} \
+          ${lib.optionalString config.my.proxy.transparentApplications "--set LF_CLASH_TRANSPARENT 1"} \
           --add-flags "--launch $out/bin/clash-verge $out/bin/.clash-verge-launcher ${guiDefaults}/bin/clash-verge-defaults" \
           --add-flags ${lib.escapeShellArg (lib.escapeShellArg config.my.proxy.delayTestUrl)}
       '';

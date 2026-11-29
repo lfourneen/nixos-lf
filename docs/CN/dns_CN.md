@@ -36,9 +36,11 @@
 
 Unbound 使用 360 DoT 端点（`101.226.4.6`、`218.30.118.6`、`123.125.81.6`，认证名 `dot.360.cn`）。本地 `validator iterator` 会验证 DNSSEC 并忽略客户端的 CD 请求，初始信任锚由锁定的 `dns-root-data` 写入 `/var/lib/unbound` 下的持久 RFC 5011 状态，启动时不依赖未经认证的初始锚下载（未签名区域仍然保持未签名）。
 
+宿主 Unbound 会在常用记录即将过期时预取。**A** 和 **B** 的应用验证器都会提前请求验证所需的 DNSKEY。两项设置沿用原有加密上游及缓存有效期。
+
 上游返回的私网/CGNAT、访客网段、loopback、未指定、链路本地和 ULA 答案（含 IPv4-mapped 形式）都会被过滤掉，明确的本地数据和窄范围 `private-domain` 仍可正常使用。上游挂掉时，已验证缓存最长可继续服务 900 秒（应答 TTL 设为 30 秒）；split DNS 和明文回退不经过 Unbound。
 
-[dnssec_probe.py](../../system/config/network/dns/dnssec_probe.py) 同时检查本地 DNSSEC 验证（限时 8 秒）和一次与上游新建、经过证书认证的 TLS/DNS 交换（每次共享 5 秒截止）——光有缓存命中不算上游可用。两项都过才报 `secure`，本地过而传输挂了报 `unavailable`，两个结果分别写进 `/run/dns-upstream/state.json` 和 `/var/lib/dns-upstream/history.log` 的 `dnssec_probe.local` 与 `dnssec_probe.transport`。在 **A** 下，如果认证 DoT 连续两次可达而本地验证器超时或只回无 EDE 的 `SERVFAIL`，后台会重启宿主 Unbound 一次（两次至少间隔一分钟），健康状态仍按当前 DNS 策略判定；手工调用但不指定传输端点时报告 `scope=validation-only`。
+[dnssec_probe.py](../../system/config/network/dns/dnssec_probe.py) 并行检查本地 DNSSEC 验证和经过证书认证的新建上游 TLS/DNS 连接。本地查询限时 8 秒，每次上游交换限时 5 秒。两项都过才报 `secure`，本地过而传输挂了报 `unavailable`，两个结果分别写进 `/run/dns-upstream/state.json` 和 `/var/lib/dns-upstream/history.log` 的 `dnssec_probe.local` 与 `dnssec_probe.transport`。在 **A** 下，如果认证 DoT 连续两次可达而本地验证器超时或只回无 EDE 的 `SERVFAIL`，后台会重启宿主 Unbound 一次（两次至少间隔一分钟），健康状态仍按当前 DNS 策略判定；手工调用但不指定传输端点时报告 `scope=validation-only`。
 
 ### 明文恢复与额度
 
@@ -84,7 +86,7 @@ my.proxy.dnsEncryption = "strict";
 
 应用验证器在确认一个名字之前，还得拿到父区和目标区的 `DS`、`DNSKEY`、`NSEC`/`NSEC3` 和 RFC 5011 key-tag 应答。这些名字匹配不到 `geosite:cn`，光按域名策略走就会全落到代理 DoH 上，万一选中的 DNS 叶不可用，连国内 `DIRECT` 域名都会跟着验证失败。因此受管传输会先试当前叶，1 秒内拿不到可用材料（含 `SERVFAIL`、`REFUSED` 或截断）就切到 360 字面 DoH 的 `#DIRECT` 验证路径，并在 30 秒内跳过那个坏叶，而应用自己的 A/AAAA/HTTPS 记录仍维持原有的国内/代理分流（这条回退会把被查询区的名字暴露给国内验证解析器，但答案是否有效依然由 DNSSEC 说了算；运行时 `proxy-only` 会关掉这条回退，所有 DNS 角色统一绑死在固定远程叶上）。
 
-在 `rules` 下，应用传输保留国内分流：`geosite:cn` 经 360 DoH 直连解析，其余走 Cloudflare/Google DoH。启用受控来源时，海外查询改走独立的 `lf-dns` 选择组（成员来自授权的 `lf-remote`，每个协议、固定服务器地址和端口保留一个叶子，优先排不同服务器地址和协议的候选）；默认上游 1.5 秒没回就通过 `lf-remote` 重试同一批 DoH 端点，国内查询照常走策略解析器（固定出口模式下所有上游都走已授权出口）。应用和 DNS 各自选叶子，`profile.store-selected` 会在核心重启后恢复仍符合成员资格的选择；受管解析器健康检查失败时，监督器会分批抽查获授权的 DNS 叶子，给选中的可用会话留出时间预热 DNSSEC 验证（没开受控来源的配置保留 `respect-rules` 选路）。核心命名空间 1056 端口上的独立引导验证器只管节点和解析器引导，应用域名和公网拨号目标校验归应用验证器。国内 DoH 端点取自 `my.machine.mihomoDomesticValidatingDnsUpstreams`，必须回传完整 DNSSEC 材料（默认的 360 端点满足，不验证的 AliDNS 不满足）。海外冷查询有时要来回好几趟才能完成验证，国内查询则只走国内往返。**A** 用的 `my.machine.dotEndpoints` 与 **B** 的两类角色互不相干；Mihomo 始终校验证书，上游挂了也不回退明文。此外，DNS 叶子运营方能看到 DoH 端点和时序，认证的 DoH 解析器则会收到海外查询并看到 DNS 叶子的出口地址。
+在 `rules` 下，应用传输保留国内分流：`geosite:cn` 经 360 DoH 直连解析，其余走 Cloudflare/Google DoH。启用受控来源时，海外查询改走独立的 `lf-dns` 选择组（成员来自授权的 `lf-remote`，每个协议、固定服务器地址和端口保留一个叶子，优先排不同服务器地址和协议的候选）；默认上游 1.5 秒没回就通过 `lf-remote` 重试同一批 DoH 端点，国内查询照常走策略解析器。首选超时且备用返回可用应答后，海外应用查询最多优先走备用 10 秒。若备用失败，立即重试首选。固定出口模式下所有 DNS 角色仍使用已授权出口。应用和 DNS 各自选叶子，`profile.store-selected` 会在核心重启后恢复仍符合成员资格的选择；受管解析器健康检查失败时，监督器会分批抽查获授权的 DNS 叶子，给选中的可用会话留出时间预热 DNSSEC 验证（没开受控来源的配置保留 `respect-rules` 选路）。核心命名空间 1056 端口上的独立引导验证器只管节点和解析器引导，应用域名和公网拨号目标校验归应用验证器。国内 DoH 端点取自 `my.machine.mihomoDomesticValidatingDnsUpstreams`，必须回传完整 DNSSEC 材料（默认的 360 端点满足，不验证的 AliDNS 不满足）。海外冷查询有时要来回好几趟才能完成验证，国内查询则只走国内往返。**A** 用的 `my.machine.dotEndpoints` 与 **B** 的两类角色互不相干；Mihomo 始终校验证书，上游挂了也不回退明文。此外，DNS 叶子运营方能看到 DoH 端点和时序，认证的 DoH 解析器则会收到海外查询并看到 DNS 叶子的出口地址。
 
 运行时 `proxy-only` 保留两个本地验证器和各自独立预算，但两类查询都改走认证的字面地址 DoH 端点，绑死在与普通应用相同的固定远程叶节点上；如果配了 [WireGuard 出口](proxy_CN.md#包含真实-ping-的-wireguard-出口)，系统 DNS 也会接入应用验证器的真实地址网关，让 `ping 域名` 能走原生 ICMP 出去。这个模式会去掉国内解析策略、直连引导和 MagicDNS 传输，核心直接用已接受并固定的节点地址启动（保留 TLS 服务名），切换时不用联网拉来源或直连解析节点；节点或验证器不可用就一直停在 **C**。
 

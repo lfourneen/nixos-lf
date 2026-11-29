@@ -11,7 +11,7 @@ let
       (lib.toList values)) attrs);
   infrastructure = pkgs.writeText "unbound-infrastructure.conf" ''
     server:
-    ${renderOptions ((removeAttrs unbound.settings.server [ "define-tag" ]) // {
+    ${renderOptions ((removeAttrs unbound.settings.server [ "define-tag" "prefetch" "prefetch-key" ]) // {
       interface = "127.0.0.1@${toString m.ports.unboundInfrastructure}";
       directory = stateDir;
       auto-trust-anchor-file = "${stateDir}/root.key";

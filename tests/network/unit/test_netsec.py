@@ -24,6 +24,7 @@ from unittest.mock import patch
 ROOT = (Path(os.environ["NETWORK_SOURCES"]) if "NETWORK_SOURCES" in os.environ
         else Path(__file__).resolve().parents[3])
 MODULE_PATHS = {'alerts': 'system/config/network/firewall/alerts.py',
+ 'app_health': 'system/config/network/proxy/application_health.py',
  'dns_budget': 'system/config/network/dns/dns_budget.py',
  'dns_policy': 'system/config/network/dns/dns_policy.py',
  'dns_sleep': 'system/config/network/dns/dns_sleep.py',
@@ -59,6 +60,7 @@ def module(name):
 
 
 health, link, rules, nm_dns = (module(name) for name in ("health", "link", "rules", "nm_dns"))
+app_health = module('app_health')
 dns_policy, resolved_policy, state, alerts = (module(name) for name in ("dns_policy", "resolved_policy", "state", "alerts"))
 events, dns_sleep = (module(name) for name in ("events", "dns_sleep"))
 listeners = module('listeners')
@@ -78,6 +80,45 @@ def shell_function(name, controlled_sources=False):
     return re.sub(r"\$\{lib\.optionalString config\.my\.proxy\.(controlledSources|runtimeRouting) ''\n(.*?)^\s*''\}",
                   lambda value: value.group(2) if controlled_sources and value.group(1) == 'controlledSources' else '',
                   body, flags=re.M | re.S)
+
+
+class ApplicationHealthTests(unittest.TestCase):
+    def test_preserves_connect_verdict_when_tls_fails(self):
+        peer = unittest.mock.MagicMock()
+        peer.__enter__.return_value = peer
+        peer.recv.side_effect = [b'HTTP/1.1 200 Connection established\r\n', b'\r\n']
+        context = unittest.mock.Mock()
+        context.wrap_socket.side_effect = app_health.ssl.SSLError('certificate rejected')
+        with patch.object(app_health.socket, 'socket', return_value=peer), \
+                patch.object(app_health.ssl, 'create_default_context', return_value=context):
+            result = app_health.strict_https('/fixture/strict.sock', 'https://probe.example/')
+        self.assertEqual(result, {'strict-connect': 'passed', 'strict-https': 'failed'})
+        peer.sendall.assert_called_once_with(b'CONNECT probe.example:443 HTTP/1.1\r\nHost: probe.example:443\r\n\r\n')
+        context.wrap_socket.assert_called_once_with(peer, server_hostname='probe.example')
+
+    def test_application_samples_require_ready_b_and_current_selections(self):
+        settings = dict(max_age=120, verification_max_age=420, setpriv='setpriv', uid=1000, gid=100,
+                        python='python3')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'proxy-application-health').mkdir()
+            report = root / 'proxy-application-health/status.json'
+            with patch.object(state, 'readiness', return_value={'ready': False}), \
+                    patch.object(app_health, 'selections') as select:
+                app_health.run(settings, 'settings', state, root)
+                select.assert_not_called()
+            for selected in ('different', 'same'):
+                with patch.object(state, 'readiness', return_value={'ready': True}), \
+                        patch.object(state, 'application_probe_binding', return_value={'policy_version': 1}), \
+                        patch.object(app_health, 'selections', side_effect=['same', selected]), \
+                        patch.object(app_health.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                            [], 0, b'{"system-dns":"passed","rules-https":"failed"}')) as worker, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    app_health.run(settings, 'settings', state, root)
+                args = worker.call_args.args[0]
+                self.assertIn('--clear-groups', args)
+                self.assertEqual(args[args.index('--reuid') + 1], '1000')
+                self.assertEqual(report.exists(), selected == 'same')
 
 
 class ClientDNSProbeTests(unittest.TestCase):
@@ -999,6 +1040,25 @@ class DnssecProbeTests(unittest.TestCase):
                 self.assertEqual(result['transport']['status'], 'unavailable')
         self.assertEqual(dnssec_probe.verdict(local, {'status': 'reachable'})['status'], 'secure')
 
+    def test_local_validation_and_transport_can_overlap(self):
+        local_started, transport_started = threading.Event(), threading.Event()
+
+        def local(*_args, **_kwargs):
+            local_started.set()
+            self.assertTrue(transport_started.wait(1))
+            return {'status': 'secure'}
+
+        def transport(*_args, **_kwargs):
+            transport_started.set()
+            self.assertTrue(local_started.wait(1))
+            return {'status': 'reachable'}
+
+        with patch.dict(os.environ, {'NETSEC_DOT_PROBE_UPSTREAMS': 'test'}), \
+                patch.object(dnssec_probe, 'probe', side_effect=local), \
+                patch.object(dnssec_probe, 'probe_transport', side_effect=transport), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(dnssec_probe.main(['probe', '1055']), 0)
+
     def test_stream_receive_has_one_deadline_not_one_timeout_per_byte(self):
         stream = unittest.mock.Mock()
         stream.recv.return_value = b'x'
@@ -1917,7 +1977,7 @@ class SupervisorTests(unittest.TestCase):
             pending = directory / 'source-refresh-pending'
             pending.write_text('1')
             body = shell_function('sync_pass', controlled_sources=True).replace(
-                '/run/proxy-mode/source-refresh-pending', str(pending))
+                '/run/proxy-mode/source-', str(directory / 'source-'))
             script = self.setup_shell(directory) + body + '''
 requests=0; locked=0
 lock_state() { locked=1; }; unlock_state() { locked=0; }

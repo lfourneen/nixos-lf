@@ -127,6 +127,7 @@ Underneath, `sudo proxy-control on` opens the single-use import window and start
 | `proxy-status --plain` | Plain text suitable for logs |
 | `proxy-status --json` | Structured status |
 | `proxy-inspect` | Passive service, link, queue, and resource diagnostics |
+| `proxy-application-check` | On-demand desktop DNS, desktop HTTPS and strict relay checks in ready **B** |
 | `proxy-inspect --posture` | Listener bindings, declared ingress, and local trust settings |
 | `egress-audit` | Additional active network probes |
 

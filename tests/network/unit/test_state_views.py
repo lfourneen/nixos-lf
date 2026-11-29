@@ -20,6 +20,20 @@ NORMALIZED = 'external-controller-unix: /run/clash-verge-rev/core/mihomo.sock\nm
 
 
 class StateTests(unittest.TestCase):
+    def test_application_observations_expire_on_policy_or_snapshot_change(self):
+        policy = self.root / 'proxy-mode/state.json'
+        source = self.root / 'proxy-mode/source.json'
+        policy.write_text(json.dumps(dict(mode='proxy', policy_version=4, routing_epoch=2)))
+        source.write_text(json.dumps(dict(boot_id=BOOT, snapshot='a' * 64)))
+        report = self.root / 'proxy-application-health/status.json'
+        report.parent.mkdir()
+        report.write_text(json.dumps(dict(binding=state.application_probe_binding(self.root),
+            checks={'system-dns': 'passed', 'strict-https': 'failed', 'unexpected': 'passed'},
+            at=time.time(), monotonic_seconds=time.clock_gettime(time.CLOCK_BOOTTIME))))
+        self.assertEqual(state.application_health(self.root)['checks'], {'system-dns': 'passed', 'strict-https': 'failed'})
+        source.write_text(json.dumps(dict(boot_id=BOOT, snapshot='b' * 64)))
+        self.assertEqual(state.application_health(self.root), {})
+
     def test_active_source_is_bound_to_boot_and_sanitized(self):
         record = {'boot_id': BOOT, 'provenance': 'controlled-fetch',
                   'source_id': 'secondary', 'revision': 'a' * 64}

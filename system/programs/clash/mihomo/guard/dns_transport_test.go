@@ -34,6 +34,18 @@ type lfRefusedTransportClient struct {
 	calls atomic.Int32
 }
 
+type lfSlowTransportClient struct {
+	calls atomic.Int32
+}
+
+func (c *lfSlowTransportClient) Address() string  { return "local timeout test" }
+func (c *lfSlowTransportClient) ResetConnection() {}
+func (c *lfSlowTransportClient) ExchangeContext(ctx context.Context, _ *D.Msg) (*D.Msg, error) {
+	c.calls.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
 func (c *lfRefusedTransportClient) Address() string  { return "local refusal test" }
 func (c *lfRefusedTransportClient) ResetConnection() {}
 func (c *lfRefusedTransportClient) ExchangeContext(_ context.Context, request *D.Msg) (*D.Msg, error) {
@@ -184,6 +196,9 @@ func TestLFManagedApplicationUsesRemoteAlternateAfterFailure(t *testing.T) {
 	if err != nil || len(reply.Answer) != 1 || alternate.calls.Load() != 1 || validation.calls.Load() != 0 {
 		t.Fatal("foreign application fallback did not stay on the remote path", reply, err)
 	}
+	if service.alternateUntil.Load() != 0 {
+		t.Fatal("one refused DNS answer must not change resolver preference")
+	}
 	domestic := &lfRefusedTransportClient{}
 	domains := trie.New[[]dnsClient]()
 	if err := domains.Insert("domestic.example", []dnsClient{domestic}); err != nil {
@@ -194,5 +209,26 @@ func TestLFManagedApplicationUsesRemoteAlternateAfterFailure(t *testing.T) {
 	if _, err := service.ServeMsg(context.Background(), query); err == nil || domestic.calls.Load() != 1 ||
 		alternate.calls.Load() != 1 || validation.calls.Load() != 0 {
 		t.Fatal("explicit domain policy escaped its resolver")
+	}
+}
+
+func TestLFManagedApplicationPrefersAnAlternateThatAnsweredAfterTimeout(t *testing.T) {
+	primary := &lfSlowTransportClient{}
+	alternate := &lfRawTransportClient{address: "203.0.113.8"}
+	service := &lfTransportService{resolver: NewResolverFromClient(primary), alternate: NewResolverFromClient(alternate)}
+	for _, name := range []string{"first.example.", "second.example."} {
+		request := new(D.Msg).SetQuestion(name, D.TypeA)
+		if reply, err := service.ServeMsg(context.Background(), request); err != nil || len(reply.Answer) != 1 {
+			t.Fatal("alternate did not answer", reply, err)
+		}
+	}
+	if primary.calls.Load() != 1 || alternate.calls.Load() != 2 {
+		t.Fatalf("primary timeout was repeated: primary=%d alternate=%d", primary.calls.Load(), alternate.calls.Load())
+	}
+	recovered := &lfRawTransportClient{address: "203.0.113.9"}
+	service.resolver = NewResolverFromClient(recovered)
+	service.alternate = NewResolverFromClient(&lfRefusedTransportClient{})
+	if reply, err := service.ServeMsg(context.Background(), new(D.Msg).SetQuestion("third.example.", D.TypeA)); err != nil || len(reply.Answer) != 1 || recovered.calls.Load() != 1 || service.alternateUntil.Load() != 0 {
+		t.Fatal("recovered primary was not tried after the alternate refused", reply, err)
 	}
 }

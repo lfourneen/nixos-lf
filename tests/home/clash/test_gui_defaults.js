@@ -47,6 +47,16 @@ async function main() {
       assert.equal(parse().default_latency_test, expected);
       assert(read().includes("# custom URL"));
     }
+    write(`default_latency_test: ${expected}\nenable_system_proxy: true\nenable_tun_mode: true\nverge_mixed_port: 7897\n`);
+    run(true, { LF_CLASH_TRANSPARENT: "1" });
+    assert.deepEqual(parse(), { default_latency_test: expected, enable_system_proxy: false,
+      enable_tun_mode: false, verge_mixed_port: 7897 });
+    const websiteSettings = read();
+    run(true, { LF_CLASH_TRANSPARENT: "1" });
+    assert.equal(read(), websiteSettings);
+    write("enable_tun_mode: true\n");
+    run();
+    assert.equal(parse().enable_tun_mode, true, "keep application-owned proxy settings in compatibility mode");
     for (const original of ["invalid: [\n", "- unexpected sequence\n", "default_latency_test: false\n"]) {
       write(original);
       run(false);

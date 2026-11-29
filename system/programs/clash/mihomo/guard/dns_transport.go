@@ -25,16 +25,22 @@ import (
 // but fall back to a root-owned DIRECT validating resolver when it cannot answer
 // promptly, and skip the leaf while that resolver is known to be degraded.
 type lfTransportService struct {
-	resolver    *Resolver
-	validation  *Resolver
-	alternate   *Resolver
-	directUntil atomic.Int64
+	resolver       *Resolver
+	validation     *Resolver
+	alternate      *Resolver
+	directUntil    atomic.Int64
+	alternateUntil atomic.Int64
 }
 
 const (
-	lfValidationRemoteBudget = time.Second
-	lfValidationDirectHold   = 30 * time.Second
+	lfValidationRemoteBudget   = time.Second
+	lfValidationDirectHold     = 30 * time.Second
+	lfTransportBudget          = 5 * time.Second
+	lfApplicationLeafBudget    = 1500 * time.Millisecond
+	lfApplicationAlternateHold = 10 * time.Second
 )
+
+var lfTransportStarted = time.Now()
 
 func lfValidationMaterial(question D.Question) bool {
 	switch question.Qtype {
@@ -63,7 +69,7 @@ func (s *lfTransportService) ServeMsg(ctx context.Context, request *D.Msg) (*D.M
 	} else {
 		query.IsEdns0().SetDo()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, lfTransportBudget)
 	defer cancel()
 	// Unbound owns caching. Send raw requests with the caller's deadline
 	// instead of joining a longer-lived resolver singleflight.
@@ -76,7 +82,8 @@ func (s *lfTransportService) ServeMsg(ctx context.Context, request *D.Msg) (*D.M
 	if len(clients) == 0 {
 		clients = s.resolver.main
 	}
-	if s.validation != nil && lfValidationMaterial(request.Question[0]) {
+	material := lfValidationMaterial(request.Question[0])
+	if s.validation != nil && material {
 		if time.Now().UnixNano() >= s.directUntil.Load() {
 			attempt, stop := context.WithTimeout(ctx, lfValidationRemoteBudget)
 			reply, err := exchange(attempt, clients)
@@ -91,13 +98,31 @@ func (s *lfTransportService) ServeMsg(ctx context.Context, request *D.Msg) (*D.M
 	}
 	// Explicit domain policies retain their resolver, including geosite:cn.
 	if s.alternate != nil && len(matched) == 0 {
-		attempt, stop := context.WithTimeout(ctx, 1500*time.Millisecond)
+		until := s.alternateUntil.Load()
+		if !material && time.Since(lfTransportStarted).Nanoseconds() < until {
+			attempt, stop := context.WithTimeout(ctx, lfTransportBudget-lfApplicationLeafBudget)
+			reply, err := exchange(attempt, s.alternate.main)
+			stop()
+			if err == nil && lfUsableValidationReply(reply) {
+				return reply, nil
+			}
+			s.alternateUntil.CompareAndSwap(until, 0)
+			return exchange(ctx, clients)
+		}
+		attempt, stop := context.WithTimeout(ctx, lfApplicationLeafBudget)
 		reply, err := exchange(attempt, clients)
+		timedOut := attempt.Err() == context.DeadlineExceeded
 		stop()
 		if err == nil && lfUsableValidationReply(reply) {
 			return reply, nil
 		}
-		return exchange(ctx, s.alternate.main)
+		reply, err = exchange(ctx, s.alternate.main)
+		// A refusal can be specific to the requested name. Prefer the
+		// alternate only after a primary timeout and a usable reply.
+		if !material && timedOut && ctx.Err() == nil && err == nil && lfUsableValidationReply(reply) {
+			s.alternateUntil.CompareAndSwap(until, (time.Since(lfTransportStarted) + lfApplicationAlternateHold).Nanoseconds())
+		}
+		return reply, err
 	}
 	// Unbound owns freshness and validation. Reusing a Mihomo cache entry
 	// fetched without DO, or its stale-cache policy, would change that contract.

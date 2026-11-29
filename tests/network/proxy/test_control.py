@@ -984,6 +984,59 @@ class HealthLeafTests(unittest.TestCase):
             wrong_route.attempt_targets(None)
         self.assertNotIn('delay_fallback', wrong_route.diagnostics)
 
+    def test_slow_primary_is_cancelled_after_alternate_route_proof(self):
+        fallback = 'https://second.example/check'
+        probe = self.probe(urls=[self.url, fallback], delay_primary=self.url, delay_fallback=fallback,
+                           mixed_hedge_seconds=0.01, request_timeout_seconds=5)
+        primary_stopped = threading.Event()
+
+        def target(trial, url, _log, maximum):
+            self.assertEqual(maximum, 5)
+            if url == self.url:
+                self.assertTrue(trial.dns_workers.cancelled.wait(1))
+                primary_stopped.set()
+                raise health_probe.ProbeFailure('interrupted', 'unused probe cancelled')
+            trial.diagnostics.update(data_plane_ok=True, route_ok=True)
+            trial.exit_identities['mixed'] = 'alternate-proof'
+
+        with patch.object(health_probe.Probe, 'target', target):
+            self.assertTrue(probe.attempt_targets(None))
+        self.assertTrue(primary_stopped.is_set())
+        self.assertEqual(probe.exit_identities['mixed'], 'alternate-proof')
+        self.assertNotIn('delay_primary_ok', probe.diagnostics)
+        self.assertNotIn('delay_fallback', probe.diagnostics)
+
+    def test_hedged_candidate_keeps_layers_proven_before_the_attempt(self):
+        fallback = 'https://second.example/check'
+        probe = self.probe(urls=[self.url, fallback], mixed_hedge_seconds=0.01, request_timeout_seconds=5)
+        probe.diagnostics.update(listener_ok=True, config_ok=True)
+
+        def target(trial, _url, _log, maximum):
+            self.assertEqual(maximum, 5)
+            trial.diagnostics.update(data_plane_ok=True, route_ok=True)
+
+        with patch.object(health_probe.Probe, 'target', target):
+            self.assertTrue(probe.attempt_targets(None))
+        self.assertIs(probe.diagnostics['data_plane_ok'], True)
+        self.assertIs(probe.diagnostics['route_ok'], True)
+        self.assertIs(probe.diagnostics['listener_ok'], True)
+        self.assertIs(probe.diagnostics['config_ok'], True)
+
+    def test_hedge_keeps_an_observed_route_violation_terminal(self):
+        fallback = 'https://second.example/check'
+        probe = self.probe(urls=[self.url, fallback], mixed_hedge_seconds=0.01, request_timeout_seconds=5)
+        alternate_started = threading.Event()
+
+        def target(trial, url, _log, maximum):
+            if url == self.url:
+                self.assertTrue(alternate_started.wait(1))
+                raise health_probe.ProbeFailure('route', 'probe selected a non-proxy policy')
+            alternate_started.set()
+
+        with patch.object(health_probe.Probe, 'target', target), self.assertRaises(health_probe.ProbeFailure) as error:
+            probe.attempt_targets(None)
+        self.assertEqual(error.exception.layer, 'route')
+
     def test_one_negative_dns_answer_preserves_the_current_dns_transport(self):
         probe = self.probe(urls=[self.url, 'https://second.example/check'])
         probe.dns_answer = Mock(side_effect=[False, True])

@@ -47,6 +47,7 @@ let
       serve-expired: ${if role == "application" then "yes" else "no"}
       ${lib.optionalString (role == "application") (lib.concatStringsSep "\n      " [
         "prefetch: yes"
+        "prefetch-key: yes"
         "serve-expired-ttl: 300"
         "serve-expired-ttl-reset: no"
         "serve-expired-reply-ttl: 30"

@@ -22,6 +22,9 @@ from urllib.parse import quote, urlencode, urlsplit
 
 SNAPSHOT_TOOLS = {}
 FAILED_DOH_SAMPLES = {'node-auth', 'session-unavailable'}
+# A hedged candidate proves only its own HTTP route. Results for these layers
+# replace the parent's values when the winning trial is merged back.
+TARGET_DIAGNOSTICS = frozenset(('data_plane_ok', 'route_ok', 'delay_primary_ok', 'delay_fallback'))
 
 
 def failure_stage(detail):
@@ -29,7 +32,7 @@ def failure_stage(detail):
     for prefix, stage in (
         ('mixed HTTP request failed', 'mixed-request'),
         ('sampled sessions passed but HTTP targets', 'target-unavailable'),
-        ('authorized leaves did not answer', 'leaf-unavailable'),
+        ('managed proxy path did not answer', 'leaf-unavailable'),
         ('sampled leaves rejected authentication', 'node-auth'),
         ('sampled leaves could not establish', 'session-unavailable'),
         ('managed validator did not resolve', 'validator-dns'),
@@ -245,8 +248,7 @@ class Probe:
         duration = self.remaining(maximum)
         cancelled = getattr(self.dns_workers, 'cancelled', None)
         if cancelled is not None:
-            # A DNS candidate stays scoped to its own child process. A winning
-            # path can cancel the other lookups without waiting for dig's timeout.
+            # Cancel losing probes without waiting for their command deadlines.
             try:
                 with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as child:
                     deadline = self.clock() + duration
@@ -444,7 +446,10 @@ class Probe:
     def prove_route(self, log_path, host, port, address, records, stage, route_class='proxy', destination_port=80):
         until = self.clock() + self.remaining(2.5)
         proxies = None
+        cancelled = getattr(self.dns_workers, 'cancelled', None)
         while True:
+            if cancelled is not None and cancelled.is_set():
+                raise ProbeFailure('interrupted', 'unused probe cancelled')
             policy = route_line(log_path.read_text(errors='replace'), host, port, address,
                                 destination_port) if log_path else None
             matches = [item for item in records if (item.get('metadata') or {}).get('sourceIP') == address
@@ -619,7 +624,9 @@ class Probe:
         if maximum is None:
             maximum = self.settings['request_timeout_seconds']
             if self.settings.get('session_urls'):
-                maximum = min(maximum, max(1, (self.deadline - self.clock() - 8) / self.target_slots))
+                # The reserve already covers DNS and the TUN proof.
+                http_slots = max(1, self.target_slots - int(self.settings.get('require_tun', False)))
+                maximum = min(maximum, max(1, (self.deadline - self.clock() - 8) / http_slots))
         timeout = self.remaining(min(maximum, self.remaining(30) / self.target_slots))
         if self.diagnostics['data_plane_ok'] is None:
             self.diagnostics['data_plane_ok'] = False
@@ -630,6 +637,9 @@ class Probe:
                                "--interface", self.settings.get('source_address', '127.0.0.1'), "-x",
                                f"http://127.0.0.1:{self.settings['mixed_port']}", url], timeout + 0.2,
                                       host, parsed.port or (443 if parsed.scheme == 'https' else 80)))
+        cancelled = getattr(self.dns_workers, 'cancelled', None)
+        if cancelled is not None and cancelled.is_set():
+            raise ProbeFailure('interrupted', 'unused probe cancelled')
         fields = output.split()
         if len(fields) != 2 or fields[0] not in {"200", "204"} or not fields[1].isdigit():
             raise ProbeFailure("obs", "mixed HTTP request failed")
@@ -709,6 +719,9 @@ class Probe:
         self.diagnostics['ip_tunnel_ok'] = True
 
     def attempt_targets(self, log_path):
+        delay = self.settings.get('mixed_hedge_seconds')
+        if delay and len(self.settings['urls']) == 2 and self.deadline - self.clock() > 9 + delay:
+            return self.hedged_targets(log_path, delay)
         failures = []
         primary = self.settings.get('delay_primary')
         failed_primary = False
@@ -731,6 +744,84 @@ class Probe:
                 self.note_failure(failure_stage(error.detail))
                 failures.append(error)
         raise failures[-1]
+
+    def hedged_targets(self, log_path, delay):
+        urls = self.settings['urls']
+        cancel = threading.Event()
+        finish_by = self.deadline - 8
+        results = {}
+        winner = None
+
+        def attempt(index):
+            # Each candidate proves its exact route with independent evidence.
+            trial = Probe(self.settings, clock=self.clock)
+            trial.deadline = finish_by
+            trial.dns_workers.cancelled = cancel
+            # The trial never measures the layers that the parent already
+            # verified, such as listeners and configuration. Carry them over so
+            # merging the trial cannot replace them with unset defaults.
+            trial.diagnostics.update({key: value for key, value in self.diagnostics.items()
+                                      if key not in TARGET_DIAGNOSTICS})
+            error = None
+            try:
+                trial.target(urls[index], log_path, maximum=self.settings['request_timeout_seconds'])
+            except ProbeFailure as failure:
+                error = failure
+            return trial, error
+
+        terminal = {'config', 'route', 'interrupted'}
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            futures = {workers.submit(attempt, 0): 0}
+            try:
+                done, _ = wait(futures, timeout=delay, return_when=FIRST_COMPLETED)
+                primary = next(iter(done)).result() if done else None
+                if primary is None or (primary[1] is not None and primary[1].layer not in terminal):
+                    futures[workers.submit(attempt, 1)] = 1
+                pending = set(futures)
+                while pending:
+                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in sorted(done, key=futures.get):
+                        index = futures[future]
+                        results[index] = trial, error = future.result()
+                        self.timings[f'target_{index}'] = round((trial.clock() - trial.start) * 1000)
+                        if error is not None and error.layer in terminal:
+                            raise error
+                        if error is None and winner is None:
+                            winner = index
+                    if winner is not None:
+                        break
+            finally:
+                cancel.set()
+
+        # A completed observation of a forbidden route wins even if the other
+        # request passed. Ignore the cancellation of an unused request.
+        for future, index in futures.items():
+            if index not in results:
+                trial, error = future.result()
+                if error is not None and error.layer in {'config', 'route'}:
+                    raise error
+                if error is None or error.layer != 'interrupted':
+                    results[index] = trial, error
+        selected = winner if winner is not None else max(results)
+        trial, error = results[selected]
+        self.last_target = urls[selected]
+        self.timings.update(trial.timings)
+        self.diagnostics.update(trial.diagnostics)
+        self.route_sources.update(trial.route_sources)
+        self.exit_identities.update(trial.exit_identities)
+        primary = self.settings.get('delay_primary')
+        for index, (_, failure) in sorted(results.items()):
+            if failure is None:
+                continue
+            stage = failure_stage(failure.detail)
+            self.note_failure(stage)
+            if urls[index] == primary and stage == 'mixed-request':
+                self.diagnostics['delay_primary_ok'] = False
+        if error is not None:
+            raise error
+        if self.diagnostics.get('delay_primary_ok') is False and urls[selected] == self.settings.get('delay_fallback'):
+            self.diagnostics['delay_fallback'] = hashlib.sha256((primary + '\n' + urls[selected]).encode()).hexdigest()
+        return True
 
     def rotate_leaf(self, log_path, url, dns_name=None):
         """Repair the DNS leaf without moving the selected application exit.
@@ -1071,7 +1162,7 @@ class Probe:
                 self.timed('application_path', self.application_path)
                 if 'ok' in observed:
                     raise ProbeFailure('obs', 'sampled sessions passed but HTTP targets did not respond') from None
-                raise ProbeFailure('node', 'authorized leaves did not answer the mixed request') from None
+                raise ProbeFailure('node', 'managed proxy path did not answer the mixed request') from None
         def transparent_paths():
             self.timed('tun', lambda: self.tun_test(log_path))
             self.timed('real_dns', self.real_dns)
@@ -1225,7 +1316,9 @@ def main():
                                   'controller-unavailable', 'direct-mode', 'no-tun', 'core-gone'):
             classification = 'obs'
         if not result['ok']:
-            print('proxy health warning: ' + classification, file=sys.stderr)
+            stages = ' -> '.join(probe.failure_stages) or 'unknown'
+            snapshot = probe.snapshot[:12] if probe.snapshot else 'unknown'
+            print(f'proxy health warning: {classification} · {stages} · snapshot {snapshot}', file=sys.stderr)
         record = {key: result[key] for key in ('ok', 'reason', 'duration_ms', 'layers')}
         record.update(probe.diagnostics, route_sources=probe.route_sources)
         record.update(probe.routing, core_mode=probe.core_mode)

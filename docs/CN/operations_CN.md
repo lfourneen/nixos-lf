@@ -127,6 +127,7 @@ clash-diff
 | `proxy-status --plain` | 适合日志的纯文本 |
 | `proxy-status --json` | 结构化状态 |
 | `proxy-inspect` | 服务、链路、队列和资源的被动诊断 |
+| `proxy-application-check` | 在就绪的 **B** 中按需检查桌面 DNS、HTTPS 和严格中继 |
 | `proxy-inspect --posture` | 监听绑定、声明的入站策略和本机信任状态 |
 | `egress-audit` | 额外的主动网络探测 |
 

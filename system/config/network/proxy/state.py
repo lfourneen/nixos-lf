@@ -60,6 +60,39 @@ def boot_identity(root=Path('/run')):
     return ''
 
 
+APPLICATION_PROBE_STAGES = ('system-dns', 'rules-https', 'strict-connect', 'strict-https')
+
+
+def application_probe_binding(root=Path('/run')):
+    directory = Path(root) / 'proxy-mode'
+    policy = read(directory / 'state.json')
+    source = read(directory / 'source.json')
+    boot = boot_identity(root)
+    snapshot = source.get('snapshot')
+    version = policy.get('policy_version')
+    if (policy.get('mode') != 'proxy' or type(version) is not int or not boot
+            or source.get('boot_id') != boot or not isinstance(snapshot, str)
+            or not re.fullmatch(r'[0-9a-f]{64}', snapshot)):
+        return None
+    return dict(boot_id=boot, snapshot=snapshot, policy_version=version,
+                routing_epoch=policy.get('routing_epoch'), routing_policy_digest=policy.get('routing_policy_digest'))
+
+
+def application_health(root=Path('/run')):
+    record = read(Path(root) / 'proxy-application-health/status.json')
+    binding = application_probe_binding(root) if record else None
+    if binding is None or record.get('binding') != binding:
+        return {}
+    checks, at = record.get('checks'), record.get('at')
+    age = record.get('monotonic_seconds')
+    if not isinstance(checks, dict) or not fresh(age, time.clock_gettime(time.CLOCK_BOOTTIME), 86400) \
+            or type(at) not in (int, float) or not 0 < at < 4102444800:
+        return {}
+    checks = {key: checks[key] for key in APPLICATION_PROBE_STAGES
+              if checks.get(key) in ('passed', 'failed', 'not-probed')}
+    return dict(checks=checks, at=at) if checks else {}
+
+
 def portal_authority(root=Path('/run'), maximum=120, verification_maximum=420):
     """Return one verified explicit A grant without depending on public DNS."""
     root = Path(root)

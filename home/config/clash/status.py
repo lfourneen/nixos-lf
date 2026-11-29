@@ -14,7 +14,7 @@ DNS = {'dot': 'Unbound · authenticated DoT', 'proxy': 'Mihomo · managed DNS', 
        'bootstrap-plaintext': 'Plaintext recovery · bootstrap', 'portal-plaintext': 'Plaintext recovery · portal',
        'degraded-plaintext': 'Plaintext recovery · encrypted DNS degraded', 'degraded-dot-only': 'Unbound · encrypted DNS degraded',
        'resolver-error': 'Resolver identity check failed', 'split-error': 'Split DNS configuration error'}
-REASONS = {'controller-unavailable': 'Core controller unavailable', 'node': 'Authorized proxy leaves failed the HTTP probe', 'dns': 'Managed DNS check failed',
+REASONS = {'controller-unavailable': 'Core controller unavailable', 'node': 'Managed proxy path failed the HTTP probe', 'dns': 'Managed DNS check failed',
            'application': 'System DNS probe failed for an application user', 'tun': 'Transparent path check failed',
            'no-tun': 'TUN device or routes unavailable', 'core-gone': 'Proxy core is not running', 'config': 'Core configuration or listener identity mismatch',
            'route': 'Probe did not use the authorized proxy path', 'obs': 'Connection observation unavailable', 'direct-mode': 'Core is in Direct mode',
@@ -23,6 +23,7 @@ REASONS = {'controller-unavailable': 'Core controller unavailable', 'node': 'Aut
            'policy-repair': 'Repairing policy', 'policy-repair-failed': 'Policy repair failed',
            'policy-repair-backoff': 'Waiting to retry policy repair', 'interrupted': 'Probe cancelled by supervisor'}
 HEALTH_STAGES = {'mixed-request': 'Mixed HTTP request failed',
+                 'leaf-unavailable': 'Managed proxy path unavailable',
                  'target-unavailable': 'HTTP targets unavailable after successful proxy sessions',
                  'remote-outage': 'Remote proxy path unavailable',
                  'listener-observation': 'Listener observation unavailable',
@@ -257,6 +258,12 @@ def rows(state):
     if lease.get('required') or mode == 'blocked':
         yield 'Desktop delay tests', ('B lease active' if mode == 'proxy' and lease.get('active') and not state.get('alarm')
                                       else 'Waiting for B authorization · retry once active')
+    if mode == 'proxy' and (application := state.get('application_health')):
+        labels = {'system-dns': 'System DNS', 'rules-https': 'Desktop HTTPS',
+                  'strict-connect': 'Strict CONNECT', 'strict-https': 'Strict HTTPS'}
+        results = {'passed': 'Passed', 'failed': 'Failed', 'not-probed': 'Not proven'}
+        yield 'Desktop path check', ' · '.join(f'{labels[key]} {results[value]}'
+            for key, value in application['checks'].items()) + ' · ' + stamp(application['at'])
     if state.get('mode') == 'direct':
         encryption = {'strict': 'Strict encryption', 'opportunistic': 'Bounded plaintext recovery allowed'}.get(state.get('dns_encryption'), 'Unknown policy')
         yield 'DNS policy', encryption
@@ -379,6 +386,7 @@ def main():
     spec = importlib.util.spec_from_file_location('network_state', args.state_tool)
     source = importlib.util.module_from_spec(spec); spec.loader.exec_module(source)
     state = source.readiness(target='auto', maximum=args.max_age, verification_maximum=args.verification_max_age)
+    state['application_health'] = source.application_health()
     state['proxy_only'] = state.get('routing_applied') == 'proxy-only' if state.get('routing_schema') else args.proxy_only
     state['subscription_health'] = source.subscription_health(
         '/nonexistent/controlled-source-profiles' if args.controlled_source else args.profiles, state.get('profile_refresh'),

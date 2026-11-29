@@ -188,6 +188,7 @@ let
     runtime = "/run/proxy-mode";
     budget_seconds = config.my.proxy.healthBudgetSeconds;
     request_timeout_seconds = config.my.proxy.healthRequestTimeoutSeconds;
+    mixed_hedge_seconds = if config.my.proxy.controlledSources then 2 else 0;
     dns_leaf_group = config.my.proxy.controlledSources && config.my.proxy.localDnssec && !config.my.proxy.proxyOnly
       && lib.any (lib.hasSuffix "#lf-dns") config.my.proxy.managedDnsTransport.dns.nameserver;
     session_urls = lib.optionals (config.my.proxy.controlledSources && config.my.proxy.localDnssec && !config.my.proxy.proxyOnly)
