@@ -144,6 +144,47 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(self.request("/api/action", {"action": "proxy.on"}, headers=token)[0], 401)
         self.assertEqual(self.request("/api/status", headers=token)[0], 401)
 
+    def test_new_pair_revokes_the_previous_code_and_token(self):
+        sessions = console.Sessions()
+        first = sessions.new_pair()
+        token = sessions.pair(first)
+        sessions.authorize(token)
+        second = sessions.new_pair()
+        with self.assertRaises(console.RequestError):
+            sessions.pair(first)
+        with self.assertRaises(console.RequestError):
+            sessions.authorize(token)
+        sessions.authorize(sessions.pair(second))
+
+    def test_revoke_clears_codes_and_tokens(self):
+        sessions = console.Sessions()
+        token = sessions.pair(sessions.new_pair())
+        code = sessions.new_pair()
+        sessions.revoke()
+        with self.assertRaises(console.RequestError):
+            sessions.authorize(token)
+        with self.assertRaises(console.RequestError):
+            sessions.pair(code)
+
+    def test_pair_socket_revoke_clears_sessions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "pair.sock"
+            sessions = console.Sessions()
+            token = sessions.pair(sessions.new_pair())
+            server = console.PairSocket(str(path), console.PairHandler, limit=2)
+            server.sessions = sessions
+            server.origin = "http://127.0.0.1:1"
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                console.revoke_code(path)
+                with self.assertRaises(console.RequestError):
+                    sessions.authorize(token)
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
     def test_fixed_egress_forwards_the_catalog_binding_and_session(self):
         _, token = self.pair()
         catalog = self.request("/api/egress", headers=token)[2]["result"]
@@ -167,6 +208,39 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertNotIn(SECRET_URL, json.dumps(reply))
 
+    def test_backend_state_words_are_normalized_for_the_ui(self):
+        self.assertEqual(console.public_state("rolled_back"), "rolled-back")
+        self.assertEqual(console.public_state("proxy-only"), "proxy-only")
+        self.assertIsNone(console.public_state("not a code"))
+        sources = {"selected": "primary", "active_source": "backup", "verification": "rolled_back",
+                   "sources": []}
+        self.assertEqual(console.sanitized_result("source.list", sources), {
+            "selected": "primary", "active_source": "backup", "verification": "rolled-back",
+            "sources": [],
+        })
+        with patch.object(console.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=json.dumps({"profile_refresh": {"result": "rolled_back"}}).encode())):
+            self.assertEqual(console.public_status({"status": "/fixture/proxy-status"}),
+                             {"profile_refresh": {"result": "rolled-back"}})
+
+    def test_status_exposes_sanitized_proxy_failure_stages(self):
+        state = {
+            "mode": "blocked", "ready": False, "routing_phase": "verifying",
+            "last_proxy_health": {
+                "ok": False, "reason": "node", "failure_stage": "leaf-unavailable",
+                "failure_stages": ["mixed-request", "leaf-unavailable"],
+                "failure_streak": 2, "duration_ms": 7400,
+            },
+        }
+        with patch.object(console.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=json.dumps(state).encode())):
+            result = console.public_status({"status": "/fixture/proxy-status"})
+        self.assertEqual(result["last_proxy_health"], {
+            "ok": False, "reason": "node", "failure_stage": "leaf-unavailable",
+            "failure_stages": ["mixed-request", "leaf-unavailable"],
+            "failure_streak": 2, "duration_ms": 7400,
+        })
+
     def test_write_checks_origin_and_action_allowlist(self):
         _, token = self.pair()
         self.assertEqual(self.request("/api/action", {"action": "proxy.on"},
@@ -186,6 +260,19 @@ class ConsoleTests(unittest.TestCase):
         with patch.object(console, "controller", side_effect=controller):
             self.assertEqual(console.rule_egress({}), {
                 "group": "lf-remote", "node": "东京 · 01", "type": "Vless", "delay": 42})
+
+    def test_rule_egress_follows_nested_groups_to_the_leaf(self):
+        rules = {"rules": [{"type": "Match", "payload": "", "proxy": "catch-all"}]}
+        nested = {
+            "catch-all": {"type": "Selector", "now": "proxy-select", "all": ["proxy-select"]},
+            "proxy-select": {"type": "Selector", "now": "node-a", "all": ["node-a"]},
+            "node-a": {"type": "Vless", "history": [{"delay": 88}]},
+        }
+        with patch.object(console, "controller", return_value=rules), \
+                patch.object(console, "node_catalog", return_value=nested):
+            self.assertEqual(console.rule_egress({}), {
+                "group": "catch-all", "node": "node-a", "type": "Vless", "delay": 88,
+            })
 
     def test_preferences_roundtrip_validation_and_index_injection(self):
         status, _, body = self.request("/api/preferences")

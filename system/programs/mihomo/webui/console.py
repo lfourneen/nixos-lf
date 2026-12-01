@@ -31,13 +31,15 @@ from urllib.parse import quote, urlencode
 BROKER = "/run/mihomo-control/control.sock"
 REQUEST_LIMIT = 32768
 REPLY_LIMIT = 2 * 1024 * 1024
-ACTIVE_SECONDS = 300
-SESSION_SECONDS = 1200
+CONTROLLER_REPLY_LIMIT = 8 * 1024 * 1024
+ACTIVE_SECONDS = 1800
+SESSION_SECONDS = 6 * 60 * 60
 PAIR_SECONDS = 120
 BROKER_SECONDS = 565
 SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 ERROR_CODE = re.compile(r"[a-z0-9][a-z0-9-]{0,79}\Z")
+STATE_CODE = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}\Z")
 SECRET = re.compile(r"[a-zA-Z0-9_-]{32,48}\Z")
 PALETTES = ("valley", "wuling")
 APPEARANCES = ("light", "dark")
@@ -76,6 +78,13 @@ class RequestError(Exception):
     def __init__(self, code, status=400):
         self.code = code
         self.status = status
+
+
+def public_state(value):
+    """Expose a safe state word, normalizing backend underscores for the UI."""
+    if not isinstance(value, str) or not STATE_CODE.fullmatch(value):
+        return None
+    return value.replace("_", "-")
 
 
 def json_bytes(value):
@@ -153,7 +162,7 @@ def controller(settings, method, path, body=None):
         connection.request(method, path, body=json_bytes(body) if body is not None else None,
                            headers={"Content-Type": "application/json"})
         reply = connection.getresponse()
-        payload = reply.read(REPLY_LIMIT + 1)
+        payload = reply.read(CONTROLLER_REPLY_LIMIT + 1)
         if reply.status in (401, 403):
             raise RequestError("controller-denied", 403)
         if reply.status == 429:
@@ -162,7 +171,7 @@ def controller(settings, method, path, body=None):
             raise RequestError("controller-request-failed", 409)
         if not payload:
             return {}
-        if len(payload) > REPLY_LIMIT:
+        if len(payload) > CONTROLLER_REPLY_LIMIT:
             raise RequestError("invalid-backend-response", 502)
         return json_object(payload)
     except (OSError, http.client.HTTPException) as error:
@@ -228,6 +237,23 @@ def node_summary(node):
     return result
 
 
+GROUP_TYPES = ("Selector", "URLTest", "Fallback", "LoadBalance")
+
+
+def resolve_leaf(proxies, name):
+    """Follow nested selector groups to the leaf that actually handles traffic."""
+    seen = set()
+    while node_name(name) and name not in seen:
+        seen.add(name)
+        record = proxies.get(name)
+        if not isinstance(record, dict):
+            return name, None
+        if record.get("type") not in GROUP_TYPES:
+            return name, record
+        name = record.get("now")
+    return None, None
+
+
 def rule_egress(settings):
     """Read the selected node of the catch-all rule without exposing the ruleset."""
     rules = controller(settings, "GET", "/rules").get("rules")
@@ -245,12 +271,12 @@ def rule_egress(settings):
         return {}
     proxies = node_catalog(settings)
     record = proxies.get(target)
-    if isinstance(record, dict) and record.get("type") in ("Selector", "URLTest", "Fallback", "LoadBalance"):
-        selected = record.get("now")
+    if isinstance(record, dict) and record.get("type") in GROUP_TYPES:
+        selected, leaf = resolve_leaf(proxies, record.get("now"))
         if not node_name(selected):
             return {"group": target}
         result = {"group": target, "node": selected}
-        result.update(node_summary(proxies.get(selected)))
+        result.update(node_summary(leaf))
         return result
     if isinstance(record, dict):
         result = {"group": target, "node": target}
@@ -296,20 +322,45 @@ def public_status(settings):
         "routing_phase", "routing_epoch", "egress_requested", "verification", "alarm",
         "dns_mode", "dns_validation", "source_recovery_cache",
     )
-    public = {key: state[key] for key in fields
-              if key in state and (type(state[key]) in (bool, int) or state[key] is None
-                                   or isinstance(state[key], str) and ERROR_CODE.fullmatch(state[key]))}
+    public = {}
+    for key in fields:
+        if key not in state:
+            continue
+        value = state[key]
+        if type(value) in (bool, int) or value is None:
+            public[key] = value
+            continue
+        item = public_state(value)
+        if item is not None:
+            public[key] = item
     for key, names in (
         ("authorization_lease", ("active", "remaining")),
-        ("last_proxy_health", ("data_plane_ok", "tun_ok", "route_ok", "dns_ok", "managed_dns_ok")),
+        ("last_proxy_health", ("ok", "reason", "failure_stage", "failure_stages",
+                                "failure_streak", "duration_ms", "data_plane_ok", "tun_ok",
+                                "route_ok", "dns_ok", "managed_dns_ok")),
         ("profile_refresh", ("result", "phase")),
         ("source_fetch", ("result", "phase")),
     ):
         record = state.get(key)
-        if isinstance(record, dict):
-            public[key] = {field: record[field] for field in names if field in record
-                           and (type(record[field]) in (bool, int)
-                                or isinstance(record[field], str) and ERROR_CODE.fullmatch(record[field]))}
+        if not isinstance(record, dict):
+            continue
+        item = {}
+        for field in names:
+            if field not in record:
+                continue
+            value = record[field]
+            if type(value) in (bool, int):
+                item[field] = value
+                continue
+            if field == "failure_stages" and isinstance(value, list):
+                stages = [code for code in (public_state(entry) for entry in value[:8])
+                          if code is not None]
+                item[field] = stages
+                continue
+            code = public_state(value)
+            if code is not None:
+                item[field] = code
+        public[key] = item
     return public
 
 
@@ -374,10 +425,8 @@ def sanitized_result(action, value):
     if action == "source.list":
         if not isinstance(value, dict) or not isinstance(value.get("sources"), list):
             raise RequestError("invalid-backend-response", 502)
-        public = {}
-        for key in ("selected", "active_source", "verification"):
-            item = value.get(key)
-            public[key] = item if isinstance(item, str) and ERROR_CODE.fullmatch(item) else None
+        public = {key: public_state(value.get(key))
+                  for key in ("selected", "active_source", "verification")}
         public["sources"] = [
             {"id": item["id"], "revision": item["revision"],
              "settled_digest": item.get("settled_digest")
@@ -405,8 +454,8 @@ def sanitized_result(action, value):
         if type(value.get("delay")) is int and 0 < value["delay"] <= 60000:
             public["delay"] = value["delay"]
         return public
-    item = value.get("result") if isinstance(value, dict) else None
-    return {"result": item} if isinstance(item, str) and ERROR_CODE.fullmatch(item) else {}
+    item = public_state(value.get("result")) if isinstance(value, dict) else None
+    return {"result": item} if item is not None else {}
 
 
 class Sessions:
@@ -435,8 +484,17 @@ class Sessions:
             self.prune(now)
             code = secrets.token_urlsafe(24)
             self.pair_codes = {code: now + PAIR_SECONDS}
+            # Only the newest generated code and the single token it later
+            # produces may remain valid.
+            self.tokens.clear()
             self.last_active = now
             return code
+
+    def revoke(self):
+        with self.lock:
+            self.pair_codes.clear()
+            self.tokens.clear()
+            self.last_active = time.monotonic()
 
     def pair(self, code):
         with self.lock:
@@ -506,8 +564,13 @@ class PairHandler(socketserver.BaseRequestHandler):
         if uid != os.getuid():
             return
         with self.request.makefile("rb") as reader:
-            if reader.readline(6) != b"pair\n":
-                return
+            command = reader.readline(8)
+        if command == b"revoke\n":
+            self.server.sessions.revoke()
+            self.request.sendall(json_bytes({"ok": True}) + b"\n")
+            return
+        if command != b"pair\n":
+            return
         code = self.server.sessions.new_pair()
         response = {"url": self.server.origin, "code": code}
         assets = getattr(self.server, "assets_path", None)
@@ -988,6 +1051,40 @@ def pair_code(path):
         return response
 
 
+def revoke_code(path):
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(2)
+        sock.connect(str(path))
+        _, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != os.getuid():
+            raise RequestError("unsafe-runtime-directory")
+        sock.sendall(b"revoke\n")
+        with sock.makefile("rb") as reader:
+            response = json_object(reader.readline(1024))
+        if response.get("ok") is not True:
+            raise RequestError("invalid-backend-response")
+
+
+def revoke_console(settings):
+    session = temporary_session(settings)
+    if not session:
+        raise RequestError("local-session-required")
+    path = runtime_directory(settings["desktop_uid"]) / f"session-{session}.sock"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        print("Mihomo WebUI: no active console session")
+        return
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != settings["desktop_uid"]:
+        raise RequestError("unsafe-runtime-directory")
+    try:
+        revoke_code(path)
+    except (FileNotFoundError, ConnectionRefusedError):
+        print("Mihomo WebUI: no active console session")
+        return
+    print("Mihomo WebUI: all paired sessions revoked")
+
+
 def launch(settings_file, settings):
     uid = settings["desktop_uid"]
     session = temporary_session(settings)
@@ -1072,6 +1169,8 @@ def cli_args(name):
         parser.add_argument("--cached", action="store_true")
     elif name == "on":
         parser.add_argument("--no-ui", action="store_true")
+    elif name == "ui":
+        parser.add_argument("--revoke", action="store_true")
     return parser
 
 
@@ -1126,6 +1225,9 @@ def main():
         return
     parsed = cli_args(name).parse_args(argv)
     if name == "ui":
+        if parsed.revoke:
+            revoke_console(settings)
+            return
         display_console(settings_file, settings)
         return
     action, args = cli_operation(name, parsed)

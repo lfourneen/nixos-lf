@@ -37,6 +37,15 @@ const terms = {
   ok: "已验证",
   degraded: "有预警",
   unknown: "暂无结果",
+  "leaf-unavailable": "节点不可达",
+  "mixed-request": "混合请求失败",
+  node: "节点不可用",
+  obs: "健康观察失败",
+  tun: "TUN 不可用",
+  dns: "DNS 验证失败",
+  route: "路由不可用",
+  "controller-unavailable": "核心控制器不可用",
+  application: "应用路径失败",
   "local-dnssec": "本机 DNSSEC",
   "encrypted-core": "核心加密解析",
   "mode-a-local": "直连本机解析",
@@ -127,6 +136,7 @@ const english = {
   "当前请求": "Requested source",
   "运行来源": "Running source",
   "刷新结果": "Refresh result",
+  "请求的来源未通过健康验证，系统仍在使用运行来源。可在“路由控制”中选择该来源的固定出口重试。": "The requested source did not pass health verification, so the running source remains active. Choose a fixed egress from the requested source under Routing control and retry.",
   "管理订阅": "Manage sources",
   "网络诊断": "Network diagnostics",
   "解析模式": "Resolver mode",
@@ -183,7 +193,7 @@ const english = {
   "切换界面文案，不改变系统代理行为。": "Switch interface text without changing proxy behavior.",
   "中文": "Chinese",
   "简体中文": "Simplified Chinese",
-  "偏好只保存在运行 WebUI 的本机账户下；不会写入订阅，也不会改变代理行为。": "Preferences are stored under the local account running the WebUI. They are not written to subscriptions and do not change proxy behavior.",
+  "界面偏好只保存在运行 WebUI 的本机账户里，不会写入订阅，也不会影响代理行为。": "Interface preferences are stored only under the local account running the WebUI. They are not written to subscriptions and do not affect proxy behavior.",
   "登记或修改来源需要在系统窗口中确认。": "Registering or editing a source requires confirmation in a system window.",
   "来源 ID": "Source ID",
   "例如 office": "e.g. office",
@@ -199,6 +209,19 @@ const english = {
   "暂无可用出口": "No available egress",
   "代理运行中": "Proxy running",
   "代理验证中": "Verifying proxy",
+  "正在验证代理配置": "Verifying proxy configuration",
+  "系统正在启动核心并检查 TUN、DNS 和出口，完成后会自动更新。": "The system is starting the core and checking TUN, DNS, and egress. This view updates automatically.",
+  "正在确认代理状态": "Confirming proxy state",
+  "正在读取最终的路由和健康结果，完成后会自动更新。": "Reading the final routing and health result. This view updates automatically.",
+  "正在关闭代理": "Stopping proxy",
+  "系统正在停止核心并恢复直连，完成后会自动更新。": "The system is stopping the core and restoring direct routing. This view updates automatically.",
+  "验证中": "Verifying",
+  "确认中": "Confirming",
+  "关闭中": "Stopping",
+  "代理验证未通过。失败原因：{reason}。请在“路由控制”中选择一个固定出口并应用，验证通过后会恢复代理。": "Proxy verification failed. Failure reason: {reason}. Choose a fixed egress under Routing control and apply it; proxying resumes after verification.",
+  "代理已开启。": "Proxy is running.",
+  "代理未通过验证：": "Proxy verification failed: ",
+  "代理未通过验证，已停在保护模式 C。": "Proxy verification failed; the system remains in protected Mode C.",
   "直连模式": "Direct mode",
   "流量已阻断": "Traffic blocked",
   "状态待确认": "Status unconfirmed",
@@ -275,7 +298,8 @@ const english = {
   "已提交来源切换。": "Source switch submitted.",
   "已撤销来源。": "Source revoked.",
   "已处理刷新请求。": "Refresh request processed.",
-  "无法连接本机控制台。若控制台已休眠，请在终端重新运行 mihomo-ui。": "Cannot reach the local console. If it is asleep, run mihomo-ui in the terminal again.",
+  "无法连接本机控制台。请先刷新页面。如果仍然失败，再检查 mihomo-ui 是否在运行。": "Cannot reach the local console. Refresh the page first. If the problem persists, check whether mihomo-ui is running.",
+  "操作请求中断，正在确认系统状态…": "The action request was interrupted; checking the system state…",
   "控制台返回了无法识别的数据。": "The console returned unrecognized data.",
   "请求未完成。请查看状态或通过终端重试。": "The request did not complete. Check the status or retry from the terminal.",
   "Mihomo 控制台": "Mihomo Console",
@@ -292,7 +316,7 @@ const english = {
   "修改订阅": "Edit source",
   "保存修改": "Save changes",
   "更新界面": "Update interface",
-  "修改系统配置或界面资源后，重新加载本页；后台服务会从当前系统配置读取最新静态资源。": "After changing system configuration or interface assets, reload this page. The background service reads the latest static assets from current system configuration.",
+  "修改系统配置或界面资源后，请重新加载本页。后台服务会自动读取当前系统配置中的最新静态资源。": "After changing system configuration or interface assets, reload this page. The background service will load the latest static assets from the current system configuration.",
   "重新加载界面": "Reload interface",
   "正在重新加载界面…": "Reloading the interface…",
 };
@@ -326,6 +350,15 @@ const englishTerms = {
   ok: "verified",
   degraded: "degraded",
   unknown: "no result",
+  "leaf-unavailable": "node unreachable",
+  "mixed-request": "mixed request failed",
+  node: "node unavailable",
+  obs: "health observation failed",
+  tun: "TUN unavailable",
+  dns: "DNS verification failed",
+  route: "route unavailable",
+  "controller-unavailable": "core controller unavailable",
+  application: "application path failed",
   "local-dnssec": "local DNSSEC",
   "encrypted-core": "encrypted core DNS",
   "mode-a-local": "local direct DNS",
@@ -408,6 +441,9 @@ const state = {
   sourceError: "",
   nodeError: "",
   pending: false,
+  action: null,
+  settling: false,
+  settleGeneration: 0,
   sourceEdit: null,
   poll: null,
 };
@@ -511,6 +547,8 @@ async function savePreference(name, value) {
     const elapsed = now - started;
     const progress = Math.min(1, elapsed / rise);
     const eased = 1 - Math.pow(1 - progress, 3);
+    // The rail itself ends above the fixed footer, so the readout only needs
+    // the small gap that keeps it aligned with the fill tip.
     const travel = Math.max(0, (rail?.clientHeight || 0) - (readout?.offsetHeight || 0) - 8);
     boot.style.setProperty("--boot-progress", eased.toFixed(4));
     boot.style.setProperty("--boot-readout-top", Math.round(eased * travel) + "px");
@@ -552,26 +590,59 @@ function notice(message, kind = "") {
   hidden("notice", !message);
 }
 
+const SESSION_KEY = "mihomo-ui-session";
+
+function readSession() {
+  try {
+    return window.sessionStorage.getItem(SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeSession(token) {
+  try {
+    if (token) window.sessionStorage.setItem(SESSION_KEY, token);
+    else window.sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // A disabled storage API only means this tab cannot survive a reload.
+  }
+}
+
+function startPolling() {
+  if (state.poll) window.clearInterval(state.poll);
+  state.poll = window.setInterval(() => {
+    if (state.token) void Promise.all([updateStatus(), updateSources(), updateRuleEgress()]).catch(() => {});
+  }, 10000);
+}
+
+function stopPolling() {
+  window.clearInterval(state.poll);
+  state.poll = null;
+}
+
 function setSession(token) {
   state.token = token;
+  writeSession(token);
   document.body.dataset.session = token ? "active" : "";
   text("session-label", token ? tr("会话已配对") : tr("待配对"));
   hidden("pair-screen", Boolean(token));
   hidden("console", !token);
   hidden("reload", !token);
   if (!token) {
-    window.clearInterval(state.poll);
-    state.poll = null;
+    stopPolling();
     state.status = null;
     state.sources = null;
     state.groups = [];
     state.egress = [];
     state.ruleEgress = null;
     state.delays.clear();
+  } else {
+    startPolling();
   }
 }
 
-async function request(path, data) {
+async function request(path, data, retries = data ? 0 : 2) {
   const headers = {"Accept": "application/json"};
   if (state.token) headers.Authorization = "Bearer " + state.token;
   if (data) headers["Content-Type"] = "application/json";
@@ -586,7 +657,13 @@ async function request(path, data) {
       redirect: "error",
     });
   } catch {
-    throw new Error(tr("无法连接本机控制台。若控制台已休眠，请在终端重新运行 mihomo-ui。"));
+    if (retries > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return request(path, data, retries - 1);
+    }
+    throw new Error(tr(data
+      ? "操作请求中断，正在确认系统状态…"
+      : "无法连接本机控制台。请先刷新页面。如果仍然失败，再检查 mihomo-ui 是否在运行。"));
   }
   let body;
   try {
@@ -599,7 +676,9 @@ async function request(path, data) {
     text("pair-message", errorText("session-required"));
   }
   if (!response.ok || body.ok !== true) {
-    throw new Error(errorText(body.error));
+    const error = new Error(errorText(body.error));
+    error.code = body.error;
+    throw error;
   }
   return body.result;
 }
@@ -688,7 +767,15 @@ function renderStatus() {
   let headline = "读取中";
   let description = "";
   let badge = "—";
-  if (mode === "proxy") {
+  if (state.pending && state.action === "proxy.on") {
+    headline = "正在验证代理配置";
+    description = "系统正在启动核心并检查 TUN、DNS 和出口，完成后会自动更新。";
+    badge = "验证中";
+  } else if (state.pending && state.action === "proxy.off") {
+    headline = "正在关闭代理";
+    description = "系统正在停止核心并恢复直连，完成后会自动更新。";
+    badge = "关闭中";
+  } else if (mode === "proxy") {
     headline = ready ? "代理运行中" : "代理验证中";
     description = "策略验证、TUN 和 DNS 状态由系统服务维护。";
     badge = "模式 B";
@@ -697,9 +784,23 @@ function renderStatus() {
     description = "本机流量按系统直连策略发送。";
     badge = "模式 A";
   } else if (mode === "blocked") {
-    headline = "流量已阻断";
-    description = "系统处于保护状态。请在“路由控制”中选择一个固定出口并应用。验证通过后会恢复代理。";
-    badge = "模式 C";
+    const healthFailed = status.last_proxy_health?.ok === false;
+    if (state.pending) {
+      headline = "正在验证代理配置";
+      description = "系统正在启动核心并检查 TUN、DNS 和出口，完成后会自动更新。";
+      badge = "验证中";
+    } else if (state.settling && !healthFailed) {
+      headline = "正在确认代理状态";
+      description = "正在读取最终的路由和健康结果，完成后会自动更新。";
+      badge = "确认中";
+    } else {
+      const failure = failureSummary(status);
+      headline = "流量已阻断";
+      description = failure
+        ? tr("代理验证未通过。失败原因：{reason}。请在“路由控制”中选择一个固定出口并应用，验证通过后会恢复代理。", {reason: failure})
+        : "系统处于保护状态。请在“路由控制”中选择一个固定出口并应用。验证通过后会恢复代理。";
+      badge = "模式 C";
+    }
   } else if (mode) {
     headline = "状态待确认";
     description = "系统暂未确认代理策略。";
@@ -736,7 +837,11 @@ function renderStatus() {
   text("overview-transport", status.last_proxy_health ? resultText(status.last_proxy_health.data_plane_ok) : "—");
   text("overview-source-requested", state.sources?.selected || "—");
   text("overview-source-active", state.sources?.active_source || "—");
-  text("overview-source-result", term(status.profile_refresh?.result || state.sources?.verification));
+  const refreshResult = status.profile_refresh?.result || state.sources?.verification;
+  const rolledBack = refreshResult === "rolled-back" || refreshResult === "rolled_back";
+  text("overview-source-result", term(refreshResult));
+  hidden("source-rollback", !(rolledBack && state.sources?.selected
+    && state.sources?.active_source && state.sources.selected !== state.sources.active_source));
   hidden("recovery", mode !== "blocked");
   hidden("applied-rules", activeRoute !== "rules");
   hidden("applied-fixed", !activeFixed);
@@ -885,6 +990,60 @@ function setPending(value) {
   renderNodes();
 }
 
+function failureSummary(status) {
+  const health = status?.last_proxy_health;
+  if (health && health.ok === false) {
+    const stages = Array.isArray(health.failure_stages) ? health.failure_stages : [];
+    if (stages.length) return stages.map((stage) => term(stage)).join(" → ");
+    if (health.failure_stage) return term(health.failure_stage);
+    if (health.reason) return term(health.reason);
+  }
+  if (status?.reason) return term(status.reason);
+  return "";
+}
+
+function stableStatus(status) {
+  if (!status) return false;
+  if (status.mode === "proxy") return status.ready === true;
+  if (status.mode === "direct") return true;
+  if (status.mode === "blocked") {
+    const health = status.last_proxy_health;
+    return status.routing_phase === "failed"
+      || (health?.ok === false && Number(health.failure_streak) >= 2);
+  }
+  return false;
+}
+
+async function settle(generation, timeout = 300000) {
+  if (!state.token || generation !== state.settleGeneration) return state.status;
+  state.settling = true;
+  renderStatus();
+  let failures = 0;
+  const deadline = performance.now() + timeout;
+  try {
+    while (state.token && generation === state.settleGeneration && performance.now() < deadline) {
+      try {
+        await updateStatus();
+        failures = 0;
+        if (stableStatus(state.status)) break;
+      } catch {
+        failures += 1;
+        if (failures >= 5) {
+          notice(tr("无法连接本机控制台。请先刷新页面。如果仍然失败，再检查 mihomo-ui 是否在运行。"), "error");
+          break;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+  } finally {
+    if (generation === state.settleGeneration) {
+      state.settling = false;
+      renderStatus();
+    }
+  }
+  return state.status;
+}
+
 async function refresh({foreground = true} = {}) {
   try {
     await updateStatus();
@@ -899,21 +1058,54 @@ async function refresh({foreground = true} = {}) {
 async function change(action, args, message, confirmation = null) {
   if (state.pending || !state.token) return;
   if (confirmation && !await ask(confirmation.title, confirmation.copy)) return;
+  state.action = action;
   setPending(true);
   notice(tr("正在执行。若出现系统授权窗口，请在桌面中完成确认。"));
+  let actionError = null;
+  let actionRejected = false;
   try {
     const reply = await request("/api/action", {action, ...args});
     if (["refused", "rejected", "rolled_back", "rolled-back", "failed", "timeout"].includes(reply?.result)) {
+      actionRejected = true;
       notice(tr("系统未应用该请求。请刷新状态并查看运行来源或当前路由。"), "error");
     } else {
       notice(message);
     }
   } catch (error) {
+    actionError = error;
     notice(error.message, "error");
   } finally {
     setPending(false);
-    if (state.token) void refresh();
+    state.action = null;
+    if (state.token) {
+      state.settling = true;
+      renderStatus();
+    }
   }
+  if (!state.token) return;
+  const authorizationFailure = actionError?.code && (
+    actionError.code.startsWith("authorization-")
+    || ["local-session-required", "authentication-agent-unavailable", "proxy-enable-required"].includes(actionError.code));
+  if (authorizationFailure) {
+    state.settling = false;
+    renderStatus();
+    void refresh({foreground: false});
+    return;
+  }
+  const generation = ++state.settleGeneration;
+  await settle(generation, actionError && !actionError.code ? 300000 : 15000);
+  if (action === "proxy.on") {
+    const failure = failureSummary(state.status);
+    if (state.status?.mode === "proxy" && state.status?.ready) {
+      notice(tr("代理已开启。"));
+    } else if (state.status?.mode === "blocked") {
+      notice(failure ? tr("代理未通过验证：") + failure
+        : actionRejected ? tr("系统未应用该请求。请刷新状态并查看运行来源或当前路由。")
+        : actionError ? actionError.message
+        : tr("代理未通过验证，已停在保护模式 C。"), "error");
+    }
+  }
+  void refresh({foreground: false});
 }
 
 async function measure(name) {
@@ -998,11 +1190,6 @@ element("pair-form").addEventListener("submit", async (event) => {
     showView();
     element("main").focus();
     void refresh();
-    state.poll = window.setInterval(() => {
-      if (state.token && !document.hidden) {
-        void Promise.all([updateStatus(), updateRuleEgress()]).catch(() => {});
-      }
-    }, 8000);
   } catch (error) {
     text("pair-message", error.message);
   } finally {
@@ -1069,5 +1256,11 @@ element("reload-interface").addEventListener("click", () => {
   text("settings-message", tr("正在重新加载界面…"));
   window.location.reload();
 });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.token) void refresh();
+});
 syncPreferenceControls();
+const stored = readSession();
+if (stored) setSession(stored);
 showView();
+if (stored) void refresh();

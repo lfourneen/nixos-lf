@@ -44,6 +44,7 @@
   let visible = true;
   let running = false;
   let stopped = false;
+  let scrollOffset = window.scrollY || 0;
 
   function readPalette() {
     const style = getComputedStyle(root);
@@ -120,6 +121,10 @@
     if (!heights || width < 1 || height < 1) return;
     const started = performance.now();
     const time = reduced.matches ? 1.8 : now * .00042;
+    // A slow field shift tied to scroll gives the fixed backdrop a parallax
+    // response without moving the canvas itself.
+    const shift = reduced.matches ? 0 : scrollOffset * .00015;
+    const shiftX = reduced.matches ? 0 : scrollOffset * .00004;
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.setTransform(scale, 0, 0, scale, 0, 0);
@@ -129,7 +134,7 @@
     for (let y = 0; y <= rows; y += 1) {
       const row = y / rows;
       for (let x = 0; x <= columns; x += 1) {
-        heights[y * stride + x] = heightAt(x / columns, row, time);
+        heights[y * stride + x] = heightAt(x / columns + shiftX, row + shift, time);
       }
     }
 
@@ -138,13 +143,20 @@
       const level = -.64 + index * (1.34 / (levels - 1));
       const major = index % 4 === 0;
       context.strokeStyle = major ? palette.major : palette.minor;
-      context.lineWidth = major ? 1.15 : .68;
       context.beginPath();
       for (let y = 0; y < rows; y += 1) {
         for (let x = 0; x < columns; x += 1) {
           traceCell(x, y, level);
         }
       }
+      if (major) {
+        context.save();
+        context.globalAlpha = .22;
+        context.lineWidth = 3.8;
+        context.stroke();
+        context.restore();
+      }
+      context.lineWidth = major ? 1.5 : .9;
       context.stroke();
     }
 
@@ -154,7 +166,7 @@
     context.font = "9px ui-monospace, SFMono-Regular, monospace";
     context.beginPath();
     for (const [x, y, label] of [[.18, .3, "A-04"], [.54, .57, "B-17"], [.82, .79, "C-09"]]) {
-      fiducial(x * width, y * height, label);
+      fiducial(((x + shiftX) % 1) * width, ((y + shift) % 1) * height, label);
     }
     context.stroke();
 
@@ -234,6 +246,10 @@
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && !reduced.matches) start();
   });
+
+  window.addEventListener("scroll", () => {
+    scrollOffset = window.scrollY || 0;
+  }, {passive: true});
 
   window.addEventListener("pagehide", () => {
     stopped = true;

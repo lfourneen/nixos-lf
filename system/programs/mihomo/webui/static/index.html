@@ -132,6 +132,7 @@
                   <dt>运行来源</dt><dd id="overview-source-active">—</dd>
                   <dt>刷新结果</dt><dd id="overview-source-result">—</dd>
                 </dl>
+                <p id="source-rollback" class="hint" hidden>请求的来源未通过健康验证，系统仍在使用运行来源。可在“路由控制”中选择该来源的固定出口重试。</p>
                 <a class="text-link" href="#sources">管理订阅 <span aria-hidden="true">↗</span></a>
               </section>
               <section class="panel" aria-labelledby="network-title">
@@ -298,12 +299,12 @@
               <div class="settings-reload">
                 <div>
                   <h3>更新界面</h3>
-                  <p>修改系统配置或界面资源后，重新加载本页；后台服务会从当前系统配置读取最新静态资源。</p>
+                  <p>修改系统配置或界面资源后，请重新加载本页。后台服务会自动读取当前系统配置中的最新静态资源。</p>
                 </div>
                 <button id="reload-interface" class="button outline" type="button">重新加载界面</button>
               </div>
               <p id="settings-message" class="inline-message" aria-live="polite"></p>
-              <p class="hint">偏好只保存在运行 WebUI 的本机账户下；不会写入订阅，也不会改变代理行为。</p>
+              <p class="hint">界面偏好只保存在运行 WebUI 的本机账户里，不会写入订阅，也不会影响代理行为。</p>
             </div>
           </section>
         </div>
