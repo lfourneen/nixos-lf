@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -26,7 +27,7 @@ def module(name, path):
 stage = module('refresh_stage', sys.argv.pop(1))
 refresh = module('source_refresh', sys.argv.pop(1))
 readiness = sys.argv.pop(1)
-SERVICE_REQUEST = stage.service_request
+CORE_PID = stage.core_pid
 PASS = dict(verdict='pass', deny={}, warn={}, unknown={})
 DENY = dict(verdict='deny', deny={'node_identity': 1}, warn={}, unknown={})
 
@@ -205,14 +206,15 @@ class SourceRefreshTests(unittest.TestCase):
         self.settings = dict(state=str(self.state), runtime=str(self.runtime), source_root=str(self.store),
             core_gid=os.getgid(), managed_policy=str(self.policy), readiness_tool=readiness,
             refresh_policy='auto', audit_policy='enforce', require_tun=True,
-            systemctl='/fixed/systemctl', guard_service='clash-source-guard.service', launcher='/fixed/launcher')
+            systemctl='/fixed/systemctl', core_unit='mihomo.service', core_uid=os.getuid(),
+            guard_service='clash-source-guard.service')
         def inputs(settings):
             directory = (self.source / 'current').resolve()
             return dict(settings, gui_data=str(directory), desktop_uid=os.getuid()), str(directory / 'clash-verge.yaml')
         for name, replacement in (
             ('source_directory', lambda *_: self.source), ('source_input', inputs),
             ('run_audit', lambda *_: copy.deepcopy(PASS)),
-            ('service_request', lambda *_args, **_kwargs: {'core_pid': 1234}),
+            ('core_pid', lambda *_: 1234),
         ):
             context = patch.object(stage, name, replacement)
             context.start()
@@ -240,86 +242,50 @@ class SourceRefreshTests(unittest.TestCase):
         record = json.loads((self.state / 'profile-refresh.json').read_text())
         self.assertEqual((record['result'], record['reason']), ('fallback', 'blocked by audit'))
 
-    def test_real_helper_protocol_returns_an_unwrapped_core_pid(self):
-        import http.server
-        import socketserver
-        import threading
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                expected = 'A thing of beauty is a joy for ever. Its loveliness increases; it will never pass into nothingness.'
-                self.server.seen_magic = self.headers.get('X-IPC-Magic') == expected
-                body = json.dumps({'code': 0, 'data': {'core_pid': 1234}}).encode()
-                self.send_response(200)
-                self.send_header('Content-Length', str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            def log_message(self, *_):
-                pass
-        with socketserver.UnixStreamServer(str(self.runtime / 'service.sock'), Handler) as server:
-            worker = threading.Thread(target=server.handle_request, daemon=True)
-            worker.start()
-            with patch.object(stage, 'service_request', SERVICE_REQUEST):
+    def test_serving_controller_matches_systemd_process_identity(self):
+        directory = self.runtime / 'core'
+        directory.mkdir()
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(directory / 'mihomo.sock'))
+            listener.listen(4)
+            with patch.object(stage, 'core_pid', CORE_PID), \
+                    patch.object(stage.subprocess, 'check_output', return_value=str(os.getpid())) as systemctl:
                 self.assertEqual(refresh.healthy_runtime(self.settings, stage), self.old)
-            worker.join(timeout=2)
-            self.assertFalse(worker.is_alive())
-            self.assertTrue(server.seen_magic)
+                systemctl.assert_called_once_with(['/fixed/systemctl', 'show', '-p', 'MainPID',
+                    '--value', 'mihomo.service'], text=True, timeout=3)
+                self.assertIsNone(refresh.healthy_runtime(dict(self.settings, core_uid=os.getuid() + 1), stage))
+                systemctl.return_value = str(os.getpid() + 1)
+                self.assertIsNone(refresh.healthy_runtime(self.settings, stage))
 
-    def test_core_restart_uses_stop_then_start_without_restarting_helper(self):
-        calls = []
-        pid = 1234
-        def ipc(_settings, method, endpoint, payload=None, **_kwargs):
-            nonlocal pid
-            calls.append((method, endpoint))
-            if method == 'DELETE':
-                pid = None
-            elif method == 'POST':
-                self.assertEqual(payload['core_config']['core_path'], '/fixed/launcher')
-                pid = 5678
-            return dict(core_pid=pid)
-        settings = dict(self.settings, gui_data='/fixed/gui')
-        with patch.object(stage, 'service_request', side_effect=ipc), \
-                patch.object(stage.subprocess, 'run') as systemctl, \
-                patch.object(Path, 'read_text', return_value='5678'), \
-                patch.object(stage.socket, 'socket'):
-            stage.restart_core(settings)
-        self.assertEqual(calls, [('GET', '/status'), ('DELETE', '/clash/stop'),
-            ('GET', '/status'), ('POST', '/clash/start'), ('GET', '/status')])
-        systemctl.assert_not_called()
+    def test_core_restart_uses_fixed_unit_and_checks_readiness(self):
+        with patch.object(stage.subprocess, 'run') as systemctl, \
+                patch.object(stage, 'core_pid', return_value=5678) as pid:
+            stage.restart_core(self.settings)
+        systemctl.assert_called_once_with(['/fixed/systemctl', 'restart', 'mihomo.service'],
+            check=True, timeout=47)
+        pid.assert_called_once_with(self.settings)
 
-    def test_helper_rejection_does_not_trigger_a_unit_restart(self):
-        with patch.object(stage, 'service_request', side_effect=ValueError('refused')), \
-                patch.object(stage.subprocess, 'run') as systemctl:
-            with self.assertRaises(ValueError):
+    def test_restart_refuses_to_change_direct_intent(self):
+        (self.state / 'intent').write_text('direct')
+        with patch.object(stage.subprocess, 'run') as systemctl:
+            with self.assertRaisesRegex(ValueError, 'proxy intent'):
                 stage.restart_core(self.settings)
         systemctl.assert_not_called()
 
-    def test_missing_helper_transport_recovers_unit_then_starts_fixed_core(self):
-        responses = [ConnectionRefusedError(), dict(core_pid=None), {}, dict(core_pid=None), {}, dict(core_pid=5678)]
-        with patch.object(stage, 'service_request', side_effect=responses), \
-                patch.object(stage.subprocess, 'run') as systemctl, \
-                patch.object(Path, 'read_text', return_value='5678'), \
-                patch.object(stage.socket, 'socket'):
-            stage.restart_core(dict(self.settings, gui_data='/fixed/gui'))
-        systemctl.assert_called_once_with(['/fixed/systemctl', 'restart', 'clash-verge.service'],
-            check=True, timeout=30)
+    def test_systemd_waits_for_its_own_listener(self):
+        with patch.dict(os.environ, {'MAINPID': '1234'}), \
+                patch.object(stage, 'confirm_core_controller', side_effect=[FileNotFoundError(), None]) as confirm, \
+                patch.object(stage.time, 'sleep') as sleep:
+            stage.wait_controller(self.settings)
+        self.assertEqual([call.args for call in confirm.call_args_list], [(self.settings, 1234)] * 2)
+        sleep.assert_called_once()
 
-    def test_start_source_waits_for_initial_helper_ipc_without_restarting_it(self):
-        responses = [ConnectionRefusedError(), dict(core_pid=None), {}, dict(core_pid=5678)]
-        with patch.object(stage, 'service_request', side_effect=responses), \
-                patch.object(stage.subprocess, 'run') as systemctl, \
-                patch.object(stage.time, 'sleep'), \
-                patch.object(Path, 'read_text', return_value='5678'), \
-                patch.object(stage.socket, 'socket'):
-            stage.restart_core(dict(self.settings, gui_data='/fixed/gui'), restart=False)
-        systemctl.assert_not_called()
-
-    def test_start_source_ipc_timeout_fails_without_a_second_unit_start(self):
-        with patch.object(stage, 'service_request', side_effect=ConnectionRefusedError()), \
-                patch.object(stage.time, 'monotonic', side_effect=[0, 19]), \
-                patch.object(stage.subprocess, 'run') as systemctl:
+    def test_missing_controller_is_a_startup_failure(self):
+        with patch.dict(os.environ, {'MAINPID': '1234'}), \
+                patch.object(stage, 'confirm_core_controller', side_effect=FileNotFoundError()), \
+                patch.object(stage.time, 'monotonic', side_effect=[0, 29]):
             with self.assertRaisesRegex(ValueError, 'timed out'):
-                stage.restart_core(self.settings, restart=False)
-        systemctl.assert_not_called()
+                stage.wait_controller(self.settings)
 
     def test_invalid_parser_timeout_and_unknown_audit_keep_healthy_core(self):
         for error, reason in ((stage.RefreshError('configuration invalid'), 'configuration invalid'),
@@ -712,7 +678,6 @@ class SourceRefreshTests(unittest.TestCase):
         with patch.object(stage, 'run_audit', return_value=copy.deepcopy(PASS)):
             for name, path, value in (
                     ('intent', self.state / 'intent', 'direct'),
-                    ('GUI selection', self.state / 'source-gui-request.json', '{"source":"two"}'),
                     ('registration', self.source / 'registry.json', '{"id":"one","revision":2}'),
                     ('current', self.source / 'current', self.candidate),
                     ('selection', self.store / 'selected', self.source)):

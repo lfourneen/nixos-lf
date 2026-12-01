@@ -41,12 +41,12 @@ MODULE_PATHS = {'alerts': 'system/config/network/firewall/alerts.py',
  'link_identity': 'system/config/network/identity/link_identity.py',
  'listeners': 'system/config/network/proxy/listeners.py',
  'nm_dns': 'system/config/network/dns/nm_dns.py',
- 'preflight': 'system/programs/clash/service/preflight.py',
+ 'preflight': 'system/programs/mihomo/service/preflight.py',
  'resolved_policy': 'system/config/network/dns/resolved_policy.py',
  'rules': 'system/config/network/firewall/rules.py',
  'state': 'system/config/network/proxy/state.py',
  'udp_health': 'system/config/network/proxy/udp_health.py',
- 'status': 'home/config/clash/status.py',
+ 'status': 'home/config/mihomo/status.py',
  'tailscale_contract': 'system/config/network/tailscale/tailscale_contract.py',
  'tun': 'system/config/network/proxy/tun.py',
  'upgrades': 'system/config/network/maintenance/upgrades.py'}
@@ -1405,12 +1405,12 @@ class UdpHealthTests(unittest.TestCase):
 class ListenerTests(unittest.TestCase):
     def expected(self):
         return [{'protocol': protocol, 'address': '127.0.0.1', 'port': 1053,
-                 'uids': [0], 'cgroup': '/system.slice/clash-verge.service'} for protocol in ('tcp', 'udp')]
+                 'uids': [0], 'cgroup': '/system.slice/mihomo.service'} for protocol in ('tcp', 'udp')]
 
-    def snapshot(self, udp_group='/system.slice/clash-verge.service', udp_uid=0):
+    def snapshot(self, udp_group='/system.slice/mihomo.service', udp_uid=0):
         def run(argv, **kwargs):
             udp = argv[-1].endswith('u')
-            group, uid = (udp_group, udp_uid) if udp else ('/system.slice/clash-verge.service', 0)
+            group, uid = (udp_group, udp_uid) if udp else ('/system.slice/mihomo.service', 0)
             line = f'UNCONN 0 0 127.0.0.1:1053 0.0.0.0:* uid:{uid} ino:123 sk:abcd cgroup:{group} <->\n'
             return subprocess.CompletedProcess(argv, 0, line, '')
         return listeners.snapshot('ss', {'tcp', 'udp'}, run)

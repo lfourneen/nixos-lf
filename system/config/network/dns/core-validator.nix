@@ -111,7 +111,7 @@ in
           RestartSec = 2;
         };
       }) roles // {
-        clash-verge = {
+        mihomo = {
           requires = [ "clash-dns-application.service" "clash-dns-infrastructure.service" ];
           after = [ "clash-dns-application.service" "clash-dns-infrastructure.service" ];
         };

@@ -218,7 +218,7 @@ def main():
         policy['profile_refresh'] = state.profile_refresh(history=True)
         print(json.dumps(policy, ensure_ascii=False, indent=2))
         return
-    service_args = [settings["systemctl"], "show", "clash-verge.service", "gost-relay.service",
+    service_args = [settings["systemctl"], "show", "mihomo.service", "gost-relay.service",
                     "proxy-mode.service", "dns-upstream.service", "-p", "Id", "-p", "CPUUsageNSec",
                     "-p", "MemoryCurrent", "-p", "NRestarts"]
     first = command(service_args) if args.sample_seconds else None
@@ -248,8 +248,8 @@ def main():
     result["profile_refresh"] = state.profile_refresh(history=True)
     if args.deep:
         result['core_recovery'] = {
-            'service': command([settings['systemctl'], 'show', 'clash-verge.service', '-p', 'NRestarts']),
-            'logs': 'sudo journalctl -b -u clash-verge.service -u profile-refresh-verify.service -n 60'}
+            'service': command([settings['systemctl'], 'show', 'mihomo.service', '-p', 'NRestarts']),
+            'logs': 'sudo journalctl -b -u mihomo.service -u profile-refresh-verify.service -n 60'}
     if settings.get("profiles"):
         result["auto_update"] = state.auto_update(settings["profiles"])
         result["profile_vs_runtime"] = state.profile_vs_runtime(settings["profiles"])

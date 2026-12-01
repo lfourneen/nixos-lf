@@ -136,7 +136,7 @@ def prepare(settings, binary, values=(), check=None, check_core=None, check_font
         if settings.get("requireProxy") and mode != "proxy":
             raise ValueError("this browser requires healthy proxy Mode B")
         if mode not in {"direct", "proxy"}:
-            raise ValueError("network policy is " + mode + "; use clash-on/clash-off")
+            raise ValueError("network policy is " + mode + "; use mihomo-on/mihomo-off")
         if mode == "proxy":
             if not verdict.get("ready"):
                 raise ValueError("proxy is not ready: " + "; ".join(verdict["reasons"]))

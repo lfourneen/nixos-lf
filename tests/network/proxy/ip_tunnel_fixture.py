@@ -238,7 +238,7 @@ def check():
     EVIDENCE.mkdir()
     prepare()
     capture()
-    source = Path('/var/lib/clash-source/selected').resolve()
+    source = Path('/var/lib/mihomo-source/selected').resolve()
     wait(lambda: (source / 'approved/rules/settled.json').exists())
     status, data = egress.api('GET', '/proxies')
     assert status == 200 and 'TunnelRelay' not in json.loads(data)['proxies'], data

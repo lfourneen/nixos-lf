@@ -60,7 +60,7 @@
 
 核心侧的固定入口 `lf-strict` 走 `lf-remote`，拒绝 `DIRECT`、`COMPATIBLE` 和私网目标。`rules` 模式下这个组可以单独选节点；到了运行时 `proxy-only` 下，它会被绑死到和普通应用、DNS 相同的固定叶子，只有 root 出口事务才能换。GUI 选组或 Global 模式都放宽不了这些规则，浏览器也没法直接碰宿主 TCP、LAN、本机 DNS 或公网。当然，已经排进队列或发出去的字节没法撤回，同桌面 UID 下其他未隔离的程序也依然受信任。
 
-日常和身份 profile 都锁定了 HTTPS-only 以及反钓鱼、恶意软件和下载保护，禁止绕过证书警告（不过 Safe Browsing 可能会披露查询或下载元信息，具体见 [Mozilla 说明](https://support.mozilla.org/en-US/kb/how-does-phishing-and-malware-protection-work)）。要用门户登录时，先用 `clash-off` 显式切到 **A**，再启动临时门户会话：启动器会核对已生效的防火墙策略，保证公网 DNS 离线时也能连上指定的字面 IP；relay 绑定这次直连授权并在结束时断开连接，随后启动器关闭浏览器并清理临时 profile、缓存和下载。
+日常和身份 profile 都锁定了 HTTPS-only 以及反钓鱼、恶意软件和下载保护，禁止绕过证书警告（不过 Safe Browsing 可能会披露查询或下载元信息，具体见 [Mozilla 说明](https://support.mozilla.org/en-US/kb/how-does-phishing-and-malware-protection-work)）。要用门户登录时，先用 `mihomo-off` 显式切到 **A**，再启动临时门户会话：启动器会核对已生效的防火墙策略，保证公网 DNS 离线时也能连上指定的字面 IP；relay 绑定这次直连授权并在结束时断开连接，随后启动器关闭浏览器并清理临时 profile、缓存和下载。
 
 独立 profile 可以把 Cookie 和账号状态隔开，但不会让已经登录的账号变匿名。WebRTC、HTTP/3 和浏览器 DoH 全部关闭，代理域名解析遵循共享的 [DNS 与目标策略](dns_CN.md)。
 

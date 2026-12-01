@@ -59,11 +59,11 @@ let
     runtime = "/run/clash-verge-rev";
     inherit policies artifacts;
     enabled = p.runtimeRouting;
-    stage_settings = config.programs.clash-verge.package.stageSettings;
+    stage_settings = config.my.proxy.stageSettings;
     source_settings = p.sourceSettings;
-    stage_tool = ../../../programs/clash/service/clash-verge-stage.py;
+    stage_tool = ../../../programs/mihomo/service/clash-verge-stage.py;
     authorization_tool = ./authorization.py;
-    source_tool = ../../../programs/clash/service/source_broker.py;
+    source_tool = ../../../programs/mihomo/service/source_broker.py;
     rules_tool = ../firewall/rules.py;
     state_tool = ./state.py;
     nft = "${pkgs.nftables}/bin/nft";
@@ -182,7 +182,7 @@ in
       };
     };
 
-    systemd.services.clash-verge.requires = lib.mkIf p.runtimeRouting [ "clash-real-dns.service" ];
-    systemd.services.clash-verge.after = lib.mkIf p.runtimeRouting [ "clash-real-dns.service" ];
+    systemd.services.mihomo.requires = lib.mkIf p.runtimeRouting [ "clash-real-dns.service" ];
+    systemd.services.mihomo.after = lib.mkIf p.runtimeRouting [ "clash-real-dns.service" ];
   };
 }

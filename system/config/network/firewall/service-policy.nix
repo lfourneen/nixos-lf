@@ -14,7 +14,7 @@ let
   ];
 
   protected = [
-    "clash-gui-forwarder" "mpd" "hermes-user-profile-seed"
+    "mpd" "hermes-user-profile-seed"
     "home-manager-${config.my.machine.desktopUser}"
   ];
 

@@ -1,4 +1,4 @@
-"""VM-only checks of the production helper, launcher and running process."""
+"""VM-only checks of the managed service and its desktop controller."""
 import http.client
 import json
 import os
@@ -13,8 +13,7 @@ DESKTOP = runpy.run_path('/etc/netsec_desktop.py')
 GUI, HOME, RUNTIME, SOCKET, USER = (DESKTOP[key] for key in ('GUI', 'HOME', 'RUNTIME', 'SOCKET', 'USER'))
 
 CONFIG = GUI / 'clash-verge.yaml'
-MAGIC = 'A thing of beauty is a joy for ever. Its loveliness increases; it will never pass into nothingness.'
-SENTINEL = Path('/run/proxy-mode/helper-sentinel')
+SENTINEL = Path('/run/proxy-mode/desktop-controller-sentinel')
 
 
 def request(sock, method, path, body=None, headers=None, timeout=5):
@@ -34,7 +33,7 @@ def prepare():
     import yaml
     GUI.mkdir(parents=True, exist_ok=True)
     profile = json.loads(Path('/run/netsec-real-profile.json').read_text())
-    profile['external-controller-unix'] = SOCKET
+    profile['external-controller-unix'] = str(SENTINEL)
     CONFIG.write_text(yaml.safe_dump(profile, allow_unicode=True, sort_keys=False))
     for path in [GUI, *GUI.parents]:
         os.chown(path, USER.pw_uid, USER.pw_gid)
@@ -43,6 +42,7 @@ def prepare():
             break
     os.chown(CONFIG, USER.pw_uid, USER.pw_gid)
     CONFIG.chmod(0o600)
+    subprocess.check_call(['systemctl', 'start', f'user-runtime-dir@{USER.pw_uid}.service'])
     RUNTIME.mkdir(parents=True, exist_ok=True)
     os.chown(RUNTIME, USER.pw_uid, USER.pw_gid)
     os.chmod(RUNTIME, 0o700)
@@ -51,49 +51,28 @@ def prepare():
 
 
 def start():
-    payload = {
-        'core_config': {
-            'core_path': Path('/etc/netsec-launcher').read_text().strip(),
-            'config_dir': str(GUI), 'config_path': str(CONFIG),
-            'core_ipc_path': str(SENTINEL),
-        },
-        'log_config': {'directory': str(RUNTIME / 'untrusted-logs'),
-                       'max_log_size': 1048576, 'max_log_files': 2},
-    }
-    # Exercise the actual IPC as a desktop group member, including the helper's
-    # root spawn choke point; no substitute root ExecStart is used here.
-    if os.geteuid() == 0:
-        user = USER
-        os.initgroups(user.pw_name, user.pw_gid)
-        os.setgid(user.pw_gid)
-        os.setuid(user.pw_uid)
-    wrong = json.loads(json.dumps(payload))
-    wrong['core_config']['core_path'] = '/run/current-system/sw/bin/true'
-    status, body = request('/run/clash-verge-rev/service.sock', 'POST', '/clash/start', wrong,
-                           {'X-IPC-Magic': MAGIC})
-    assert status == 503 and 'configured launcher' in body, (status, body)
-    status, body = request('/run/clash-verge-rev/service.sock', 'POST', '/clash/start', payload,
-                           {'X-IPC-Magic': MAGIC}, timeout=30)
-    assert status == 200, (status, body)
+    subprocess.check_call(['systemctl', 'start', 'mihomo.service'])
+
+
+def service_pid(unit):
+    value = subprocess.check_output(['systemctl', 'show', '-p', 'MainPID', '--value', unit], text=True)
+    pid = int(value)
+    assert pid > 0, unit
+    return pid
 
 
 def check():
     core_uid = pwd.getpwnam('clash-core').pw_uid
-    pids = Path('/sys/fs/cgroup/system.slice/clash-verge.service/cgroup.procs').read_text().split()
-    cores = []
-    for pid in pids:
-        cmd = Path(f'/proc/{pid}/cmdline').read_bytes()
-        if b'/.verge-mihomo-wrapped\0' in cmd:
-            cores.append(pid)
-    assert len(cores) == 1, cores
+    pid = service_pid('mihomo.service')
+    members = Path('/sys/fs/cgroup/system.slice/mihomo.service/cgroup.procs').read_text().split()
+    assert str(pid) in members, members
+    assert Path(f'/proc/{pid}/exe').resolve().name == 'mihomo'
     namespace = Path('/run/netns/lf-clash-core').stat().st_ino
-    assert Path(f'/proc/{cores[0]}/ns/net').stat().st_ino == namespace
+    assert Path(f'/proc/{pid}/ns/net').stat().st_ino == namespace
     assert namespace != Path('/proc/1/ns/net').stat().st_ino
-    forwarder = subprocess.check_output(['systemctl', 'show', '-p', 'MainPID', '--value',
-                                         'clash-gui-forwarder.service'], text=True).strip()
-    assert forwarder.isdigit() and forwarder != '0'
+    forwarder = service_pid('mihomo-controller.service')
     assert Path(f'/proc/{forwarder}/ns/net').stat().st_ino == Path('/proc/1/ns/net').stat().st_ino
-    status = dict(line.split(':', 1) for line in Path(f'/proc/{cores[0]}/status').read_text().splitlines() if ':' in line)
+    status = dict(line.split(':', 1) for line in Path(f'/proc/{pid}/status').read_text().splitlines() if ':' in line)
     assert set(status['Uid'].split()) == {str(core_uid)}, status['Uid']
     for cap in ('CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb'):
         assert status[cap].strip() == '0000000000003000', (cap, status[cap])
@@ -114,12 +93,10 @@ def check():
     assert request(sock, 'PATCH', '/rules/disable', {'0': True})[0] == 403
     assert request(sock, 'PUT', '/configs', {})[0] == 204
     check_gui_controls()
-    user = USER
-    subprocess.check_call(['setpriv', f'--reuid={USER.pw_uid}', f'--regid={user.pw_gid}', '--init-groups',
-                           sys.executable, __file__, 'writer'])
-    assert not Path('/run/proxy-mode/authorize-window').exists(), 'writer minted an import window'
+    assert service_pid('mihomo.service') == pid
+    assert not Path('/run/proxy-mode/authorize-window').exists(), 'desktop minted an import window'
     assert SENTINEL.read_text() == 'root-owned sentinel\n'
-    assert SENTINEL.stat().st_mode & 0o777 == 0o600, 'helper chmodded caller-supplied path'
+    assert SENTINEL.stat().st_mode & 0o777 == 0o600
 
 
 def check_gui_controls():
@@ -129,7 +106,7 @@ def check_gui_controls():
 
 
 def gui_controls():
-    """Desktop UID through the production GUI forwarder, not a root socket."""
+    """Use the desktop UID through the managed Unix forwarder."""
     assert os.geteuid() == USER.pw_uid
     sock = SOCKET
     status, body = request(sock, 'GET', '/configs')
@@ -154,27 +131,17 @@ def gui_controls():
     assert status == 200 and after['mode'] == 'rule' and after['tun'] == before['tun']
     assert after['tcp-concurrent'] is True and after['interface-name'] == 'lf-host'
     assert original == {path: path.read_bytes() if path.exists() else None for path in files}
-    helper = '/run/clash-verge-rev/service.sock'
-    headers = {'X-IPC-Magic': MAGIC, 'X-LF-Peer-Uid': '0'}
-    status, body = request(helper, 'GET', '/status', headers=headers)
-    assert status == 200, (status, body)
-    managed = json.loads(body)['data']
-    assert managed['core_pid'], managed
-    status, body = request(helper, 'DELETE', '/clash/stop', headers=headers)
-    assert status == 200 and json.loads(body)['code'] == 0, (status, body)
-    payload = {'core_config': {
-        'core_path': Path('/etc/netsec-launcher').read_text().strip(),
-        'config_dir': str(GUI), 'config_path': str(CONFIG),
-        'core_ipc_path': '/run/clash-verge-rev/core/mihomo.sock',
-    }, 'log_config': {'directory': '/tmp/gui-unused', 'max_log_size': 1000, 'max_log_files': 1}}
-    status, body = request(helper, 'POST', '/clash/start', payload, headers)
-    assert status == 200 and json.loads(body)['code'] == 0, (status, body)
-    status, body = request(helper, 'GET', '/status', headers=headers)
-    after_managed = json.loads(body)['data']
-    for field in ('core_pid', 'desired_generation', 'desired_core_should_be_running'):
-        assert after_managed[field] == managed[field], (field, managed, after_managed)
-    # System Proxy is an OS/Tauri operation, not a Mihomo configuration field.
-    # The launch-boundary command shims cover it without a GUI rebuild.
+    for action in ('start', 'stop', 'restart'):
+        command = subprocess.run(['systemctl', '--no-ask-password', action, 'mihomo.service'],
+                                 capture_output=True)
+        assert command.returncode != 0, action
+    with socket.socket(socket.AF_UNIX) as private:
+        try:
+            private.connect('/run/clash-verge-rev/core/mihomo.sock')
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError('desktop reached the private controller without the forwarder')
     status, body = request(sock, 'GET', '/proxies')
     assert status == 200, (status, body)
     selectors = [(name, group) for name, group in json.loads(body)['proxies'].items()
@@ -186,26 +153,17 @@ def gui_controls():
     assert request(sock, 'PUT', '/proxies/' + quote(name, safe=''), {'name': group['now']})[0] == (403 if fixed else 204)
     assert request(sock, 'DELETE', '/connections/lf-nonexistent-test-connection')[0] == 204
     assert request(sock, 'GET', '/connections')[0] == 200
-    print('GUI control writes discarded; core/TUN/preferences unchanged; selector and connection APIs available', flush=True)
-
-def writer():
-    directory = RUNTIME / 'untrusted-logs'
-    directory.mkdir(exist_ok=True)
-    link = directory / 'service_latest.log'
-    if not link.is_symlink():
-        link.symlink_to('/run/proxy-mode/authorize-window')
-    result = request('/run/clash-verge-rev/service.sock', 'PUT', '/writer',
-                     {'directory': str(directory), 'max_log_size': 1048576, 'max_log_files': 2},
-                     {'X-IPC-Magic': MAGIC})
-    assert result[0] == 200, result
-
+    print('Desktop controller keeps core policy intact and exposes selector and connection APIs', flush=True)
 
 def refuse():
-    launcher = Path('/etc/netsec-launcher').read_text().strip()
-    args = [launcher, '-d', str(GUI), '-f', str(CONFIG)]
-    assert subprocess.run(args).returncode == 78
-    assert subprocess.run(['setpriv', f'--reuid={USER.pw_uid}', '--clear-groups', *args]).returncode == 78
-    assert SENTINEL.read_text() == 'root-owned sentinel\n', 'helper unlinked caller-supplied path'
+    state = Path('/run/proxy-mode')
+    assert (state / 'intent').read_text().strip() != 'proxy'
+    start = subprocess.run(['systemctl', 'start', 'mihomo.service'], capture_output=True, timeout=40)
+    assert start.returncode != 0, start.stdout
+    assert subprocess.run(['systemctl', 'is-active', '--quiet', 'mihomo.service']).returncode != 0
+    assert not (state / 'authorize-window').exists()
+    assert SENTINEL.read_text() == 'root-owned sentinel\n'
+    subprocess.check_call(['systemctl', 'reset-failed', 'mihomo.service'])
 
 
 def preflight_rejection():
@@ -278,7 +236,7 @@ def provider_cache_boundary():
 
 def provider_reject_refresh():
     # Subscribe before changing the source, using the same bounded log stream
-    # as the health probe. Core output is owned by the helper's private writer.
+    # as the health probe.
     connection = http.client.HTTPConnection('localhost', timeout=12)
     connection.sock = socket.socket(socket.AF_UNIX)
     connection.sock.settimeout(12)
@@ -299,7 +257,7 @@ def provider_reject_refresh():
 
 {'prepare': prepare, 'start': start, 'check': check, 'refuse': refuse,
  'gui_controls': gui_controls, 'check_gui_controls': check_gui_controls,
- 'writer': writer, 'preflight-rejection': preflight_rejection,
+ 'preflight-rejection': preflight_rejection,
  'provider-setup': provider_setup, 'provider-check': provider_check,
  'provider-cache-boundary': provider_cache_boundary,
  'provider-reject-refresh': provider_reject_refresh,

@@ -88,22 +88,17 @@ NixOS 发行分支和共用的 `stateVersion` 在 [flake.nix](flake.nix) 里。�
 
 | 命令 | 用途 |
 |---|---|
-| `clash-on` | 请求代理并启动受管核心 |
-| `clash-off` | 切换到 **A**，并确认直连防火墙与路由策略生效 |
-| `clash-rules` | 选择订阅规则路由并请求健康 **B** |
-| `clash-proxy-only` | 选择严格代理路由并请求健康 **B** |
-| `clash-egress [ID]` | 列出已接受来源的出口候选，或经受保护事务选择其中一个 |
-| `sudo proxy-control recover [--cached]` | 在 **C** 持续阻断应用流量的状态下，下载新候选或应用已有缓存 |
+| `mihomo-on [--no-ui]` | 启动受管代理并显示本机 WebUI 地址 |
+| `mihomo-ui` | 独立打开本机管理会话 |
+| `mihomo-off` | 授权并恢复直连模式 |
+| `mihomo-routing rules\|proxy-only [EXIT_ID]` | 请求订阅规则分流或固定代理出口 |
+| `mihomo-source list\|import\|use\|refresh` | 管理存于本机的订阅 |
+| `mihomo-node list\|use` | 查看或切换已批准的节点 |
 | `proxy-status` | 查看当前模式、DNS 和就绪状态 |
-| `clash-diff` | 只读查看来源变化，不影响当前网络模式 |
-| `firefox-identity` | 通过严格代理入口打开独立身份 profile |
+| `firefox-identity` | 从严格代理入口打开独立身份 profile |
 | `firefox-portal http://192.168.1.1/` | 在直连模式下打开临时门户会话 |
 
-总之，**A** 是直连，**B** 是健康的代理可用状态，**C** 则是代理挂掉或未就绪时的断网保护状态。关掉 GUI 窗口不会停掉受管核心；用 `clash-off` 切回 **A** 之后，直连 DNS 是否就绪可以单独用 `proxy-status` 看。
-
-Clash Verge 保留了上游打包，主要用来选节点和看监控，它在界面里点的 System Proxy、TUN 和核心模式切换都会被系统静默丢弃。想在 `rules` 和 `proxy-only` 之间切换请用上面的系统命令，两种模式下 Mihomo 内部都保持 `mode: rule`。跑 `clash-on` 时，受控订阅会优先恢复上次已接受的快照；常规启动更新会等到 **B** 健康后才触发，万一恢复出来的快照本身不健康，系统也会在 **C** 下尝试一次有时限的恢复。
-
-在 Clash Verge 里点刷新按钮会把已登记订阅的更新提交给系统。开启自动更新后，定时刷新默认每 30 分钟跑一次（按订阅配置的间隔来），哪怕关掉 GUI 也会继续在后台执行。如果新配置没有改变转发行为，且当前快照依然有效、健康，现有连接不会中断；一旦转发行为有变，系统会先退回 **C** 再重启核心。下载和应用结果都可以用 `proxy-status` 查看（参见[刷新状态](docs/CN/operations_CN.md#刷新状态)），更多来源管理、排障和离线恢复办法见[操作与诊断](docs/CN/operations_CN.md)。
+**A** 提供直连，**B** 要求代理健康，代理未就绪时 **C** 会阻断应用流量。本机 WebUI 和终端共用一套操作。添加或修改订阅来源、恢复直连时需要系统授权。已登记来源与已接受快照保存在本机加密卷。详见[操作与诊断](docs/CN/operations_CN.md)。
 
 ## Hermes 与密钥
 
@@ -118,8 +113,6 @@ sudo SOPS_AGE_KEY_FILE=/persist/secrets/age/system.key \
   sops edit system/secrets/secrets.yaml  # API 和消息服务凭据
 sudo SOPS_AGE_KEY_FILE=/persist/secrets/age/system.key \
   sops edit system/secrets/soul.yaml     # Hermes 人格设置
-sudo SOPS_AGE_KEY_FILE=/persist/secrets/age/system.key \
-  sops edit system/secrets/proxy.yaml    # 代理来源清单
 ```
 
 用 root 保存会改掉文件属主，提交前记得 `sudo chown "$USER": ...` 改回来，再重建系统让修改生效。密钥名称和对应的服务属主都声明在 [sops.nix](system/programs/sops.nix)。

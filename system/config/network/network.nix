@@ -62,17 +62,15 @@ let
     (protocol: ''${trustedLanSrc} ${protocol} dport { ${join (map toString trustedLanPorts.${protocol})} } accept
     '') [ "tcp" "udp" ]);
 
-  # TUN captures all L3 traffic (mihomo owns DNS/QUIC); false = plain
-  # HTTP-proxy model. Toggles the per-app guards below. Single source of
-  # truth (my.proxy.tunMode) -- home/config/clash/cvr-merge.nix reads it via osConfig.
+  # TUN captures L3 traffic and the managed profile handles DNS and QUIC.
+  # The same option controls the parser and the firewall paths below.
   tunMode = config.my.proxy.tunMode;
   transparentApplications = config.my.proxy.transparentApplications;
   privateProxyPorts = join (map toString [
     port.gostHttp port.gostRedirect port.mihomoMixed port.mihomoStrict port.mihomoTproxy
   ]);
   
-  # TUN device name; home/config/clash/cvr-merge.nix pins the same value via osConfig so the
-  # firewall rules and the clash Merge template can't drift apart.
+  # The firewall and the managed profile share the TUN device name.
   tunDev = config.my.proxy.tunDev;
   
   # Network form of the fake-ip pool; the Mode-C guard exempts root to it so
@@ -300,8 +298,7 @@ let
   };
   inherit (fragments) proxyModeRules blockedModeRules;
 
-  # TPROXY bridges whose egress goes through mihomo (tproxy-port, see
-  # cvr-merge.nix). Empty = off; covered by the isolated real-kernel VM test.
+  # TPROXY bridges whose egress uses Mihomo's managed tproxy-port.
   vmTransparentProxyIfaces = config.my.proxy.transparentGuestInterfaces;
   vmTproxy = vmTransparentProxyIfaces != [ ];
   tproxyMark = "0x233";

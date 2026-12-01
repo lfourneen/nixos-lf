@@ -10,4 +10,4 @@ GUI = Path(SETTINGS['guiData'])
 if not GUI.is_relative_to(HOME):
     raise ValueError('VM GUI data must belong to the configured desktop home')
 RUNTIME = Path('/run/user') / str(USER.pw_uid)
-SOCKET = str(RUNTIME / 'clash-verge-rev/verge-mihomo.sock')
+SOCKET = str(RUNTIME / 'mihomo/controller.sock')

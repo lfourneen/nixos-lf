@@ -402,7 +402,7 @@ class SourceTests(unittest.TestCase):
 
     def test_auto_groups_are_validated_preserved_and_audited(self):
         audit_path = Path(os.environ['SOURCE_AUDIT']) if 'SOURCE_AUDIT' in os.environ else (
-            Path(__file__).resolve().parents[3] / 'system/programs/clash/service/subscription_audit.py')
+            Path(__file__).resolve().parents[3] / 'system/programs/mihomo/service/subscription_audit.py')
         spec = importlib.util.spec_from_file_location('source_audit', audit_path)
         audit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(audit)

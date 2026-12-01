@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 source = Path(sys.argv.pop(1)) if len(sys.argv) > 1 else (
-    Path(__file__).resolve().parents[3] / 'system/programs/clash/service/subscription_audit.py')
+    Path(__file__).resolve().parents[3] / 'system/programs/mihomo/service/subscription_audit.py')
 spec = importlib.util.spec_from_file_location('subscription_audit', source)
 audit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit)

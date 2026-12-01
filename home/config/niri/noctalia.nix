@@ -253,6 +253,7 @@ let
       lang = "";
       niri_overview_type_to_launch_enabled = true;
       password_style = "random";
+      polkit_agent = true;
       screen_time_enabled = true;
       launcher = { show_app_actions = true; };
       panel = {

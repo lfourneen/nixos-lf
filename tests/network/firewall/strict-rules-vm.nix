@@ -12,7 +12,7 @@ pkgs.testers.runNixOSTest {
   name = "strict-browser-ordered-firewall";
 
   nodes.machine = { lib, pkgs, ... }: {
-    imports = [ (import ../../../system/programs/clash/service/strict-browser.nix { inherit config lib pkgs; }) ];
+    imports = [ (import ../../../system/programs/mihomo/service/strict-browser.nix { inherit config lib pkgs; }) ];
     users.users.${config.my.machine.desktopUser} = { isNormalUser = true; uid = config.users.users.${config.my.machine.desktopUser}.uid; };
     users.groups.gost = {};
     users.users.gost = { isSystemUser = true; group = "gost"; };

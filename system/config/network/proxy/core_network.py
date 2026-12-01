@@ -467,8 +467,8 @@ def renew(s):
     """Renew only the existing proxy-intent service through a fixed operation."""
     try:
         if Path('/run/proxy-mode/intent').read_text().strip() == 'proxy':
-            run(s, 'systemctl', 'is-active', '--quiet', 'clash-verge.service')
-            run(s, 'systemctl', '--no-block', 'try-restart', 'clash-verge.service')
+            run(s, 'systemctl', 'is-active', '--quiet', 'mihomo.service')
+            run(s, 'systemctl', '--no-block', 'try-restart', 'mihomo.service')
     except (OSError, subprocess.CalledProcessError):
         pass
 

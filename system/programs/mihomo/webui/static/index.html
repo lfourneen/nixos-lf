@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="zh-CN" data-palette="valley" data-appearance="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Mihomo 控制台</title>
+  <link rel="stylesheet" href="/console.css">
+  <script src="/terrain.js" defer></script>
+  <script src="/console.js" defer></script>
+</head>
+<body>
+  <div id="boot" class="boot" aria-hidden="true">
+    <span class="boot-grid"></span>
+    <div class="boot-rail">
+      <span class="boot-track"></span>
+      <span id="boot-fill" class="boot-fill"></span>
+      <div class="boot-readout">
+        <span id="boot-percent" class="boot-percent">000%</span>
+        <span class="boot-rule"></span>
+        <span id="boot-status" class="boot-status">LINKING CONTROL SURFACE</span>
+      </div>
+    </div>
+    <div class="boot-brand">
+      <span class="boot-brand-line">MIHOMO</span>
+      <span class="boot-brand-sub">LOCAL CONTROL</span>
+    </div>
+    <div class="boot-foot" aria-hidden="true">
+      <span>LOCAL SESSION</span><span>SECURE IPC</span><span>SYS.01 / BOOT</span>
+    </div>
+    <span class="boot-sweep"></span>
+  </div>
+  <a class="skip-link" href="#main">跳到主内容</a>
+  <div class="shell">
+    <aside class="rail" aria-label="控制台导航" data-i18n-aria="控制台导航">
+      <a class="identity" href="#overview" aria-label="Mihomo 概览" data-i18n-aria="Mihomo 概览">
+        <span class="identity-mark" aria-hidden="true"></span>
+        <span>MIHOMO<span class="identity-period">.</span></span>
+      </a>
+      <nav aria-label="页面" data-i18n-aria="页面">
+        <a href="#overview" data-view="overview" aria-current="page"><span class="nav-mark nav-overview" aria-hidden="true"></span>概览</a>
+        <a href="#sources" data-view="sources"><span class="nav-mark nav-sources" aria-hidden="true"></span>订阅</a>
+        <a href="#nodes" data-view="nodes"><span class="nav-mark nav-nodes" aria-hidden="true"></span>节点</a>
+        <a href="#routes" data-view="routes"><span class="nav-mark nav-routes" aria-hidden="true"></span>路由</a>
+        <a href="#settings" data-view="settings"><span class="nav-mark nav-settings" aria-hidden="true"></span>设置</a>
+      </nav>
+      <div class="rail-footer">
+        <span class="rail-light" aria-hidden="true"></span><span>本机管理</span>
+        <code>127.0.0.1</code>
+      </div>
+    </aside>
+
+    <main id="main" tabindex="-1">
+      <div class="terrain-stage" aria-hidden="true">
+        <canvas class="terrain"></canvas>
+        <span class="terrain-scan"></span>
+      </div>
+      <span class="ghost-word" aria-hidden="true">MIHOMO</span>
+      <header class="mast">
+        <div class="mast-inner">
+          <div>
+            <p class="eyebrow">// LOCAL NETWORK CONTROL</p>
+            <div class="heading-rule" aria-hidden="true"></div>
+            <h1 id="page-title">网络概览</h1>
+          </div>
+          <div class="session-area">
+            <span class="session-pill"><span class="session-light" aria-hidden="true"></span><span id="session-label">待配对</span></span>
+            <button id="reload" class="button small outline" type="button" hidden>刷新状态</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <section id="pair-screen" class="pair-grid" aria-labelledby="pair-title">
+          <div class="panel pair-panel">
+            <h2 id="pair-title">连接本机会话</h2>
+            <p><span data-i18n="在终端运行">在终端运行</span> <code>mihomo-ui</code><span data-i18n="，再输入显示的一次性配对码。">，再输入显示的一次性配对码。</span></p>
+            <form id="pair-form" autocomplete="off">
+              <label for="pair-code">配对码</label>
+              <div class="field-row">
+                <input id="pair-code" name="code" type="password" required minlength="32" maxlength="48" spellcheck="false" autocomplete="off" placeholder="粘贴终端中的配对码" data-i18n-placeholder="粘贴终端中的配对码">
+                <button class="button primary" type="submit">连接 <span class="button-arrow" aria-hidden="true">↗</span></button>
+              </div>
+            </form>
+            <p id="pair-message" class="inline-message" aria-live="polite"></p>
+          </div>
+          <div class="pair-art" aria-hidden="true">
+            <span class="pair-art-frame"></span><span class="pair-art-track"></span>
+            <span class="pair-art-orb pair-art-orb-start"></span><span class="pair-art-orb pair-art-orb-end"></span>
+            <span class="pair-art-chip"><span></span></span>
+          </div>
+        </section>
+
+        <div id="console" hidden>
+          <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+          <section id="view-overview" class="view" aria-label="网络概览" data-i18n-aria="网络概览">
+            <div class="hero">
+              <div class="hero-main">
+                <div class="hero-top"><span>系统网络模式</span><span id="mode-badge" class="mode-badge">—</span></div>
+                <p id="mode-title" class="mode-title">读取中</p>
+                <p id="mode-detail" class="mode-detail"></p>
+                <div class="hero-actions">
+                  <button id="proxy-toggle" class="button primary" type="button" disabled>启动代理</button>
+                  <a class="button dark" href="#routes">路由控制 <span class="button-arrow" aria-hidden="true">↗</span></a>
+                </div>
+              </div>
+              <div class="hero-side">
+                <div class="hero-side-head" id="egress-head">当前出口</div>
+                <div class="egress-wrap">
+                  <div id="current-egress" class="egress-value">—</div>
+                  <p id="current-egress-meta" class="egress-meta">—</p>
+                </div>
+                <div class="route-art" aria-hidden="true">
+                  <span class="terminal-node terminal-local"></span><span class="terminal-connection"></span><span class="terminal-node terminal-remote"></span>
+                </div>
+                <dl><dt>已应用策略</dt><dd id="overview-route">—</dd></dl>
+              </div>
+            </div>
+
+            <h2 class="section-heading">链路健康</h2>
+            <div class="metrics">
+              <div class="metric"><span class="metric-label">TUN</span><strong id="metric-tun">—</strong></div>
+              <div class="metric"><span class="metric-label">DNS</span><strong id="metric-dns">—</strong></div>
+              <div class="metric"><span class="metric-label">防火墙</span><strong id="metric-firewall">—</strong></div>
+              <div class="metric"><span class="metric-label">授权租约</span><strong id="metric-lease">—</strong></div>
+            </div>
+            <div class="panels">
+              <section class="panel" aria-labelledby="active-title">
+                <h2 id="active-title">订阅状态</h2>
+                <dl class="properties">
+                  <dt>当前请求</dt><dd id="overview-source-requested">—</dd>
+                  <dt>运行来源</dt><dd id="overview-source-active">—</dd>
+                  <dt>刷新结果</dt><dd id="overview-source-result">—</dd>
+                </dl>
+                <a class="text-link" href="#sources">管理订阅 <span aria-hidden="true">↗</span></a>
+              </section>
+              <section class="panel" aria-labelledby="network-title">
+                <h2 id="network-title">网络诊断</h2>
+                <dl class="properties">
+                  <dt>解析模式</dt><dd id="overview-dns">—</dd>
+                  <dt>传输探测</dt><dd id="overview-transport">—</dd>
+                  <dt>路由阶段</dt><dd id="overview-phase">—</dd>
+                </dl>
+                <a class="text-link" href="#routes">查看路由详情 <span aria-hidden="true">↗</span></a>
+              </section>
+            </div>
+          </section>
+
+          <section id="view-sources" class="view" aria-label="订阅" hidden data-i18n-aria="订阅">
+            <div class="panel">
+              <div class="section-toolbar">
+                <div><h2>已登记来源</h2><p>切换成功后，运行来源才会更新。</p></div>
+                <div class="button-group">
+                  <button id="refresh-source" type="button" class="button outline">刷新当前订阅</button>
+                  <button id="add-source" type="button" class="button primary">导入订阅 <span aria-hidden="true">+</span></button>
+                </div>
+              </div>
+              <div id="source-list" class="data-list"></div>
+              <p id="source-empty" class="empty" hidden></p>
+            </div>
+          </section>
+
+          <section id="view-nodes" class="view" aria-label="节点" hidden data-i18n-aria="节点">
+            <div class="panel">
+              <div class="section-toolbar">
+                <div><h2 id="nodes-title">规则组</h2><p id="nodes-description">在规则组内切换节点或测试延迟。</p></div>
+                <button id="reload-nodes" type="button" class="button outline">重新读取</button>
+              </div>
+              <div class="node-filters">
+                <label id="node-group-wrapper">规则组 <select id="node-group"></select></label>
+                <label>筛选节点 <input type="search" id="node-filter" placeholder="搜索名称或协议" data-i18n-placeholder="搜索名称或协议"></label>
+              </div>
+              <div id="node-list" class="data-list"></div>
+              <p id="node-empty" class="empty" hidden></p>
+            </div>
+          </section>
+
+          <section id="view-routes" class="view" aria-label="路由" hidden data-i18n-aria="路由">
+            <section class="panel mode-help" aria-labelledby="mode-help-title">
+              <div class="section-toolbar">
+                <div>
+                  <h2 id="mode-help-title">路由模式</h2>
+                  <p>两种模式互斥；切换会经过保护模式 C 验证。</p>
+                </div>
+              </div>
+              <div class="mode-help-grid">
+                <article class="mode-card" data-mode="rules">
+                  <span class="mode-index" aria-hidden="true">01</span>
+                  <h3>规则路由 <code>rules</code></h3>
+                  <p>按订阅自带的分流规则运行。规则允许 DIRECT 的流量直接出网，其余按规则组走代理；可以在“节点”页切换规则组节点或测速。</p>
+                </article>
+                <article class="mode-card" data-mode="fixed">
+                  <span class="mode-index" aria-hidden="true">02</span>
+                  <h3>固定出口 <code>proxy-only</code></h3>
+                  <p>所有受管应用和 DNS 都只通过一个已审核节点，不使用 DIRECT，规则组不再影响应用出口。切换或换节点会先进入保护模式 C，验证成功后才回到 B；失败会停在 C。</p>
+                </article>
+              </div>
+            </section>
+            <div class="panels route-panels">
+              <section class="panel" aria-labelledby="rules-title">
+                <div class="section-toolbar"><h2 id="rules-title">规则路由</h2><span id="applied-rules" class="tag" hidden>已应用</span></div>
+                <p>允许规则中的 DIRECT 直连，并恢复规则组节点选择。</p>
+                <div class="card-actions"><button id="rules-action" type="button" class="button outline">切换到规则路由</button></div>
+                <p class="hint">这是退出固定出口的入口。切换可能短暂进入保护模式 C，并需要管理员授权。</p>
+              </section>
+              <section class="panel" aria-labelledby="fixed-title">
+                <div class="section-toolbar"><h2 id="fixed-title">固定出口</h2><span id="applied-fixed" class="tag" hidden>已应用</span></div>
+                <p>所有受管应用和 DNS 都通过一个已审核节点；规则中的 DIRECT 不生效。</p>
+                <p class="hint"><span data-i18n="当前订阅：">当前订阅：</span><strong id="fixed-source">—</strong><span data-i18n="。只显示该订阅中已审核、可用于固定出口的节点；其他订阅请先在“订阅”页切换。">。只显示该订阅中已审核、可用于固定出口的节点；其他订阅请先在“订阅”页切换。</span></p>
+                <label for="egress-select">已审核出口</label>
+                <select id="egress-select"></select>
+                <p class="hint">占位项不是“自动选择”，选中它不会提交。要退出固定出口，请使用上方的“切换到规则路由”。</p>
+                <div class="card-actions"><button id="fixed-action" type="button" class="button primary">应用固定出口</button></div>
+              </section>
+            </div>
+            <section class="panel" aria-labelledby="pending-title">
+              <div class="section-toolbar"><h2 id="pending-title">策略事务</h2><span class="tag">请求 ≠ 生效</span></div>
+              <div class="transaction-grid">
+                <dl class="properties">
+                  <dt>请求策略</dt><dd id="route-requested">—</dd>
+                  <dt>生效策略</dt><dd id="route-applied">—</dd>
+                  <dt>事务阶段</dt><dd id="route-phase">—</dd>
+                </dl>
+                <div class="transaction-note">
+                  <span class="transaction-mark" aria-hidden="true"></span>
+                  <p>请求策略是目标；生效策略是当前已验证并生效的模式。两者不同表示事务仍在保护模式 C 中验证，不要把请求当成已生效。</p>
+                </div>
+              </div>
+              <div id="recovery" class="recovery" hidden>
+                <div><h3>恢复被阻断的代理</h3><p>可以尝试使用缓存，或请求管理员授权重新下载。</p></div>
+                <div class="button-group">
+                  <button id="recover-cached" class="button outline" type="button">使用缓存</button>
+                  <button id="recover-download" class="button outline" type="button">重新下载</button>
+                </div>
+              </div>
+            </section>
+          </section>
+
+          <section id="view-settings" class="view" aria-labelledby="settings-title" hidden>
+            <div class="panel settings-panel">
+              <div class="section-toolbar">
+                <div>
+                  <h2 id="settings-title">界面设置</h2>
+                  <p>配色和外观保存在本机，重新打开控制台后仍然生效。</p>
+                </div>
+                <span class="tag">本机偏好</span>
+              </div>
+              <div class="settings-grid">
+                <fieldset class="theme-fieldset">
+                  <legend>配色</legend>
+                  <p class="hint">强调色与等高线会一起切换。</p>
+                  <div class="theme-options">
+                    <label class="theme-option">
+                      <input type="radio" name="palette" value="valley">
+                      <span class="theme-swatch swatch-valley" aria-hidden="true"><i class="swatch-accent"></i><i class="swatch-base"></i><i class="swatch-panel"></i></span>
+                      <span class="theme-copy"><strong>谷地黄</strong><small>VALLEY / YELLOW</small></span>
+                    </label>
+                    <label class="theme-option">
+                      <input type="radio" name="palette" value="wuling">
+                      <span class="theme-swatch swatch-wuling" aria-hidden="true"><i class="swatch-accent"></i><i class="swatch-base"></i><i class="swatch-panel"></i></span>
+                      <span class="theme-copy"><strong>武陵青</strong><small>WULING / CYAN</small></span>
+                    </label>
+                  </div>
+                </fieldset>
+                <fieldset class="theme-fieldset">
+                  <legend>外观</legend>
+                  <p class="hint">亮色适合纸面阅读，暗色适合夜间操作。</p>
+                  <div class="theme-options">
+                    <label class="theme-option">
+                      <input type="radio" name="appearance" value="light">
+                      <span class="theme-swatch swatch-light" aria-hidden="true"><i class="swatch-accent"></i><i class="swatch-base"></i><i class="swatch-panel"></i></span>
+                      <span class="theme-copy"><strong>亮色</strong><small>LIGHT SURFACE</small></span>
+                    </label>
+                    <label class="theme-option">
+                      <input type="radio" name="appearance" value="dark">
+                      <span class="theme-swatch swatch-dark" aria-hidden="true"><i class="swatch-accent"></i><i class="swatch-base"></i><i class="swatch-panel"></i></span>
+                      <span class="theme-copy"><strong>暗色</strong><small>DARK SURFACE</small></span>
+                    </label>
+                  </div>
+                </fieldset>
+                <fieldset class="theme-fieldset">
+                  <legend>语言</legend>
+                  <p class="hint">切换界面文案，不改变系统代理行为。</p>
+                  <div class="theme-options">
+                    <label class="theme-option">
+                      <input type="radio" name="language" value="zh">
+                      <span class="language-badge" aria-hidden="true">中</span>
+                      <span class="theme-copy"><strong>中文</strong><small>简体中文</small></span>
+                    </label>
+                    <label class="theme-option">
+                      <input type="radio" name="language" value="en">
+                      <span class="language-badge" aria-hidden="true">EN</span>
+                      <span class="theme-copy"><strong>English</strong><small>ENGLISH</small></span>
+                    </label>
+                  </div>
+                </fieldset>
+              </div>
+              <div class="settings-reload">
+                <div>
+                  <h3>更新界面</h3>
+                  <p>修改系统配置或界面资源后，重新加载本页；后台服务会从当前系统配置读取最新静态资源。</p>
+                </div>
+                <button id="reload-interface" class="button outline" type="button">重新加载界面</button>
+              </div>
+              <p id="settings-message" class="inline-message" aria-live="polite"></p>
+              <p class="hint">偏好只保存在运行 WebUI 的本机账户下；不会写入订阅，也不会改变代理行为。</p>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="source-dialog" aria-labelledby="source-dialog-title">
+    <form id="source-form" autocomplete="off">
+      <h2 id="source-dialog-title">导入订阅</h2>
+      <p>登记或修改来源需要在系统窗口中确认。</p>
+      <label for="source-id">来源 ID</label>
+      <input id="source-id" name="id" required maxlength="64" pattern="[a-z0-9][a-z0-9-]{0,63}" placeholder="例如 office" data-i18n-placeholder="例如 office">
+      <div id="source-url-field">
+        <label for="source-url">HTTPS 订阅地址</label>
+        <input id="source-url" name="url" type="password" required maxlength="8192" autocomplete="off" spellcheck="false" placeholder="https://">
+      </div>
+      <label class="check-label"><input id="source-advanced" type="checkbox">使用来源定义 JSON</label>
+      <div id="source-definition-field" hidden>
+        <label for="source-definition">来源定义</label>
+        <textarea id="source-definition" name="definition" rows="7" maxlength="24000" spellcheck="false" disabled></textarea>
+      </div>
+      <p id="source-message" class="inline-message" aria-live="polite"></p>
+      <div class="dialog-actions">
+        <button id="cancel-source" class="button outline" type="button">取消</button>
+        <button id="submit-source" class="button primary" type="submit">登记订阅</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirmation" aria-labelledby="confirmation-title" aria-describedby="confirmation-copy">
+    <form method="dialog">
+      <h2 id="confirmation-title"></h2>
+      <p id="confirmation-copy"></p>
+      <div class="dialog-actions">
+        <button class="button outline" value="cancel" autofocus>取消</button>
+        <button class="button primary" value="continue">继续</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

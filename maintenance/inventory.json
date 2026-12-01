@@ -618,13 +618,13 @@
       "network_ref": "gost"
     },
     {
-      "id": "network-clash",
-      "upstream": "Clash Verge GUI, helper and packaged core wrapper",
+      "id": "network-mihomo-service",
+      "upstream": "Managed Mihomo systemd service and local control plane",
       "current": {
-        "summary": "GUI, Rust helper and packaging integration"
+        "summary": "Native core lifecycle, desktop control and WebUI"
       },
       "max_patch_delay_days": 14,
-      "network_ref": "clash"
+      "network_ref": "mihomo-service"
     },
     {
       "id": "network-dns",

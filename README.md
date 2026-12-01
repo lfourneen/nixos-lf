@@ -88,22 +88,17 @@ Release branches and the shared `stateVersion` live in [flake.nix](flake.nix). W
 
 | Command | Purpose |
 |---|---|
-| `clash-on` | Request proxy access and start the managed core |
-| `clash-off` | Switch to **A** and confirm direct firewall and routing policy |
-| `clash-rules` | Select subscription rules and request healthy **B** |
-| `clash-proxy-only` | Select strict proxy routing and request healthy **B** |
-| `clash-egress [ID]` | List accepted exit candidates or select one via a protected switch |
-| `sudo proxy-control recover [--cached]` | Fetch a fresh candidate or apply a previously downloaded one while **C** blocks application traffic |
-| `proxy-status` | Show mode, DNS, and readiness |
-| `clash-diff` | Inspect source changes without changing network mode |
-| `firefox-identity` | Open the separate browser profile through the strict proxy inlet |
+| `mihomo-on [--no-ui]` | Start the managed proxy and show the local WebUI address |
+| `mihomo-ui` | Open the local management session independently of the proxy |
+| `mihomo-off` | Authorize a return to direct mode |
+| `mihomo-routing rules\|proxy-only [EXIT_ID]` | Request subscription rules or a fixed proxy exit |
+| `mihomo-source list\|import\|use\|refresh` | Manage subscriptions stored on this host |
+| `mihomo-node list\|use` | Inspect or select an approved node |
+| `proxy-status` | Show the applied mode, DNS, and readiness |
+| `firefox-identity` | Open a separate identity profile through the strict inlet |
 | `firefox-portal http://192.168.1.1/` | Open a temporary portal session in direct mode |
 
-In short: **A** is direct access, **B** is healthy proxy access, and **C** blocks application traffic whenever proxy access is unavailable. Closing the GUI leaves the managed core running; after `clash-off` switches back to **A**, you can check direct DNS readiness separately with `proxy-status`.
-
-Clash Verge is kept as the upstream GUI for node selection and monitoring, while the system silently drops any System Proxy, TUN, or core-mode requests it makes. Use the system commands above to toggle between `rules` and `proxy-only`—both keep Mihomo in `mode: rule` under the hood. When you run `clash-on`, controlled subscriptions prefer their accepted snapshot; routine startup updates wait until **B** is healthy, though an unhealthy restored snapshot can trigger one bounded recovery attempt in **C**.
-
-Clicking the refresh button in Clash Verge submits a registered subscription update to the system. Scheduled refreshes follow the profile's interval (30 minutes by default) and continue running in the background even with the GUI closed if automatic updates are enabled. If an update leaves forwarding unchanged and the running snapshot is still authorized and ready, existing connections stay open; if forwarding actually changes, the system enters **C** before restarting the core. Use `proxy-status` to check download and apply results (see [refresh status](docs/operations.md#refresh-status)), and refer to [operations and recovery](docs/operations.md) for source management, diagnostics, and offline recovery.
+**A** provides direct access, **B** requires healthy proxy access, and **C** blocks application traffic while the proxy is unavailable. The local WebUI and CLI share the same actions. Adding or changing a source and restoring direct access require system authentication. Registered subscriptions and accepted snapshots live in an encrypted local volume. See [operations and recovery](docs/operations.md).
 
 ## Hermes and secrets
 
@@ -118,8 +113,6 @@ sudo SOPS_AGE_KEY_FILE=/persist/secrets/age/system.key \
   sops edit system/secrets/secrets.yaml  # API and messaging credentials
 sudo SOPS_AGE_KEY_FILE=/persist/secrets/age/system.key \
   sops edit system/secrets/soul.yaml     # Hermes persona
-sudo SOPS_AGE_KEY_FILE=/persist/secrets/age/system.key \
-  sops edit system/secrets/proxy.yaml    # Proxy source catalog
 ```
 
 Saving as root changes file ownership, so restore it with `sudo chown "$USER": ...` before committing, then rebuild to apply the changes. Secret names and service ownership are declared in [sops.nix](system/programs/sops.nix).

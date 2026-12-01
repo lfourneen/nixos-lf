@@ -36,12 +36,19 @@ in
     default = (import ./core-topology.nix) // config.my.proxy.coreLink;
   };
 
+  options.my.proxy.managedCoreEnabled = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    internal = true;
+    description = "Run the project-managed Mihomo service.";
+  };
+
   options.my.proxy.coreNetns = lib.mkOption {
     type = lib.types.bool;
     internal = true;
     readOnly = true;
-    default = config.programs.clash-verge.enable;
-    description = "The managed helper and core use a fixed network namespace; standalone firewall fixtures retain their own topology.";
+    default = config.my.proxy.managedCoreEnabled;
+    description = "The managed core uses a fixed network namespace. Standalone firewall fixtures retain their own topology.";
   };
 
   config.assertions = [{
@@ -209,7 +216,7 @@ in
   options.my.proxy.profileRefreshPolicy = lib.mkOption {
     type = lib.types.enum [ "strict" "auto" ];
     default = "strict";
-    description = "strict: configuration changes still require clash-on authorization (current behavior). auto: refreshes that pass validation are imported automatically; a failed validation keeps the previous snapshot.";
+    description = "strict: configuration changes still require a new proxy start authorization (current behavior). auto: refreshes that pass validation are imported automatically; a failed validation keeps the previous snapshot.";
   };
 
   options.my.proxy.remoteOnlyCatchAll = lib.mkOption {
@@ -437,12 +444,10 @@ in
     description = "Domain suffixes forced through the catch-all proxy group before subscription rules.";
   };
 
-  # Single source of truth for TUN mode; home/config/clash/cvr-merge.nix reads it
-  # via osConfig so the clash Merge template can't drift out of sync.
   options.my.proxy.tunMode = lib.mkOption {
     type = lib.types.bool;
     default = true;
-    description = "TUN transparent-proxy mode; the home-side clash Merge template reads this via osConfig.";
+    description = "Enable transparent proxying in the managed TUN profile and firewall.";
   };
 
   # Single source of truth for the TUN interface name; the firewall rules and

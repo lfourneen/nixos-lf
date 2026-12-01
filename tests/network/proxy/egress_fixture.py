@@ -322,7 +322,7 @@ def check():
     wait(lambda: run('ip', 'netns', 'exec', 'outside', 'curl', '--noproxy', '*', '-fsS',
                      'http://203.0.113.10:18090/', required=False).returncode == 0)
     wait(lambda: status()['ready'])
-    source = Path('/var/lib/clash-source/selected').resolve()
+    source = Path('/var/lib/mihomo-source/selected').resolve()
     wait(lambda: (source / 'approved/rules/settled.json').exists())
     # Reproduce independent selectors in rules before binding the strict leaf.
     assert api('PUT', '/proxies/Choice', {'name': 'Other'})[0] == 204
@@ -354,7 +354,7 @@ def check():
             wait(lambda: Path('/tmp/egress-old-tcp').exists() and Path('/tmp/egress-old-udp').exists())
             Path('/run/managed-source-hold').touch()
             with ThreadPoolExecutor(max_workers=2) as pool:
-                refresh = pool.submit(run, 'clash-source', 'refresh', required=False)
+                refresh = pool.submit(run, 'mihomo-source-admin', 'refresh', required=False)
                 wait(lambda: Path('/run/managed-source-fetching').exists())
                 change = pool.submit(run, 'proxy-control', 'egress', choice['id'])
                 wait(lambda: json.loads(Path('/run/proxy-mode/state.json').read_text())['mode'] == 'blocked')

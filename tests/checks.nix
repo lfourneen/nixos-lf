@@ -3,23 +3,12 @@
 let
       pkgs = nixpkgs.legacyPackages.${system};
       desktopUser = self.nixosConfigurations.lfour.config.my.machine.desktopUser;
-      guiFixtureConfig = (self.nixosConfigurations.lfour.extendModules {
-        modules = [ ({ lib, ... }: {
-          my.machine.desktopUser = lib.mkForce "gui-fixture";
-          my.proxy.delayTestUrl = lib.mkForce "https://source.fixture.example:17443/speed?policy=root";
-          my.proxy.nodeProbeUrls = lib.mkForce [ "http://node.fixture.example:8080/" ];
-          my.proxy.tunProbeName = lib.mkForce "tun.fixture.example";
-          my.proxy.tunProbeNames = lib.mkForce [ "tun.fixture.example" "cp.cloudflare.com" ];
-          users.users.gui-fixture = {
-            isNormalUser = true;
-            uid = 1107;
-            home = "/srv/gui-fixture";
-          };
-          home-manager.users = lib.mkForce {
-            gui-fixture = { imports = [ ../home ]; home.stateVersion = "26.05"; };
-          };
-        }) ];
-      }).config;
+      runtimeFixture = c: {
+        inherit (c.my.proxy) managedCore;
+        desktopIdentity = c.my.proxy.desktopIdentity // {
+          guiData = "${c.my.proxy.desktopIdentity.home}/.local/share/mihomo-fixture";
+        };
+      };
 
       # One source tree for tests that resolve paths relative to their own
       # location. Secrets and the blocklist snapshot are already build inputs
@@ -38,7 +27,7 @@ let
           my.proxy.transparentApplications = lib.mkForce false;
         }) ];
       }).config.home-manager.users.${desktopUser}.programs.firefox.finalPackage;
-      strictClashPackage = (self.nixosConfigurations.lfour.extendModules {
+      strictRuntime = runtimeFixture (self.nixosConfigurations.lfour.extendModules {
         modules = [ ({ lib, ... }: {
           my.proxy.subscriptionTrust = lib.mkForce "source";
           my.proxy.controlledSources = lib.mkForce false;
@@ -49,9 +38,9 @@ let
           my.proxy.subscriptionAuditAllowedHosts = lib.mkForce { };
           my.proxy.localDnssec = lib.mkForce false;
         }) ];
-      }).config.programs.clash-verge.package;
+      }).config;
 
-      refreshClashPackage = (self.nixosConfigurations.lfour.extendModules {
+      refreshRuntime = runtimeFixture (self.nixosConfigurations.lfour.extendModules {
         modules = [ ({ lib, ... }: {
           my.proxy.controlledSources = lib.mkForce false;
           my.proxy.runtimeRouting = lib.mkForce false;
@@ -71,16 +60,16 @@ let
             "tun.fixture.example" = "direct";
           };
         }) ];
-      }).config.programs.clash-verge.package;
+      }).config;
 
-      managedClashPackageFor = runtimeRouting: (self.nixosConfigurations.lfour.extendModules {
+      managedRuntimeFor = runtimeRouting: runtimeFixture (self.nixosConfigurations.lfour.extendModules {
         modules = [ ({ lib, ... }: {
           my.proxy.runtimeRouting = lib.mkForce runtimeRouting;
           my.proxy.nodeProbeUrls = lib.mkForce [ "http://node.fixture.example:8080/" ];
           my.proxy.tunProbeName = lib.mkForce "tun.fixture.example";
           my.proxy.tunProbeNames = lib.mkForce [ "tun.fixture.example" "cp.cloudflare.com" ];
         }) ];
-      }).config.programs.clash-verge.package;
+      }).config;
 
       strictDnsConfig = (self.nixosConfigurations.lfour.extendModules {
         modules = [ { my.proxy.dnsEncryption = "strict"; } ];
@@ -141,8 +130,8 @@ let
         export NETWORK_SOURCES=${pkgs.lib.fileset.toSource {
           root = ../.;
           fileset = pkgs.lib.fileset.unions [
-            ../system/config/network ../system/programs/clash/service/preflight.py
-            ../home/config/clash/status.py
+            ../system/config/network ../system/programs/mihomo/service/preflight.py
+            ../home/config/mihomo/status.py
           ];
         }}
         export PYTHONDONTWRITEBYTECODE=1
@@ -320,12 +309,12 @@ let
         identity = launcher "identity";
         portal = launcher "portal";
         inherit (fixtureConfig.my.proxy) routingPolicies;
-        desktopIdentity = self.nixosConfigurations.lfour.config.programs.clash-verge.package.desktopIdentity;
+        desktopIdentity = self.nixosConfigurations.lfour.config.my.proxy.desktopIdentity;
       };
 
       browser-ech-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = strictClashPackage;
+        runtime = strictRuntime;
         ech = {
           http-proxy = compatibilityBrowser;
           transparent = (self.nixosConfigurations.lfour.extendModules {
@@ -341,7 +330,7 @@ let
 
       browser-ech-uniform-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = strictClashPackage;
+        runtime = strictRuntime;
         uniformProxy = true;
         ech = {
           http-proxy = (self.nixosConfigurations.lfour.extendModules {
@@ -386,60 +375,59 @@ let
 
       proxy-network-vm = import ./network/integration/vm.nix {
         inherit pkgs;
-        core = self.nixosConfigurations.lfour.config.programs.clash-verge.package.managedCore;
-        clashPackage = strictClashPackage;
+        core = self.nixosConfigurations.lfour.config.my.proxy.managedCore;
       };
 
       proxy-refresh-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = refreshClashPackage;
+        runtime = refreshRuntime;
         refresh = true;
       };
 
       proxy-control-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = strictClashPackage;
+        runtime = strictRuntime;
       };
 
       proxy-arp-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = strictClashPackage;
+        runtime = strictRuntime;
         arpProtection = true;
       };
 
       proxy-uniform-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = strictClashPackage;
+        runtime = strictRuntime;
         uniformProxy = true;
       };
 
       proxy-target-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = strictClashPackage;
+        runtime = strictRuntime;
         targetPolicy = true;
       };
 
       proxy-guest-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = strictClashPackage;
+        runtime = strictRuntime;
         guests = true;
       };
 
       proxy-hermes-containers-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = strictClashPackage;
+        runtime = strictRuntime;
         guests = true;
         hermesContainers = true;
       };
 
       proxy-core-netns-vm = import ./network/proxy/core-netns-vm.nix {
         inherit pkgs;
-        core = self.nixosConfigurations.lfour.config.programs.clash-verge.package.managedCore;
+        core = self.nixosConfigurations.lfour.config.my.proxy.managedCore;
       };
 
       proxy-managed-netns-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = managedClashPackageFor false;
+        runtime = managedRuntimeFor false;
         managedSources = true;
       };
 
@@ -453,7 +441,7 @@ let
 
       proxy-routing-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = managedClashPackageFor true;
+        runtime = managedRuntimeFor true;
         managedSources = true;
         assurance = true;
         routing = true;
@@ -461,7 +449,7 @@ let
 
       proxy-routing-recovery-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = managedClashPackageFor true;
+        runtime = managedRuntimeFor true;
         managedSources = true;
         assurance = true;
         routing = true;
@@ -470,7 +458,7 @@ let
 
       proxy-single-egress-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = managedClashPackageFor true;
+        runtime = managedRuntimeFor true;
         managedSources = true;
         assurance = true;
         routing = true;
@@ -483,38 +471,28 @@ let
 
       proxy-ip-tunnel-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = managedClashPackageFor true;
+        runtime = managedRuntimeFor true;
         managedSources = true;
         assurance = true;
         routing = true;
         ipTunnelRelay = self.inputs.nixpkgs-unstable.legacyPackages.${system}.mihomo;
       };
 
-      proxy-gui-vm = import ./network/proxy/control-vm.nix {
-        inherit pkgs;
-        clashPackage = guiFixtureConfig.programs.clash-verge.package;
-        managedSources = true;
-        assurance = true;
-        routing = true;
-        guiControls = true;
-        guiPkgs = self.inputs.nixpkgs-unstable.legacyPackages.${system};
-      };
-
       proxy-dns-strict-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = strictClashPackage;
+        runtime = strictRuntime;
         strictDns = true;
       };
 
       proxy-assurance-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = strictClashPackage;
+        runtime = strictRuntime;
         assurance = true;
       };
 
       proxy-egress-control-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
-        clashPackage = strictClashPackage;
+        runtime = strictRuntime;
         restricted = true;
       };
 
@@ -523,8 +501,8 @@ let
       } ''
         export PYTHONDONTWRITEBYTECODE=1
         export LF_TEST_YQ=${pkgs.yq-go}/bin/yq
-        python3 ${./network/proxy/test_control.py} ${../system/programs/clash/service/clash-verge-stage.py} \
-          ${../system/config/network/proxy/health.py} ${../system/programs/clash/service/preflight.py}
+        python3 ${./network/proxy/test_control.py} ${../system/programs/mihomo/service/clash-verge-stage.py} \
+          ${../system/config/network/proxy/health.py} ${../system/programs/mihomo/service/preflight.py}
         python3 ${./network/proxy/test_authorization.py} ${../system/config/network/proxy/authorization.py}
         python3 ${./network/proxy/test_desktop.py} ${./network/proxy/desktop.py}
         touch "$out"
@@ -535,49 +513,49 @@ let
         config = self.nixosConfigurations.lfour.config;
       };
       proxy-source = import ./network/proxy/source-check.nix { inherit pkgs; };
+      proxy-webui = pkgs.runCommand "proxy-webui" {
+        nativeBuildInputs = [ pkgs.python3 ];
+      } ''
+        export PYTHONDONTWRITEBYTECODE=1
+        python3 ${../system/programs/mihomo/webui}/test_console.py -v
+        touch "$out"
+      '';
       proxy-isolation-vm = import ./network/proxy/isolation-vm.nix {
         inherit pkgs;
-        core = self.nixosConfigurations.lfour.config.programs.clash-verge.package.managedCore;
+        core = self.nixosConfigurations.lfour.config.my.proxy.managedCore;
       };
 
       proxy-refresh = pkgs.runCommand "proxy-refresh-regressions" {
         nativeBuildInputs = [ (pkgs.python3.withPackages (python: [ python.pyyaml ])) ];
       } ''
         export PYTHONDONTWRITEBYTECODE=1
-        python3 ${./network/proxy/test_audit.py} ${../system/programs/clash/service/subscription_audit.py}
+        python3 ${./network/proxy/test_audit.py} ${../system/programs/mihomo/service/subscription_audit.py}
         python3 ${./network/proxy/test_subscription_check.py} ${../system/config/network/diagnostics/subscription_check.py}
         python3 ${./network/unit/test_state_views.py} ${../system/config/network/proxy/state.py}
-        python3 ${./home/clash/test_refresh_notify.py} ${../home/config/clash/refresh_notify.py}
+        python3 ${./home/clash/test_refresh_notify.py} ${../home/config/mihomo/refresh_notify.py}
         touch "$out"
       '';
 
       proxy-control-config = let
         c = self.nixosConfigurations.lfour.config;
-        clash = c.programs.clash-verge.package;
-        installInputs = builtins.getContext clash.installPhase;
-        fixupInputs = builtins.getContext clash.postFixup;
         small = self.checks.${system}.proxy-control-vm.config.nodes.machine;
-        broad = self.checks.${system}.proxy-network-vm.config.nodes.machine;
         uid = c.my.machine.uids.clashCore;
       in assert builtins.isInt uid && uid > 0 && c.users.users.clash-core.uid == uid;
       assert pkgs.lib.count (u: u.uid == uid) (pkgs.lib.attrValues c.users.users) == 1;
-      assert small.users.users.clash-core.uid == uid && broad.users.users.clash-core.uid == uid;
-      assert small.programs.clash-verge.package == strictClashPackage;
-      assert strictClashPackage.managedCore.src == clash.managedCore.src;
-      assert strictClashPackage.managedService == clash.managedService;
-      assert builtins.hasAttr (builtins.unsafeDiscardStringContext clash.managedService.drvPath) fixupInputs;
-      assert !(builtins.hasAttr (builtins.unsafeDiscardStringContext clash.service.drvPath) installInputs);
-      assert broad.programs.clash-verge.package == strictClashPackage;
-      assert small.systemd.services.clash-verge.serviceConfig.CapabilityBoundingSet
-        == c.systemd.services.clash-verge.serviceConfig.CapabilityBoundingSet;
-      assert c.systemd.services.clash-verge.serviceConfig.NetworkNamespacePath == "/run/netns/lf-clash-core";
-      assert small.systemd.services.clash-verge.serviceConfig.NetworkNamespacePath
-        == c.systemd.services.clash-verge.serviceConfig.NetworkNamespacePath;
+      assert small.users.users.clash-core.uid == uid;
+      assert small.my.proxy.managedCore == strictRuntime.managedCore;
+      assert !(c.systemd.services ? clash-verge);
+      assert c.my.proxy.managedCore.src == strictRuntime.managedCore.src;
+      assert small.systemd.services.mihomo.serviceConfig.CapabilityBoundingSet
+        == c.systemd.services.mihomo.serviceConfig.CapabilityBoundingSet;
+      assert c.systemd.services.mihomo.serviceConfig.NetworkNamespacePath == "/run/netns/lf-clash-core";
+      assert small.systemd.services.mihomo.serviceConfig.NetworkNamespacePath
+        == c.systemd.services.mihomo.serviceConfig.NetworkNamespacePath;
       assert c.systemd.services.clash-network-observer.serviceConfig.CapabilityBoundingSet == "";
       assert c.systemd.services.clash-core-loopback.serviceConfig.User != "clash-core";
       assert c.systemd.services.clash-core-loopback.serviceConfig.CapabilityBoundingSet == "";
       assert c.systemd.services.clash-core-localhost.serviceConfig.NetworkNamespacePath
-        == c.systemd.services.clash-verge.serviceConfig.NetworkNamespacePath;
+        == c.systemd.services.mihomo.serviceConfig.NetworkNamespacePath;
 
       pkgs.runCommand "proxy-control-config" { nativeBuildInputs = [ pkgs.python3 ]; } ''
         python3 - ${c.my.proxy.listenerSettings} ${toString uid} <<'PY'
@@ -591,7 +569,7 @@ let
                     assert listener['namespace'] is True, listener
                     continue
                 assert listener['uids'] == [int(sys.argv[2])], listener
-                assert listener['cgroup'] == '/system.slice/clash-verge.service', listener
+                assert listener['cgroup'] == '/system.slice/mihomo.service', listener
                 assert listener['namespace'] is True, listener
         PY
         touch "$out"
@@ -728,7 +706,6 @@ let
         touch "$out"
       '';
 
-      proxy-core = self.nixosConfigurations.lfour.config.programs.clash-verge.package.managedCore;
+      proxy-core = self.nixosConfigurations.lfour.config.my.proxy.managedCore;
       proxy-gost = self.nixosConfigurations.lfour.config.my.proxy.gostPackage;
-      proxy-gui = self.nixosConfigurations.lfour.config.programs.clash-verge.package.guiDefaultsCheck;
     }

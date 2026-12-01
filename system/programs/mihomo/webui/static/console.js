@@ -1,0 +1,1065 @@
+"use strict";
+
+const titles = {
+  overview: "网络概览",
+  sources: "订阅管理",
+  nodes: "节点与出口",
+  routes: "路由控制",
+  settings: "界面设置",
+};
+
+const terms = {
+  rules: "规则路由",
+  "proxy-only": "固定出口",
+  applied: "已应用",
+  activated: "已应用",
+  accepted: "已接受",
+  registered: "已登记",
+  selected: "已选择",
+  queued: "已排队",
+  pending: "待验证",
+  staged: "已暂存",
+  ready: "就绪",
+  protected: "受保护",
+  preparing: "准备中",
+  verifying: "验证中",
+  downloading: "下载中",
+  failed: "失败",
+  refused: "已拒绝",
+  rejected: "已拒绝",
+  rolledback: "已回退",
+  "rolled-back": "已回退",
+  skipped: "已跳过",
+  unchanged: "无变更",
+  proxy: "代理解析",
+  direct: "直连解析",
+  blocked: "已阻断",
+  ok: "已验证",
+  degraded: "有预警",
+  unknown: "暂无结果",
+  "local-dnssec": "本机 DNSSEC",
+  "encrypted-core": "核心加密解析",
+  "mode-a-local": "直连本机解析",
+  eligible: "可尝试恢复",
+};
+
+const errors = {
+  "invalid-pairing-code": "配对码无效或已被使用。请在终端重新运行 mihomo-ui。",
+  "pair-rate-limit": "尝试次数过多，请稍后再试。",
+  "session-required": "会话已过期。请重新配对。",
+  "broker-unavailable": "系统代理管理服务暂时不可用。",
+  "status-unavailable": "暂时无法读取网络状态。",
+  "controller-unavailable": "核心控制接口当前不可用。检查代理是否已启动。",
+  "controller-busy": "测速请求过多，请稍后重试。",
+  "controller-denied": "核心拒绝了此请求。请检查路由模式和代理租约。",
+  "authorization-denied": "系统未授权此操作，或授权窗口已被取消。",
+  "authorization-cancelled": "系统授权已取消。",
+  "authorization-timeout": "系统授权已超时。",
+  "authentication-agent-unavailable": "没有可用的系统授权窗口。请在本机终端使用对应的 mihomo 命令。",
+  "local-session-required": "当前进程无法请求桌面授权。请在本机终端执行对应的 mihomo 命令。",
+  "authorization-required": "请通过本机系统认证窗口确认操作。",
+  "backend-timeout": "后端未及时返回。请刷新状态后确认操作结果。",
+  "source-changed": "订阅已在另一处发生变更。刷新后再试。",
+  "node-not-in-group": "该规则组的节点列表已更新。请重新读取。",
+  "egress-required": "请先选择一个已审核的出口。",
+  "invalid-request": "请检查填写的内容。",
+  "invalid-request-length": "来源定义超出控制台允许的大小。",
+  "preferences-unavailable": "界面偏好暂时无法保存。",
+};
+
+const englishErrors = {
+  "invalid-pairing-code": "The pairing code is invalid or already used. Run mihomo-ui in the terminal again.",
+  "pair-rate-limit": "Too many attempts. Try again later.",
+  "session-required": "The session expired. Pair again.",
+  "broker-unavailable": "The system proxy manager is temporarily unavailable.",
+  "status-unavailable": "The network status is temporarily unavailable.",
+  "controller-unavailable": "The core controller is unavailable. Check whether the proxy is running.",
+  "controller-busy": "Too many latency tests. Try again later.",
+  "controller-denied": "The core rejected the request. Check the routing mode and proxy lease.",
+  "authorization-denied": "The system denied this operation or the authorization window was cancelled.",
+  "authorization-cancelled": "System authorization was cancelled.",
+  "authorization-timeout": "System authorization timed out.",
+  "authentication-agent-unavailable": "No system authorization window is available. Use the matching mihomo command in a local terminal.",
+  "local-session-required": "This process cannot request desktop authorization. Use the matching mihomo command in a local terminal.",
+  "authorization-required": "Confirm the operation in the local system authentication window.",
+  "backend-timeout": "The backend did not answer in time. Refresh the status before assuming the result.",
+  "source-changed": "The source changed elsewhere. Refresh and try again.",
+  "node-not-in-group": "The rule-group node list changed. Reload it.",
+  "egress-required": "Choose a reviewed egress first.",
+  "invalid-request": "Check the submitted values.",
+  "invalid-request-length": "The source definition exceeds the console limit.",
+  "preferences-unavailable": "Interface preferences could not be saved.",
+};
+
+const english = {
+  "跳过主内容": "Skip to main content",
+  "控制台导航": "Console navigation",
+  "Mihomo 概览": "Mihomo overview",
+  "页面": "Pages",
+  "概览": "Overview",
+  "订阅": "Sources",
+  "节点": "Nodes",
+  "路由": "Routes",
+  "设置": "Settings",
+  "本机管理": "Local admin",
+  "刷新状态": "Refresh status",
+  "连接本机会话": "Connect to the local session",
+  "在终端运行": "Run",
+  "，再输入显示的一次性配对码。": ", then enter the one-time pairing code shown there.",
+  "配对码": "Pairing code",
+  "连接": "Connect",
+  "粘贴终端中的配对码": "Paste the pairing code from the terminal",
+  "系统网络模式": "System network mode",
+  "读取中": "Reading",
+  "启动代理": "Start proxy",
+  "关闭代理": "Stop proxy",
+  "路由控制": "Routing control",
+  "当前出口": "Current egress",
+  "已应用策略": "Applied policy",
+  "链路健康": "Link health",
+  "防火墙": "Firewall",
+  "授权租约": "Authorization lease",
+  "订阅状态": "Source status",
+  "当前请求": "Requested source",
+  "运行来源": "Running source",
+  "刷新结果": "Refresh result",
+  "管理订阅": "Manage sources",
+  "网络诊断": "Network diagnostics",
+  "解析模式": "Resolver mode",
+  "传输探测": "Transport probe",
+  "路由阶段": "Routing phase",
+  "查看路由详情": "View routing details",
+  "已登记来源": "Registered sources",
+  "切换成功后，运行来源才会更新。": "The running source updates only after a successful switch.",
+  "刷新当前订阅": "Refresh current source",
+  "导入订阅": "Import source",
+  "规则组": "Rule group",
+  "在规则组内切换节点或测试延迟。": "Switch nodes inside a rule group or test latency.",
+  "重新读取": "Reload",
+  "筛选节点": "Filter nodes",
+  "搜索名称或协议": "Search name or protocol",
+  "路由模式": "Routing modes",
+  "两种模式互斥；切换会经过保护模式 C 验证。": "The two modes are mutually exclusive; switching passes through protected mode C.",
+  "规则路由": "Rule routing",
+  "固定出口": "Fixed egress",
+  "按订阅自带的分流规则运行。规则允许 DIRECT 的流量直接出网，其余按规则组走代理；可以在“节点”页切换规则组节点或测速。": "Runs the subscription's own routing rules. Traffic that the rules send DIRECT exits locally; everything else follows rule groups. Switch group nodes or test latency on the Nodes page.",
+  "所有受管应用和 DNS 都只通过一个已审核节点，不使用 DIRECT，规则组不再影响应用出口。切换或换节点会先进入保护模式 C，验证成功后才回到 B；失败会停在 C。": "All managed apps and DNS use one reviewed node only. DIRECT is not used and rule groups no longer affect app egress. Switching modes or nodes enters protected mode C first; success returns to B, failure stays in C.",
+  "已应用": "Applied",
+  "允许规则中的 DIRECT 直连，并恢复规则组节点选择。": "Allows DIRECT entries in the rules and restores rule-group node selection.",
+  "切换到规则路由": "Switch to rule routing",
+  "这是退出固定出口的入口。切换可能短暂进入保护模式 C，并需要管理员授权。": "This is the exit from fixed egress. Switching may briefly enter protected mode C and requires administrator authorization.",
+  "所有受管应用和 DNS 都通过一个已审核节点；规则中的 DIRECT 不生效。": "All managed apps and DNS use one reviewed node; DIRECT entries in the rules do not apply.",
+  "当前订阅：": "Current source: ",
+  "。只显示该订阅中已审核、可用于固定出口的节点；其他订阅请先在“订阅”页切换。": ". Only reviewed nodes from this source that are eligible for fixed egress are shown; switch sources on the Sources page first.",
+  "已审核出口": "Reviewed egress",
+  "占位项不是“自动选择”，选中它不会提交。要退出固定出口，请使用上方的“切换到规则路由”。": "The placeholder is not an automatic choice and will not submit. To leave fixed egress, use Switch to rule routing above.",
+  "应用固定出口": "Apply fixed egress",
+  "策略事务": "Policy transaction",
+  "请求 ≠ 生效": "Requested ≠ applied",
+  "请求策略": "Requested policy",
+  "生效策略": "Applied policy",
+  "事务阶段": "Transaction phase",
+  "请求策略是目标；生效策略是当前已验证并生效的模式。两者不同表示事务仍在保护模式 C 中验证，不要把请求当成已生效。": "The requested policy is the target; the applied policy is the verified, active mode. If they differ, the transaction is still being verified in protected mode C. Do not treat the request as applied.",
+  "恢复被阻断的代理": "Recover blocked proxy",
+  "可以尝试使用缓存，或请求管理员授权重新下载。": "Try the cached profile, or request administrator authorization to download again.",
+  "使用缓存": "Use cache",
+  "重新下载": "Download again",
+  "界面设置": "Interface settings",
+  "配色和外观保存在本机，重新打开控制台后仍然生效。": "Palette and appearance are stored locally and persist after reopening the console.",
+  "本机偏好": "Local preference",
+  "配色": "Palette",
+  "强调色与等高线会一起切换。": "The accent color and contour lines switch together.",
+  "谷地黄": "Valley Yellow",
+  "武陵青": "Wuling Cyan",
+  "外观": "Appearance",
+  "亮色适合纸面阅读，暗色适合夜间操作。": "Light is easier on paper-like surfaces; dark is better at night.",
+  "亮色": "Light",
+  "暗色": "Dark",
+  "语言": "Language",
+  "切换界面文案，不改变系统代理行为。": "Switch interface text without changing proxy behavior.",
+  "中文": "Chinese",
+  "简体中文": "Simplified Chinese",
+  "偏好只保存在运行 WebUI 的本机账户下；不会写入订阅，也不会改变代理行为。": "Preferences are stored under the local account running the WebUI. They are not written to subscriptions and do not change proxy behavior.",
+  "登记或修改来源需要在系统窗口中确认。": "Registering or editing a source requires confirmation in a system window.",
+  "来源 ID": "Source ID",
+  "例如 office": "e.g. office",
+  "HTTPS 订阅地址": "HTTPS subscription URL",
+  "使用来源定义 JSON": "Use a source definition JSON",
+  "来源定义": "Source definition",
+  "取消": "Cancel",
+  "登记订阅": "Register source",
+  "继续": "Continue",
+  "会话已配对": "Session paired",
+  "待配对": "Not paired",
+  "选择固定出口": "Choose a fixed egress",
+  "暂无可用出口": "No available egress",
+  "代理运行中": "Proxy running",
+  "代理验证中": "Verifying proxy",
+  "直连模式": "Direct mode",
+  "流量已阻断": "Traffic blocked",
+  "状态待确认": "Status unconfirmed",
+  "策略验证、TUN 和 DNS 状态由系统服务维护。": "Policy verification, TUN and DNS state are maintained by the system service.",
+  "本机流量按系统直连策略发送。": "Local traffic follows the system direct policy.",
+  "系统处于保护状态。可在路由控制中恢复连接。": "The system is in a protected state. Recover connectivity from Routing control.",
+  "系统暂未确认代理策略。": "The system has not confirmed the proxy policy.",
+  "出站方式": "Egress type",
+  "规则默认出口": "Rule default egress",
+  "系统直连": "System direct",
+  "已审核节点": "Reviewed node",
+  "规则分流": "Rule-based routing",
+  "不经过代理核心": "Bypasses the proxy core",
+  "未读取到规则默认出口": "No rule default egress was read",
+  "延迟未测": "Latency not tested",
+  "退出固定出口，切换到规则路由": "Leave fixed egress and switch to rule routing",
+  "当前已是规则路由": "Already using rule routing",
+  "当前已是该出口": "Already using this egress",
+  "先选择一个固定出口；要退出固定出口请使用“切换到规则路由”。": "Choose a fixed egress first; to leave fixed egress, use Switch to rule routing.",
+  "当前生效的固定出口就是这个节点。": "This node is the active fixed egress.",
+  "暂无登记来源，请先导入订阅。": "No sources are registered. Import a subscription first.",
+  "已有通过验证的快照": "Has a verified snapshot",
+  "等待可用快照": "Waiting for an available snapshot",
+  "运行中": "Running",
+  "已请求": "Requested",
+  "切换": "Switch",
+  "修改": "Edit",
+  "撤销": "Revoke",
+  "切换订阅": "Switch source",
+  "更换来源后，代理会重新验证新配置。当前连接可能短暂中断。": "After switching sources, the proxy verifies the new configuration. The current connection may drop briefly.",
+  "撤销来源": "Revoke source",
+  "系统窗口将请求管理员确认。若撤销当前运行来源，系统会进入保护模式。": "A system window will ask an administrator to confirm. Revoking the running source puts the system into protected mode.",
+  "规则组节点": "Rule-group nodes",
+  "当前订阅没有可用的固定出口；确认订阅已通过验证，或到“订阅”页切换来源。": "The current source has no usable fixed egress. Confirm the source passed verification, or switch sources on the Sources page.",
+  "暂无可选择的规则组。": "No selectable rule group.",
+  "没有匹配的节点。": "No matching nodes.",
+  "已选": "Selected",
+  "测速": "Test",
+  "使用出口": "Use egress",
+  "选择": "Choose",
+  "切换固定出口": "Switch fixed egress",
+  "已提交固定出口切换。": "Fixed egress switch submitted.",
+  "所有受管应用和 DNS 将只通过该节点出网，规则中的 DIRECT 不再生效。系统会先进入保护模式 C，验证失败会停在 C。": "All managed apps and DNS will egress only through this node; DIRECT entries no longer apply. The system enters protected mode C first and stays in C if verification fails.",
+  "已切换节点。": "Node switched.",
+  "已通过": "Passed",
+  "未通过": "Failed",
+  "未检测": "Not tested",
+  "正在执行。若出现系统授权窗口，请在桌面中完成确认。": "Working. If a system authorization window appears, confirm it on the desktop.",
+  "系统未应用该请求。请刷新状态并查看运行来源或当前路由。": "The system did not apply the request. Refresh the status and check the running source or current routing.",
+  "正在测量节点延迟。": "Measuring node latency.",
+  "该节点未返回有效延迟。": "The node returned no valid latency.",
+  "已更新节点延迟。": "Node latency updated.",
+  "已提交代理启用请求。": "Proxy start submitted.",
+  "已提交关闭代理请求。": "Proxy stop submitted.",
+  "关闭代理": "Stop proxy",
+  "系统将恢复直连。该操作需要管理员授权。": "The system will return to direct mode. This requires administrator authorization.",
+  "已提交退出固定出口的请求。": "Request to leave fixed egress submitted.",
+  "已提交规则路由事务。": "Rule-routing transaction submitted.",
+  "退出固定出口": "Leave fixed egress",
+  "应用规则路由": "Apply rule routing",
+  "将取消固定出口，恢复按订阅规则分流；规则允许 DIRECT 的流量会直接出网。系统会经保护模式 C 重新验证，失败会停在 C。": "This removes fixed egress and restores subscription rules; traffic allowed as DIRECT exits locally. The system re-verifies through protected mode C and stays in C on failure.",
+  "将切换到规则路由并按订阅规则分流；规则允许 DIRECT 的流量会直接出网。系统可能要求管理员授权。": "This switches to rule routing and subscription rules; traffic allowed as DIRECT exits locally. Administrator authorization may be required.",
+  "已提交固定出口事务。": "Fixed-egress transaction submitted.",
+  "已尝试从缓存恢复。": "Attempted recovery from the cache.",
+  "已提交重新下载请求。": "Download request submitted.",
+  "重新下载订阅": "Download subscription again",
+  "恢复时会临时授权受限下载。请在系统窗口中确认。": "Recovery grants temporary restricted download authorization. Confirm it in the system window.",
+  "请输入有效的来源定义 JSON 对象。": "Enter a valid source definition JSON object.",
+  "订阅地址必须以 https:// 开头。": "The subscription URL must start with https://.",
+  "订阅已登记，可以从列表切换。": "Source registered. You can switch to it from the list.",
+  "正在保存界面偏好…": "Saving interface preferences…",
+  "已保存，配色与外观会立即应用。": "Saved. Palette and appearance apply immediately.",
+  "界面已切换，但保存失败：": "The interface changed, but saving failed: ",
+  "已提交来源切换。": "Source switch submitted.",
+  "已撤销来源。": "Source revoked.",
+  "已处理刷新请求。": "Refresh request processed.",
+  "无法连接本机控制台。若控制台已休眠，请在终端重新运行 mihomo-ui。": "Cannot reach the local console. If it is asleep, run mihomo-ui in the terminal again.",
+  "控制台返回了无法识别的数据。": "The console returned unrecognized data.",
+  "请求未完成。请查看状态或通过终端重试。": "The request did not complete. Check the status or retry from the terminal.",
+  "Mihomo 控制台": "Mihomo Console",
+  "网络概览": "Network overview",
+  "订阅管理": "Source management",
+  "节点与出口": "Nodes and egress",
+  "跳到主内容": "Skip to main content",
+  "模式 A": "Mode A",
+  "模式 B": "Mode B",
+  "模式 C": "Mode C",
+  "未授权": "Not authorized",
+  "订阅 {source} · ": "Source {source} · ",
+  "仅显示该订阅中已审核、可用于固定出口的节点；其他订阅请到“订阅”页切换。": "Only reviewed nodes from this subscription that are eligible for fixed egress are shown; switch sources on the Sources page.",
+  "修改订阅": "Edit source",
+  "保存修改": "Save changes",
+  "更新界面": "Update interface",
+  "修改系统配置或界面资源后，重新加载本页；后台服务会从当前系统配置读取最新静态资源。": "After changing system configuration or interface assets, reload this page. The background service reads the latest static assets from current system configuration.",
+  "重新加载界面": "Reload interface",
+  "正在重新加载界面…": "Reloading the interface…",
+};
+
+const englishTerms = {
+  rules: "rule routing",
+  "proxy-only": "fixed egress",
+  applied: "applied",
+  activated: "applied",
+  accepted: "accepted",
+  registered: "registered",
+  selected: "selected",
+  queued: "queued",
+  pending: "pending verification",
+  staged: "staged",
+  ready: "ready",
+  protected: "protected",
+  preparing: "preparing",
+  verifying: "verifying",
+  downloading: "downloading",
+  failed: "failed",
+  refused: "refused",
+  rejected: "rejected",
+  rolledback: "rolled back",
+  "rolled-back": "rolled back",
+  skipped: "skipped",
+  unchanged: "unchanged",
+  proxy: "proxy DNS",
+  direct: "direct DNS",
+  blocked: "blocked",
+  ok: "verified",
+  degraded: "degraded",
+  unknown: "no result",
+  "local-dnssec": "local DNSSEC",
+  "encrypted-core": "encrypted core DNS",
+  "mode-a-local": "local direct DNS",
+  eligible: "recovery available",
+};
+
+let language = document.documentElement.dataset.language === "en" ? "en" : "zh";
+
+function tr(value, variables = null) {
+  let result = language === "en" ? (Object.hasOwn(english, value) ? english[value] : value) : value;
+  if (variables) {
+    result = result.replace(/\{(\w+)\}/g, (_, key) => variables[key] ?? "");
+  }
+  return result;
+}
+
+function errorText(code) {
+  if (language === "en") return englishErrors[code] || english["请求未完成。请查看状态或通过终端重试。"];
+  return Object.hasOwn(errors, code) ? errors[code] : "请求未完成。请查看状态或通过终端重试。";
+}
+
+function translateDocument() {
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent || ["SCRIPT", "STYLE", "CODE", "TEXTAREA"].includes(parent.tagName)) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    if (!node.__i18nSource) node.__i18nSource = node.nodeValue;
+    const source = node.__i18nSource;
+    const key = source.trim();
+    if (!Object.hasOwn(english, key)) continue;
+    const leading = source.match(/^\s*/)[0];
+    const trailing = source.match(/\s*$/)[0];
+    node.nodeValue = leading + tr(key) + trailing;
+  }
+  for (const node of document.querySelectorAll("[data-i18n-placeholder]")) {
+    node.placeholder = tr(node.dataset.i18nPlaceholder);
+  }
+  for (const node of document.querySelectorAll("[data-i18n-aria]")) {
+    node.setAttribute("aria-label", tr(node.dataset.i18nAria));
+  }
+  document.title = tr("Mihomo 控制台");
+}
+
+function applyLanguage(next) {
+  const previous = language;
+  language = next === "en" ? "en" : "zh";
+  document.documentElement.dataset.language = language;
+  document.documentElement.lang = language === "en" ? "en" : "zh-CN";
+  translateDocument();
+  text("page-title", tr(titles[state.view] || titles.overview));
+  text("settings-message", "");
+  if (state.token) {
+    renderStatus();
+    renderSources();
+    renderNodes();
+    if (previous !== language) void updateEgress();
+  }
+}
+
+const state = {
+  token: null,
+  view: "overview",
+  status: null,
+  sources: null,
+  groups: [],
+  group: "",
+  nodeMode: "",
+  egress: [],
+  ruleEgress: null,
+  delays: new Map(),
+  sourceError: "",
+  nodeError: "",
+  pending: false,
+  sourceEdit: null,
+  poll: null,
+};
+
+const element = (id) => document.getElementById(id);
+const text = (id, value) => { element(id).textContent = value; };
+const hidden = (id, value) => { element(id).hidden = value; };
+const option = (value, label) => Object.assign(document.createElement("option"), {value, textContent: label});
+const term = (value) => {
+  if (typeof value !== "string" || !value) return "—";
+  const table = language === "en" ? englishTerms : terms;
+  return Object.hasOwn(table, value) ? table[value] : value;
+};
+const resultText = (value) => value === true ? tr("已通过") : value === false ? tr("未通过") : tr("未检测");
+const preferenceValues = {palette: ["valley", "wuling"], appearance: ["light", "dark"], language: ["zh", "en"]};
+const preferenceDefaults = {palette: "valley", appearance: "light", language: "zh"};
+
+function readPreferences() {
+  const value = document.documentElement.dataset;
+  return {
+    palette: preferenceValues.palette.includes(value.palette) ? value.palette : preferenceDefaults.palette,
+    appearance: preferenceValues.appearance.includes(value.appearance) ? value.appearance : preferenceDefaults.appearance,
+    language: preferenceValues.language.includes(value.language) ? value.language : preferenceDefaults.language,
+  };
+}
+
+function applyPreferences(next) {
+  const palette = preferenceValues.palette.includes(next.palette) ? next.palette : preferenceDefaults.palette;
+  const appearance = preferenceValues.appearance.includes(next.appearance) ? next.appearance : preferenceDefaults.appearance;
+  const languageValue = preferenceValues.language.includes(next.language) ? next.language : preferenceDefaults.language;
+  document.documentElement.dataset.palette = palette;
+  document.documentElement.dataset.appearance = appearance;
+  applyLanguage(languageValue);
+  for (const input of document.querySelectorAll('input[name="palette"], input[name="appearance"], input[name="language"]')) {
+    const checked = input.name === "palette" ? input.value === palette
+      : input.name === "appearance" ? input.value === appearance
+      : input.value === languageValue;
+    input.checked = checked;
+    input.closest(".theme-option")?.classList.toggle("is-selected", checked);
+  }
+}
+
+function syncPreferenceControls() {
+  applyPreferences(readPreferences());
+}
+
+async function loadPreferences() {
+  try {
+    applyPreferences(await request("/api/preferences"));
+  } catch {
+    syncPreferenceControls();
+  }
+}
+
+async function savePreference(name, value) {
+  const next = {...readPreferences(), [name]: value};
+  applyPreferences(next);
+  if (!state.token) return;
+  text("settings-message", tr("正在保存界面偏好…"));
+  try {
+    applyPreferences(await request("/api/preferences", next));
+    text("settings-message", tr("已保存，配色与外观会立即应用。"));
+  } catch (error) {
+    text("settings-message", tr("界面已切换，但保存失败：") + error.message);
+  }
+}
+
+(() => {
+  const boot = element("boot");
+  if (!boot) return;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    boot.remove();
+    return;
+  }
+  const percent = element("boot-percent");
+  const status = element("boot-status");
+  const rail = boot.querySelector(".boot-rail");
+  const readout = boot.querySelector(".boot-readout");
+  const started = performance.now();
+  const rise = 1750;
+  const sweep = 520;
+  const fade = 620;
+  const stages = [
+    [.28, "LINKING CONTROL SURFACE"],
+    [.58, "SYNCING LOCAL ROUTES"],
+    [.86, "VERIFYING SESSION"],
+    [1, "READY"],
+  ];
+  let finished = false;
+  let raf = 0;
+  let clock = 0;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    cancelAnimationFrame(raf);
+    window.clearInterval(clock);
+    boot.hidden = true;
+  };
+  const render = (now) => {
+    if (finished) return;
+    const elapsed = now - started;
+    const progress = Math.min(1, elapsed / rise);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    const travel = Math.max(0, (rail?.clientHeight || 0) - (readout?.offsetHeight || 0) - 8);
+    boot.style.setProperty("--boot-progress", eased.toFixed(4));
+    boot.style.setProperty("--boot-readout-top", Math.round(eased * travel) + "px");
+    percent.textContent = String(Math.round(eased * 100)).padStart(3, "0") + "%";
+    status.textContent = stages.find(([limit]) => progress <= limit)?.[1] || "READY";
+    if (elapsed >= rise) boot.classList.add("is-sweeping");
+    if (elapsed >= rise + sweep) boot.classList.add("is-out");
+    if (elapsed >= rise + sweep + fade) finish();
+  };
+  const tick = (now) => {
+    if (finished) return;
+    render(now);
+    raf = requestAnimationFrame(tick);
+  };
+  raf = requestAnimationFrame(tick);
+  // A second wall-clock keeps the readout honest when rAF is throttled.
+  clock = window.setInterval(() => render(performance.now()), 100);
+  window.setTimeout(finish, rise + sweep + fade + 1400);
+})();
+
+function make(tag, className, value) {
+  const item = document.createElement(tag);
+  if (className) item.className = className;
+  if (value) item.textContent = value;
+  return item;
+}
+
+function control(label, listener, disabled = false) {
+  const button = make("button", "button small outline", label);
+  button.type = "button";
+  button.disabled = disabled || state.pending;
+  button.addEventListener("click", listener);
+  return button;
+}
+
+function notice(message, kind = "") {
+  text("notice", message);
+  element("notice").dataset.kind = kind;
+  hidden("notice", !message);
+}
+
+function setSession(token) {
+  state.token = token;
+  document.body.dataset.session = token ? "active" : "";
+  text("session-label", token ? tr("会话已配对") : tr("待配对"));
+  hidden("pair-screen", Boolean(token));
+  hidden("console", !token);
+  hidden("reload", !token);
+  if (!token) {
+    window.clearInterval(state.poll);
+    state.poll = null;
+    state.status = null;
+    state.sources = null;
+    state.groups = [];
+    state.egress = [];
+    state.ruleEgress = null;
+    state.delays.clear();
+  }
+}
+
+async function request(path, data) {
+  const headers = {"Accept": "application/json"};
+  if (state.token) headers.Authorization = "Bearer " + state.token;
+  if (data) headers["Content-Type"] = "application/json";
+  let response;
+  try {
+    response = await fetch(path, {
+      headers,
+      method: data ? "POST" : "GET",
+      body: data ? JSON.stringify(data) : undefined,
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+    });
+  } catch {
+    throw new Error(tr("无法连接本机控制台。若控制台已休眠，请在终端重新运行 mihomo-ui。"));
+  }
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error(tr("控制台返回了无法识别的数据。"));
+  }
+  if (body.error === "session-required" && state.token) {
+    setSession(null);
+    text("pair-message", errorText("session-required"));
+  }
+  if (!response.ok || body.ok !== true) {
+    throw new Error(errorText(body.error));
+  }
+  return body.result;
+}
+
+async function updateStatus() {
+  const status = await request("/api/status");
+  state.status = status;
+  renderStatus();
+}
+
+async function updateSources() {
+  try {
+    state.sources = await request("/api/sources");
+    state.sourceError = "";
+  } catch (error) {
+    state.sourceError = error.message;
+  }
+  renderSources();
+  renderStatus();
+}
+
+async function updateEgress() {
+  try {
+    const result = await request("/api/egress");
+    state.egress = Array.isArray(result) ? result : [];
+    state.nodeError = "";
+  } catch (error) {
+    state.egress = [];
+    state.nodeError = error.message;
+  }
+  const select = element("egress-select");
+  const prior = select.value;
+  select.replaceChildren(option("", tr(state.egress.length ? "选择固定出口" : "暂无可用出口")));
+  for (const node of state.egress) {
+    const label = node.name || node.id.slice(0, 12);
+    select.append(option(node.id, node.protocol ? label + " · " + node.protocol : label));
+  }
+  const choice = prior || state.status?.egress_requested;
+  select.value = state.egress.some((node) => node.id === choice) ? choice : "";
+  renderStatus();
+}
+
+async function updateRuleEgress() {
+  try {
+    state.ruleEgress = await request("/api/rule-egress");
+  } catch {
+    state.ruleEgress = null;
+  }
+  renderStatus();
+}
+
+async function updateNodes() {
+  const fixed = state.status?.routing_applied === "proxy-only";
+  const mode = fixed ? "fixed" : "rules";
+  if (state.nodeMode !== mode) {
+    element("node-filter").value = "";
+    state.nodeMode = mode;
+  }
+  state.nodeError = "";
+  if (fixed) {
+    await updateEgress();
+  } else {
+    try {
+      const result = await request("/api/nodes");
+      state.groups = Array.isArray(result?.groups) ? result.groups : [];
+    } catch (error) {
+      state.groups = [];
+      state.nodeError = error.message;
+    }
+  }
+  const select = element("node-group");
+  select.replaceChildren(...state.groups.map((group) => option(group.name, group.name)));
+  state.group = state.groups.some((group) => group.name === state.group)
+    ? state.group : (state.groups[0]?.name || "");
+  select.value = state.group;
+  renderNodes();
+}
+
+function renderStatus() {
+  const status = state.status || {};
+  const activeRoute = status.routing_applied;
+  const mode = status.mode;
+  const ready = status.ready;
+  let headline = "读取中";
+  let description = "";
+  let badge = "—";
+  if (mode === "proxy") {
+    headline = ready ? "代理运行中" : "代理验证中";
+    description = "策略验证、TUN 和 DNS 状态由系统服务维护。";
+    badge = "模式 B";
+  } else if (mode === "direct") {
+    headline = "直连模式";
+    description = "本机流量按系统直连策略发送。";
+    badge = "模式 A";
+  } else if (mode === "blocked") {
+    headline = "流量已阻断";
+    description = "系统处于保护状态。可在路由控制中恢复连接。";
+    badge = "模式 C";
+  } else if (mode) {
+    headline = "状态待确认";
+    description = "系统暂未确认代理策略。";
+  }
+  text("mode-title", tr(headline));
+  text("mode-detail", tr(description));
+  text("mode-badge", tr(badge));
+  const fixed = state.egress.find((item) => item.id === status.egress_requested);
+  const activeFixed = activeRoute === "proxy-only";
+  const rule = state.ruleEgress;
+  text("egress-head", mode === "direct" ? tr("出站方式")
+    : activeFixed ? tr("固定出口") : activeRoute === "rules" ? tr("规则默认出口") : tr("当前出口"));
+  text("current-egress", mode === "direct" ? tr("系统直连")
+    : activeFixed ? (fixed?.name || rule?.node || tr("已审核节点"))
+    : activeRoute === "rules" ? (rule?.node || tr("规则分流")) : "—");
+  text("current-egress-meta", mode === "direct" ? tr("不经过代理核心")
+    : activeFixed ? [fixed?.protocol || rule?.type, rule?.delay ? rule.delay + " ms" : null, tr("固定出口")]
+        .filter(Boolean).join(" · ")
+    : activeRoute === "rules" ? (rule?.node
+        ? [rule.group || tr("规则组"), rule.delay ? rule.delay + " ms" : tr("延迟未测"), rule.type]
+            .filter(Boolean).join(" · ")
+        : tr("未读取到规则默认出口")) : "—");
+  for (const id of ["overview-route", "route-applied"]) text(id, term(activeRoute));
+  text("route-requested", term(status.routing_requested));
+  text("route-phase", term(status.routing_phase));
+  text("overview-phase", term(status.routing_phase));
+  text("fixed-source", state.sources?.selected || "—");
+  text("metric-tun", resultText(status.last_proxy_health?.tun_ok));
+  text("metric-dns", status.dns_validation ? term(status.dns_validation) : "—");
+  text("metric-firewall", term(status.verification));
+  text("metric-lease", status.authorization_lease?.active ? status.authorization_lease.remaining + " s"
+       : mode === "proxy" || mode === "blocked" ? tr("未授权") : "—");
+  text("overview-dns", term(status.dns_mode));
+  text("overview-transport", status.last_proxy_health ? resultText(status.last_proxy_health.data_plane_ok) : "—");
+  text("overview-source-requested", state.sources?.selected || "—");
+  text("overview-source-active", state.sources?.active_source || "—");
+  text("overview-source-result", term(status.profile_refresh?.result || state.sources?.verification));
+  hidden("recovery", mode !== "blocked");
+  hidden("applied-rules", activeRoute !== "rules");
+  hidden("applied-fixed", !activeFixed);
+
+  text("proxy-toggle", mode === "direct" ? tr("启动代理") : tr("关闭代理"));
+  element("proxy-toggle").disabled = state.pending || !["direct", "proxy", "blocked"].includes(mode);
+  const chosenEgress = element("egress-select").value;
+  const sameEgress = activeFixed && chosenEgress && chosenEgress === status.egress_requested;
+  text("rules-action", activeFixed ? tr("退出固定出口，切换到规则路由")
+    : activeRoute === "rules" ? tr("当前已是规则路由") : tr("切换到规则路由"));
+  element("rules-action").disabled = state.pending || (mode === "proxy" && activeRoute === "rules" && ready);
+  text("fixed-action", sameEgress ? tr("当前已是该出口") : tr("应用固定出口"));
+  element("fixed-action").disabled = state.pending || !chosenEgress || sameEgress;
+  element("fixed-action").title = !chosenEgress
+    ? tr("先选择一个固定出口；要退出固定出口请使用“切换到规则路由”。")
+    : sameEgress ? tr("当前生效的固定出口就是这个节点。") : "";
+  element("egress-select").disabled = state.pending || !state.egress.length;
+  element("recover-cached").disabled = state.pending || status.source_recovery_cache !== "eligible";
+  element("recover-download").disabled = state.pending;
+}
+
+function tag(label, selected = false) {
+  return make("span", selected ? "tag active" : "tag", label);
+}
+
+function row(name, description) {
+  const item = make("div", "data-row");
+  const body = make("div", "data-body");
+  const label = make("div", "data-title", name);
+  const actions = make("div", "data-actions");
+  body.append(label);
+  if (description) body.append(make("p", "", description));
+  item.append(body, actions);
+  return {item, label, actions};
+}
+
+function renderSources() {
+  const list = element("source-list");
+  const records = state.sources?.sources || [];
+  list.replaceChildren();
+  const note = state.sourceError || (records.length ? "" : tr("暂无登记来源，请先导入订阅。"));
+  hidden("source-empty", !note);
+  text("source-empty", note);
+  element("refresh-source").disabled = state.pending || !state.sources?.selected;
+  element("add-source").disabled = state.pending;
+  for (const source of records) {
+    const active = source.id === state.sources.active_source;
+    const selected = source.id === state.sources.selected;
+    const {item, label, actions} = row(source.id, tr(source.settled_digest ? "已有通过验证的快照" : "等待可用快照"));
+    if (active) label.append(tag(tr("运行中"), true));
+    if (selected && !active) label.append(tag(tr("已请求")));
+    actions.append(
+      control(tr("切换"), () => change("source.use", {id: source.id}, tr("已提交来源切换。"), {
+        title: tr("切换订阅"),
+        copy: tr("更换来源后，代理会重新验证新配置。当前连接可能短暂中断。"),
+      }), selected && active),
+      control(tr("修改"), () => openSource(source)),
+      control(tr("撤销"), () => change("source.revoke", {id: source.id}, tr("已撤销来源。"), {
+        title: tr("撤销来源"),
+        copy: tr("系统窗口将请求管理员确认。若撤销当前运行来源，系统会进入保护模式。"),
+      }))
+    );
+    list.append(item);
+  }
+}
+
+function renderNodes() {
+  const fixed = state.status?.routing_applied === "proxy-only";
+  const source = state.sources?.selected;
+  text("nodes-title", fixed ? tr("已审核出口") : tr("规则组节点"));
+  text("nodes-description", fixed
+    ? (source ? tr("订阅 {source} · ", {source}) : "") + tr("仅显示该订阅中已审核、可用于固定出口的节点；其他订阅请到“订阅”页切换。")
+    : tr("在规则组内切换节点或测试延迟。"));
+  hidden("node-group-wrapper", fixed);
+  const group = state.groups.find((item) => item.name === state.group);
+  const nodes = fixed ? state.egress : (group?.members || []);
+  const query = element("node-filter").value.trim().toLocaleLowerCase();
+  const matches = nodes.filter((node) => ((node.name || node.id) + " " + (node.protocol || node.type || "")).toLocaleLowerCase().includes(query));
+  const list = element("node-list");
+  list.replaceChildren();
+  hidden("node-empty", Boolean(matches.length));
+  text("node-empty", query ? tr("没有匹配的节点。") : (state.nodeError || (fixed
+    ? tr("当前订阅没有可用的固定出口；确认订阅已通过验证，或到“订阅”页切换来源。")
+    : tr("暂无可选择的规则组。"))));
+  for (const node of matches) {
+    const name = node.name || node.id.slice(0, 12);
+    const selected = fixed ? node.id === state.status?.egress_requested : name === group.selected;
+    const description = node.protocol || node.type || "";
+    const {item, label, actions} = row(name, description);
+    if (selected) label.append(tag(fixed ? tr("当前出口") : tr("已选"), true));
+    if (!fixed) {
+      const delay = state.delays.get(name) ?? node.delay;
+      actions.append(make("span", "data-latency", delay ? delay + " ms" : "—"));
+      actions.append(control(tr("测速"), () => measure(name)));
+    }
+    if (fixed) {
+      actions.append(control(tr("使用出口"), () => change("egress.use", {id: node.id}, tr("已提交固定出口切换。"), {
+        title: tr("切换固定出口"),
+        copy: tr("所有受管应用和 DNS 将只通过该节点出网，规则中的 DIRECT 不再生效。系统会先进入保护模式 C，验证失败会停在 C。"),
+      }), selected));
+    } else {
+      actions.append(control(tr("选择"), () => change("nodes.use", {group: group.name, name}, tr("已切换节点。")), selected));
+    }
+    list.append(item);
+  }
+}
+
+function showView() {
+  const hash = window.location.hash.slice(1);
+  const view = Object.hasOwn(titles, hash) ? hash : "overview";
+  state.view = view;
+  text("page-title", tr(titles[view]));
+  for (const link of document.querySelectorAll("[data-view]")) {
+    const current = link.dataset.view === view;
+    if (current) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+    hidden("view-" + link.dataset.view, !current);
+  }
+  if (!state.token) return;
+  if (view === "settings") {
+    syncPreferenceControls();
+    void loadPreferences();
+  }
+  else if (view === "nodes") void updateNodes();
+  else if (view === "sources") void updateSources();
+  else if (view === "routes") void updateEgress();
+}
+
+function ask(title, copy) {
+  const dialog = element("confirmation");
+  text("confirmation-title", title);
+  text("confirmation-copy", copy);
+  dialog.returnValue = "";
+  const reply = new Promise((resolve) => dialog.addEventListener("close", () => {
+    resolve(dialog.returnValue === "continue");
+  }, {once: true}));
+  dialog.showModal();
+  return reply;
+}
+
+function setPending(value) {
+  state.pending = value;
+  renderStatus();
+  renderSources();
+  renderNodes();
+}
+
+async function refresh({foreground = true} = {}) {
+  try {
+    await updateStatus();
+    const details = [updateSources(), updateEgress(), updateRuleEgress()];
+    if (state.view === "nodes") details.push(updateNodes());
+    await Promise.all(details);
+  } catch (error) {
+    if (foreground && state.token) notice(error.message, "error");
+  }
+}
+
+async function change(action, args, message, confirmation = null) {
+  if (state.pending || !state.token) return;
+  if (confirmation && !await ask(confirmation.title, confirmation.copy)) return;
+  setPending(true);
+  notice(tr("正在执行。若出现系统授权窗口，请在桌面中完成确认。"));
+  try {
+    const reply = await request("/api/action", {action, ...args});
+    if (["refused", "rejected", "rolled_back", "rolled-back", "failed", "timeout"].includes(reply?.result)) {
+      notice(tr("系统未应用该请求。请刷新状态并查看运行来源或当前路由。"), "error");
+    } else {
+      notice(message);
+    }
+  } catch (error) {
+    notice(error.message, "error");
+  } finally {
+    setPending(false);
+    if (state.token) void refresh();
+  }
+}
+
+async function measure(name) {
+  if (state.pending || !state.token) return;
+  setPending(true);
+  notice(tr("正在测量节点延迟。"));
+  try {
+    const value = await request("/api/action", {action: "nodes.delay", name});
+    state.delays.set(name, value.delay);
+    notice(value.delay ? tr("已更新节点延迟。") : tr("该节点未返回有效延迟。"));
+  } catch (error) {
+    notice(error.message, "error");
+  } finally {
+    setPending(false);
+  }
+}
+
+function advancedSource() {
+  const advanced = element("source-advanced").checked;
+  hidden("source-definition-field", !advanced);
+  hidden("source-url-field", advanced);
+  const definition = element("source-definition");
+  definition.disabled = !advanced;
+  definition.required = advanced;
+  const url = element("source-url");
+  url.disabled = advanced;
+  url.required = !advanced;
+}
+
+function openSource(source = null) {
+  const form = element("source-form");
+  form.reset();
+  const id = element("source-id");
+  state.sourceEdit = source;
+  id.readOnly = Boolean(source);
+  if (source) id.value = source.id;
+  text("source-dialog-title", source ? tr("修改订阅") : tr("导入订阅"));
+  text("submit-source", source ? tr("保存修改") : tr("登记订阅"));
+  text("source-message", "");
+  advancedSource();
+  element("source-dialog").showModal();
+}
+
+element("source-advanced").addEventListener("change", advancedSource);
+element("cancel-source").addEventListener("click", () => element("source-dialog").close());
+element("source-dialog").addEventListener("close", () => {
+  element("source-form").reset();
+  state.sourceEdit = null;
+});
+element("source-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const args = {id: element("source-id").value};
+  if (state.sourceEdit?.revision) args.revision = state.sourceEdit.revision;
+  if (element("source-advanced").checked) {
+    try {
+      args.definition = JSON.parse(element("source-definition").value);
+      if (!args.definition || typeof args.definition !== "object" || Array.isArray(args.definition)) throw Error();
+    } catch {
+      text("source-message", tr("请输入有效的来源定义 JSON 对象。"));
+      return;
+    }
+  } else {
+    args.url = element("source-url").value.trim();
+    if (!args.url.startsWith("https://")) {
+      text("source-message", tr("订阅地址必须以 https:// 开头。"));
+      return;
+    }
+  }
+  element("source-dialog").close();
+  await change("source.import", args, tr("订阅已登记，可以从列表切换。"));
+});
+
+element("pair-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = element("pair-code");
+  const submit = event.currentTarget.querySelector("button");
+  submit.disabled = true;
+  text("pair-message", "");
+  try {
+    const session = await request("/api/pair", {code: input.value.trim()});
+    setSession(session.token);
+    showView();
+    element("main").focus();
+    void refresh();
+    state.poll = window.setInterval(() => {
+      if (state.token && !document.hidden) {
+        void Promise.all([updateStatus(), updateRuleEgress()]).catch(() => {});
+      }
+    }, 8000);
+  } catch (error) {
+    text("pair-message", error.message);
+  } finally {
+    submit.disabled = false;
+    input.value = "";
+  }
+});
+
+window.addEventListener("hashchange", showView);
+element("reload").addEventListener("click", () => { void refresh(); });
+element("add-source").addEventListener("click", () => openSource());
+element("refresh-source").addEventListener("click", () => {
+  void change("source.refresh", {}, tr("已处理刷新请求。"));
+});
+element("node-group").addEventListener("change", (event) => {
+  state.group = event.target.value;
+  renderNodes();
+});
+element("node-filter").addEventListener("input", renderNodes);
+element("reload-nodes").addEventListener("click", () => { void updateNodes(); });
+element("egress-select").addEventListener("change", renderStatus);
+element("proxy-toggle").addEventListener("click", () => {
+  if (state.status?.mode === "direct") {
+    void change("proxy.on", {}, tr("已提交代理启用请求。"));
+  } else {
+    void change("proxy.off", {}, tr("已提交关闭代理请求。"), {
+      title: tr("关闭代理"),
+      copy: tr("系统将恢复直连。该操作需要管理员授权。"),
+    });
+  }
+});
+element("rules-action").addEventListener("click", () => {
+  const leavingFixed = state.status?.routing_applied === "proxy-only";
+  void change("proxy.routing", {mode: "rules"},
+    leavingFixed ? tr("已提交退出固定出口的请求。") : tr("已提交规则路由事务。"), {
+      title: leavingFixed ? tr("退出固定出口") : tr("应用规则路由"),
+      copy: leavingFixed
+        ? tr("将取消固定出口，恢复按订阅规则分流；规则允许 DIRECT 的流量会直接出网。系统会经保护模式 C 重新验证，失败会停在 C。")
+        : tr("将切换到规则路由并按订阅规则分流；规则允许 DIRECT 的流量会直接出网。系统可能要求管理员授权。"),
+    });
+});
+element("fixed-action").addEventListener("click", () => {
+  void change("proxy.routing", {mode: "proxy-only", egress: element("egress-select").value},
+    tr("已提交固定出口事务。"), {
+      title: tr("应用固定出口"),
+      copy: tr("所有受管应用和 DNS 将只通过所选节点出网，规则中的 DIRECT 不再生效。系统会先进入保护模式 C，验证失败会停在 C。"),
+    });
+});
+element("recover-cached").addEventListener("click", () => {
+  void change("proxy.recover", {cached: true}, tr("已尝试从缓存恢复。"));
+});
+element("recover-download").addEventListener("click", () => {
+  void change("proxy.recover", {cached: false}, tr("已提交重新下载请求。"), {
+    title: tr("重新下载订阅"),
+    copy: tr("恢复时会临时授权受限下载。请在系统窗口中确认。"),
+  });
+});
+for (const input of document.querySelectorAll('input[name="palette"], input[name="appearance"], input[name="language"]')) {
+  input.addEventListener("change", () => {
+    if (input.checked) void savePreference(input.name, input.value);
+  });
+}
+element("reload-interface").addEventListener("click", () => {
+  text("settings-message", tr("正在重新加载界面…"));
+  window.location.reload();
+});
+syncPreferenceControls();
+showView();

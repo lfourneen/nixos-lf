@@ -9,16 +9,16 @@
 | 目录 | 职责 |
 |---|---|
 | [`system/config/network/`](../../system/config/network) | 网络声明与配套运行脚本，以 `default.nix` 为入口 |
-| [`system/programs/clash/`](../../system/programs/clash) | 系统级 Clash Verge 打包、GUI 启动集成、特权 helper 和 Mihomo 构建 |
+| [`system/programs/mihomo/`](../../system/programs/clash) | 受管 Mihomo、systemd 服务、来源 broker 与本机 WebUI |
 | [`system/programs/gost/`](../../system/programs/gost) | Gost 打包、HTTP 补丁与 relay 服务 |
 | [`system/programs/hermes/`](../../system/programs/hermes) | Agent 配置、`hermes-skills/`、邮件 CLI 与受限 rootless Docker 集成 |
-| [`home/config/clash/`](../../home/config/clash) | Home Manager 写入用户目录的配置及英文状态渲染器 |
+| [`home/config/mihomo/`](../../home/config/clash) | 刷新通知与终端状态显示 |
 | [`home/programs/brush.nix`](../../home/programs/brush.nix) | 桌面用户的交互式 Brush 命令和环境变量 |
 | [`home/programs/firefox/`](../../home/programs/firefox) | 受管浏览器偏好、启动器和桌面沙箱 |
 | [`system/programs/systemd/`](../../system/programs/systemd) | journald 与 coredump 全局设置 |
 | [`system/hardware/`](../../system/hardware) | 设备声明及配套的启动、CPU 和 NVIDIA 服务设置 |
 
-`home/config/clash/status.py` 从 `system/config/network/proxy/state.py` 读取共用的就绪状态契约。`diagnostics` 模块提供 `proxy-status`，交互式 Shell 和自动化脚本都能直接调用。特权配置导入和快照授权由系统侧的 Clash 服务负责。
+终端状态显示由 `home/config/mihomo/status.py` 读取 `system/config/network/proxy/state.py` 的共用就绪状态。系统提供终端命令，并负责来源登记、快照授权及核心启停。
 
 ## 网络配置
 
@@ -36,9 +36,9 @@
 | `maintenance/` | 所选源码清单与组件检查计划 |
 | `lib/` | 共用地址类别 |
 
-## Clash 与 Gost 构建输入
+## Mihomo 与 Gost 构建输入
 
-在 Clash 目录中，`gui/` 放系统包的 GUI 启动脚本与默认值处理，`service/` 放 helper 补丁、服务身份、核心启动器、授权快照工具和准备检查，`mihomo/` 则按 `patches/`、`guard/`、`config/`、`controller/` 和 `tests/` 分类存放构建载荷，由软件包 fileset 收集后交给构建期 patcher。
+`system/programs/mihomo/` 下的 `service/` 包含 systemd 服务、核心启动器和快照处理，`control/` 包含桌面 IPC broker 和 Polkit 策略，`webui/` 包含本机管理页面和 CLI，`mihomo/` 包含核心补丁输入。
 
 Gost 在自己的程序目录内按 `patches/`、`src/` 和 `tests/` 组织代码，由 [package.nix](../../system/programs/gost/package.nix) 构建定制版 Gost，并由 [relay.nix](../../system/programs/gost/relay.nix) 定义 relay 服务。源码入口和对应的验证命令见[维护手册](maintenance_CN.md)。
 
@@ -47,7 +47,7 @@ Gost 在自己的程序目录内按 `patches/`、`src/` 和 `tests/` 组织代�
 | 目录 | 范围 |
 |---|---|
 | [`tests/network/`](../../tests/network) | 代理、DNS、防火墙、访客、身份、Tailscale、时间、集成、单元和维护检查 |
-| [`tests/home/clash/`](../../tests/home/clash) | GUI 默认值及进程处理 |
+| [`tests/home/clash/`](../../tests/home/clash) | 订阅刷新通知 |
 | [`tests/home/firefox/`](../../tests/home/firefox) | 浏览器策略、运行时、沙箱和 ECH fixture |
 | [`tests/deployment/`](../../tests/deployment) | 部署复制检查 |
 

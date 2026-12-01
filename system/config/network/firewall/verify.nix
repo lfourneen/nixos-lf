@@ -10,7 +10,7 @@ in
   # exit status deliberately does not prevent a corrective nixos-rebuild.
   systemd.services.nftables-verify = {
     description = "Verify ordered nftables policy and proxy runtime";
-    after = [ "nftables.service" "proxy-mode.service" "clash-verge.service" "dnsmasq.service" "unbound.service" ];
+    after = [ "nftables.service" "proxy-mode.service" "mihomo.service" "dnsmasq.service" "unbound.service" ];
     wants = [ "nftables.service" "proxy-mode.service" ];
     wantedBy = [ "multi-user.target" ];
     unitConfig.StartLimitIntervalSec = 0;

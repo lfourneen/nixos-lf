@@ -72,7 +72,7 @@ else:
         result = subprocess.run(argv, capture_output=True, text=True)
         assert result.returncode == 0, (argv, result.stdout, result.stderr)
     def stop():
-        subprocess.run(['systemctl', 'stop', 'clash-verge.service', 'netsec-listener-impostor.service'], capture_output=True)
+        subprocess.run(['systemctl', 'stop', 'mihomo.service', 'netsec-listener-impostor.service'], capture_output=True)
     def ready():
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
@@ -88,7 +88,7 @@ else:
             stop()
             good = {'udp': 'tcp', 'tcp': 'udp', 'both': 'none', None: 'both'}[bad]
             Path('/run/listener-good-protocol').write_text(good)
-            run(['systemctl', 'start', 'clash-verge.service'])
+            run(['systemctl', 'start', 'mihomo.service'])
             if bad:
                 Path('/run/listener-bad-protocol').write_text(bad)
                 run(['systemctl', 'start', 'netsec-listener-impostor.service'])

@@ -40,7 +40,7 @@ Mihomo 在自己的命名空间里会给 socket 打上 `6666` / `0x1a0a` 的 mar
 
 [core-network.nix](../../system/config/network/proxy/core-network.nix) 负责拉起私有命名空间和 `veth` 链路。宿主机一侧看到的接口使用配置的 `tunDev` 名称，真正的同名 TUN 设备只存在于 `lf-clash-core` 里面；一个无 capability 的 root 观察服务通过固定操作读取私有监听和路由，就绪要求宿主和核心两侧的选路检查在共用的两秒截止内一起完成。
 
-`my.proxy.coreLink` 提供私有的 IPv4 `/30`、IPv6 `/64` 端点以及固定本地 MAC，建立拓扑和就绪检查都会拒绝与现有 LAN/VPN 地址或路由重叠。这样一来，就算 `veth` 掉了也不会把核心入口误转到物理局域网上；宿主主路由表没有可用路径时，核心传输查询也会直接失败，避免落进 TUN 表绕回自身。物理地址/路由变化或休眠唤醒时会自动刷新已授权的 helper/core，显式执行 `clash-on` 则会重建命名空间并掐断已有核心连接。
+`my.proxy.coreLink` 提供私有的 IPv4 `/30`、IPv6 `/64` 端点以及固定本地 MAC，建立拓扑和就绪检查都会拒绝与现有 LAN/VPN 地址或路由重叠。这样一来，就算 `veth` 掉了也不会把核心入口误转到物理局域网上；宿主主路由表没有可用路径时，核心传输查询也会直接失败，避免落进 TUN 表绕回自身。物理地址/路由变化或休眠唤醒时会自动刷新已授权的 helper/core，显式执行 `mihomo-on` 则会重建命名空间并掐断已有核心连接。
 
 宿主防火墙会双向复核核心传输：允许转发公网 TCP/UDP 和声明的 `localTargetCidrs`，同时限制危险目标、保留端口和外部明文 DNS。从核心 `veth` 进宿主的入站流量，只接受带 core-link conntrack 标记的已跟踪回包，拒绝核心向宿主私网或公网监听发起的新连接。这是一道传输边界，而不是按工作负载细分业务目标；localhost 兼容和 GUI 通道都走[独立 Unix relay](proxy_CN.md#组件与身份)，不会把宿主 INET/netlink 描述符传进核心。
 
@@ -48,11 +48,11 @@ Mihomo 在自己的命名空间里会给 socket 打上 `6666` / `0x1a0a` 的 mar
 
 | 模式 | 进入条件 | 应用出站 | 默认 DNS 上游 |
 |---|---|---|---|
-| **A** / `direct` | 默认直连策略下冷启动或显式 `clash-off` | 直连 | 本地验证的 Unbound DoT，必要时有界明文恢复 |
+| **A** / `direct` | 默认直连策略下冷启动或显式 `mihomo-off` | 直连 | 本地验证的 Unbound DoT，必要时有界明文恢复 |
 | **B** / `proxy` | 代理意图、已授权核心、所需 TUN 选路和健康证明均成立 | 代理、明确例外或丢弃 | 受管 fake-IP，配置 WireGuard 出口时返回已验证真实地址 |
 | **C** / `blocked` | 已请求代理但未就绪、崩溃或不健康 | 除恢复与链路基础设施外阻断 | Unbound（外部 DoT 被切断，符合缓存条件的答案继续返回） |
 
-`proxy-mode` 遵循 root 写入的单次开机意图。关掉 GUI 会保留代理意图，因此在代理意图下如果核心停了或崩了，宿主机就会掉进 **C**；要回 **A** 请跑 `clash-off`，想在 **C** 里拉取所选来源请看[恢复已登记来源](operations_CN.md#恢复已登记来源)。光打开 GUI 绝不会授权 `A → B`。如果设了 `my.proxy.bootMode="proxy"`（默认 `"direct"`），系统会在物理网络起来前就先装上 **C** 等着 **B**。
+`proxy-mode` 遵循 root 写入的单次开机意图。关掉 GUI 会保留代理意图，因此在代理意图下如果核心停了或崩了，宿主机就会掉进 **C**；要回 **A** 请跑 `mihomo-off`，想在 **C** 里拉取所选来源请看[恢复已登记来源](operations_CN.md#恢复已登记来源)。光打开 GUI 绝不会授权 `A → B`。如果设了 `my.proxy.bootMode="proxy"`（默认 `"direct"`），系统会在物理网络起来前就先装上 **C** 等着 **B**。
 
 DNS 传输由另一个独立选项控制：`my.proxy.dnsEncryption="strict"` 会禁掉 **A** 下的公网明文恢复和运行时 override，但保留已批准的 split DNS 和 MagicDNS；默认的 `"opportunistic"` 则保留门户恢复能力。两种模式下 `dnsmasq` 和核心都共用同一份域名过滤数据，覆盖代理目标检查（见 [DNS 各路径的责任](dns_CN.md#各路径的责任)）。至于 `unenforced`，它不是另一种保护模式，而是错误状态——代表预期的内核策略没能确认或修复，使用共用就绪检查的应用会直接拒绝它。
 
@@ -60,7 +60,12 @@ DNS 传输由另一个独立选项控制：`my.proxy.dnsEncryption="strict"` 会
 
 `data_plane_ok`、`route_ok`、`dns_ok` 和 `tun_ok` 分别给出各层诊断，`null` 代表未证明或不在本次检查范围内，只有完整的 `ok=true` 结论才能授权 **B** 或续租。`health.json.scope` 会说明本次检查覆盖了什么：`scope.requests` 列出本轮请求路径（`--fast` 时为空），配了 WireGuard 出口还会把真实地址 DNS 和原生 IPv4/IPv6 echo 纳入完整证明。`scope.udp_data_plane="not-probed"` 则把 UDP 边界说清楚：系统核对监听身份，但不会持续探测 UDP 可达性和 association 回程，所以单独的 UDP 故障仍可能让 **B** 和 TCP 健康结果保持正常。在运行时 `proxy-only` 下，如果所选适配器不支持 UDP 会报告 `unsupported`，IPv6 目标能力仍取决于节点。
 
-**B** 下有 `rules` 和 `proxy-only` 两种路由选择。`clash-rules` 和 `clash-proxy-only` 都会经 **C** 切换目标并等 **B** 验证通过，`proxy-status` 会显示 **B** 和 **C** 里的路由选择及事务状态。同一轮开机内执行 `clash-off`/`clash-on` 会保留选择，重启后恢复 `rules`（见[路由策略](proxy_CN.md#路由策略)）。
+**B** 下有 `rules` 和 `proxy-only` 两种路由选择：
+
+- `rules`：按订阅自带的分流规则运行。规则允许 DIRECT 的流量直连，其余按规则组走代理；可以在“节点”页切换规则组节点或测速。日常分流使用这个。
+- `proxy-only`：所有受管应用和 DNS 都只通过一个已审核固定出口，不使用 DIRECT，规则组不再影响应用出口。固定出口只列当前选中订阅中已通过审核、可从 catch-all 到达的节点；其他订阅要先在“订阅”页切换并完成验证。切换模式或更换出口都会先进入 **C**，完整健康证明通过后才回 **B**，失败会停在 **C**。退出固定出口用 `mihomo-routing rules`。
+
+两条命令都会经 **C** 切换目标并等 **B** 验证通过，`proxy-status` 会显示 **B** 和 **C** 里的路由选择及事务状态。同一轮开机内执行 `mihomo-off`/`mihomo-on` 会保留选择，重启后恢复 `rules`（见[路由策略](proxy_CN.md#路由策略)）。`mihomo-on` 只负责进入 **B**，不会替你选择 `rules` 或 `proxy-only`。
 
 ### B 授权时效
 

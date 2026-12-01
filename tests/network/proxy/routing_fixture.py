@@ -119,7 +119,7 @@ table inet routing_interrupt {
 
 def recover_source(runtime):
     digest = (runtime / 'config-digest').read_text()
-    run('systemctl', 'stop', 'clash-verge.service')
+    run('systemctl', 'stop', 'mihomo.service')
     wait(lambda: status()['mode'] == 'blocked', timeout=20)
     requests = Path('/run/managed-source-requests')
     count = len(requests.read_text().splitlines())
@@ -148,7 +148,7 @@ def recover_source(runtime):
 def cached_recovery():
     route('rules')
     runtime = Path('/run/proxy-mode')
-    source = Path('/var/lib/clash-source/selected')
+    source = Path('/var/lib/mihomo-source/selected')
     accepted = (runtime / 'config-digest').read_text().strip()
     settled = source / 'approved/rules/settled.json'
     wait(lambda: settled.exists() and json.loads(settled.read_text())['digest'] == accepted, timeout=130)
@@ -170,7 +170,7 @@ def cached_recovery():
     candidate = Path('/run/managed-source-cached-fixture')
     candidate.touch()
     try:
-        downloaded = run('clash-source', 'refresh', '--generation').stdout.strip()
+        downloaded = run('mihomo-source-admin', 'refresh', '--generation').stdout.strip()
     finally:
         candidate.unlink()
     run('systemctl', 'stop', 'control-node.service')
@@ -182,7 +182,7 @@ def cached_recovery():
     download_record = json.loads(download_status.read_text())
     assert (source / 'current').resolve().name != download_record['generation']
     actual_status = download_status.read_bytes()
-    helper_pid = run('systemctl', 'show', 'clash-verge.service', '-p', 'MainPID', '--value').stdout
+    helper_pid = run('systemctl', 'show', 'mihomo.service', '-p', 'MainPID', '--value').stdout
 
     generation = source / 'generations' / download_record['generation']
     manifest = json.loads((generation / 'source-manifest.json').read_text())
@@ -205,7 +205,7 @@ def cached_recovery():
             assert refusal.returncode and f'recovery-cached: {code}' in refusal.stdout, (code, refusal)
             assert '--cached' not in refusal.stdout and status()['source_recovery_cache'] == code, refusal
             assert status()['routing_epoch'] == blocked['routing_epoch']
-            assert run('systemctl', 'show', 'clash-verge.service', '-p', 'MainPID', '--value').stdout == helper_pid
+            assert run('systemctl', 'show', 'mihomo.service', '-p', 'MainPID', '--value').stdout == helper_pid
     finally:
         download_status.write_bytes(actual_status)
         shutil.rmtree(incompatible_path)
@@ -557,7 +557,7 @@ def check():
     request('domestic.fixture.example')
     request('denied.fixture.example', False)
     print(run(sys.executable, '/etc/netsec-assurance.py', 'dns-roles').stdout, end='', flush=True)
-    source = Path('/var/lib/clash-source/selected').resolve()
+    source = Path('/var/lib/mihomo-source/selected').resolve()
     wait(lambda: (source / 'approved/rules/settled.json').exists(), 100)
     rule_snapshot = json.loads((source / 'approved/rules/settled.json').read_text())['digest']
     original = (source / 'approved/rules' / rule_snapshot / 'source-data.json').read_bytes()
@@ -680,7 +680,7 @@ table inet routing_wire {
     direct = json.loads((runtime / 'routing.json').read_text())
     assert direct['routing_requested'] == 'rules' and direct['routing_epoch'] > epoch_before_reload
     assert not (runtime / 'authorized-config').exists()
-    assert run('systemctl', 'is-active', 'clash-verge.service', required=False).returncode != 0
+    assert run('systemctl', 'is-active', 'mihomo.service', required=False).returncode != 0
     route('proxy-only')
 
     # Missing complete evidence remains C and cannot reuse a prior epoch proof.
@@ -709,7 +709,7 @@ table inet routing_wire {
     last = status()
     assert last['routing_applied'] == last['routing_requested']
     route('proxy-only')
-    run('systemctl', 'stop', 'clash-verge.service')
+    run('systemctl', 'stop', 'mihomo.service')
     wait(lambda: status()['mode'] == 'blocked', timeout=20)
     recovery_window(runtime, 'revoke')
     assert status()['routing_requested'] == 'proxy-only'

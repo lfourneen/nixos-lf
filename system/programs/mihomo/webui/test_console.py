@@ -1,0 +1,255 @@
+"""Test the desktop listener with synthetic controller and broker responses."""
+
+import argparse
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
+import http.client
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import stat
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+
+HERE = Path(__file__).parent
+spec = importlib.util.spec_from_file_location("mihomo_console", HERE / "console.py")
+console = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(console)
+
+SECRET_URL = "https://fixture.invalid/subscription?secret=private"
+EGRESS_A = "a" * 64
+EGRESS_B = "b" * 64
+FIXED_NODES = [
+    {"id": EGRESS_A, "name": "东京 · 01", "protocol": "vless", "secret": SECRET_URL},
+    {"id": EGRESS_B, "name": "香港 · 02", "protocol": "trojan"},
+]
+STATUS = {
+    "mode": "proxy", "ready": True, "phase": "ready", "reason": SECRET_URL,
+    "routing_requested": "rules", "routing_applied": "rules", "routing_phase": "ready",
+    "verification": "ok", "dns_mode": "proxy", "dns_validation": "local-dnssec",
+    "authorization_lease": {"active": True, "remaining": 48, "private_path": SECRET_URL},
+    "last_proxy_health": {"tun_ok": True, "dns_ok": True, "data_plane_ok": True},
+    "profile_refresh": {"result": "accepted", "provider": SECRET_URL},
+    "raw_config": {"subscription": SECRET_URL},
+}
+SOURCES = {
+    "selected": "primary", "active_source": "primary", "verification": "accepted",
+    "sources": [
+        {"id": "primary", "revision": EGRESS_A, "settled_digest": EGRESS_B, "url": SECRET_URL},
+        {"id": "backup", "revision": EGRESS_B, "settled_digest": None},
+    ],
+}
+NODES = {
+    "lf-remote": {"type": "Selector", "now": "东京 · 01", "all": ["东京 · 01", "香港 · 02"]},
+    "东京 · 01": {"type": "Vless", "history": [{"delay": 42, "url": SECRET_URL}]},
+    "香港 · 02": {"type": "Trojan", "history": [{"delay": 67}], "server": SECRET_URL},
+}
+
+
+def fake_broker(action, args):
+    if action == "source.list":
+        return SOURCES
+    if action == "egress.list":
+        return FIXED_NODES
+    return {"result": "applied", "private": SECRET_URL}
+
+
+@contextmanager
+def fixture():
+    with ExitStack() as stack:
+        web = stack.enter_context(console.LocalHTTP(("127.0.0.1", 0), console.Handler, limit=4))
+        web.expected_host = f"127.0.0.1:{web.server_port}"
+        web.origin = f"http://{web.expected_host}"
+        web.sessions = console.Sessions()
+        web.session = "fixture"
+        web.settings = {"status": "/fixture/proxy-status", "desktop_uid": os.getuid()}
+        state_directory = stack.enter_context(tempfile.TemporaryDirectory())
+        web.preferences_path = Path(state_directory) / "preferences.json"
+        web.preferences = console.load_preferences(web.preferences_path)
+        web.asset_directory = HERE / "static"
+        web.index_template = (HERE / "static" / "index.html").read_bytes()
+        web.assets = {url: ((HERE / "static" / name).read_bytes(), media)
+                      for url, (name, media) in console.ASSETS.items() if url != "/"}
+        stack.enter_context(patch.object(console, "local_session_active", return_value=True))
+        stack.enter_context(patch.object(console, "broker", side_effect=fake_broker))
+        stack.enter_context(patch.object(console, "node_catalog", return_value=NODES))
+        stack.enter_context(patch.object(
+            console.subprocess, "run",
+            return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(STATUS).encode()),
+        ))
+        thread = threading.Thread(target=web.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield web
+        finally:
+            web.shutdown()
+            thread.join()
+
+
+class ConsoleTests(unittest.TestCase):
+    def setUp(self):
+        self.web = self.enterContext(fixture())
+
+    def request(self, path, body=None, *, headers=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.web.server_port, timeout=3)
+        try:
+            base = {"Host": self.web.expected_host}
+            payload = None
+            if body is not None:
+                base.update({"Origin": self.web.origin, "Content-Type": "application/json"})
+                payload = json.dumps(body).encode()
+            connection.request("POST" if body is not None else "GET", path, payload,
+                               headers=base | (headers or {}))
+            response = connection.getresponse()
+            return response.status, response.headers, json.loads(response.read())
+        finally:
+            connection.close()
+
+    def pair(self):
+        code = self.web.sessions.new_pair()
+        status, _, data = self.request("/api/pair", {"code": code})
+        self.assertEqual(status, 200)
+        return code, {"Authorization": "Bearer " + data["result"]["token"]}
+
+    def test_loopback_ephemeral_and_unauthenticated_rejection(self):
+        self.assertEqual(self.web.server_address[0], "127.0.0.1")
+        self.assertGreater(self.web.server_address[1], 0)
+        status, headers, data = self.request("/api/status")
+        self.assertEqual(status, 401)
+        self.assertEqual(data, {"ok": False, "error": "session-required"})
+        self.assertIn("no-store", headers["Cache-Control"])
+
+    def test_pairing_origin_host_and_one_use(self):
+        code = self.web.sessions.new_pair()
+        self.assertEqual(self.request("/api/pair", {"code": code},
+                                      headers={"Host": "fixture.invalid"})[0], 421)
+        self.assertEqual(self.request("/api/pair", {"code": code},
+                                      headers={"Origin": "https://fixture.invalid"})[0], 403)
+        self.assertEqual(self.request("/api/pair", {"code": code})[0], 200)
+        self.assertEqual(self.request("/api/pair", {"code": code})[0], 401)
+
+    def test_status_and_backend_fields_are_redacted(self):
+        _, token = self.pair()
+        status, _, body = self.request("/api/status", headers=token)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["result"]["routing_applied"], "rules")
+        self.assertEqual(body["result"]["authorization_lease"], {"active": True, "remaining": 48})
+        self.assertEqual(body["result"]["profile_refresh"], {"result": "accepted"})
+        self.assertNotIn("reason", body["result"])
+        for path in ("/api/status", "/api/sources", "/api/nodes", "/api/egress"):
+            status, _, reply = self.request(path, headers=token)
+            self.assertEqual(status, 200)
+            self.assertNotIn(SECRET_URL, json.dumps(reply))
+
+    def test_write_checks_origin_and_action_allowlist(self):
+        _, token = self.pair()
+        self.assertEqual(self.request("/api/action", {"action": "proxy.on"},
+                                      headers=token | {"Origin": "null"})[0], 403)
+        self.assertEqual(self.request("/api/action", {"action": "systemctl"}, headers=token)[0], 404)
+        self.assertEqual(self.request("/api/action", {"action": "proxy.on", "unit": "any"}, headers=token)[0], 400)
+        status, _, body = self.request("/api/action", {"action": "proxy.on"}, headers=token)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["result"], {"result": "applied"})
+
+    def test_rule_egress_reports_the_catchall_selection_and_delay(self):
+        rules = {"rules": [{"type": "Match", "payload": "", "proxy": "lf-remote"}]}
+
+        def controller(settings, method, path, body=None):
+            return rules if path == "/rules" else NODES
+
+        with patch.object(console, "controller", side_effect=controller):
+            self.assertEqual(console.rule_egress({}), {
+                "group": "lf-remote", "node": "东京 · 01", "type": "Vless", "delay": 42})
+
+    def test_preferences_roundtrip_validation_and_index_injection(self):
+        status, _, body = self.request("/api/preferences")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["result"], {"palette": "valley", "appearance": "light", "language": "zh"})
+        _, token = self.pair()
+        changed = {"palette": "wuling", "appearance": "dark", "language": "en"}
+        status, _, body = self.request("/api/preferences", changed, headers=token)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["result"], changed)
+        self.assertEqual(self.request("/api/preferences")[2]["result"], changed)
+        self.assertEqual(self.request("/api/preferences", {"palette": "wuling"}, headers=token)[0], 400)
+        self.assertEqual(self.request("/api/preferences", changed | {"extra": 1}, headers=token)[0], 400)
+        self.assertEqual(self.request("/api/preferences",
+                                      {"palette": "wuling", "appearance": "dark", "language": "fr"},
+                                      headers=token)[0], 400)
+        self.assertEqual(stat.S_IMODE(self.web.preferences_path.stat().st_mode), 0o600)
+        self.assertEqual(json.loads(self.web.preferences_path.read_bytes()), changed)
+        page = console.render_index(self.web.index_template, changed)
+        self.assertIn(b'lang="en"', page)
+        self.assertIn(b'data-language="en"', page)
+        self.assertIn(b'data-palette="wuling"', page)
+        self.assertIn(b'data-appearance="dark"', page)
+
+    def test_two_key_preferences_migrate_to_the_default_language(self):
+        self.web.preferences_path.write_text('{"palette":"wuling","appearance":"dark"}')
+        self.assertEqual(console.load_preferences(self.web.preferences_path),
+                         {"palette": "wuling", "appearance": "dark", "language": "zh"})
+
+    def test_asset_directory_follows_current_settings_until_console_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            assets = Path(directory)
+            (assets / "index.html").write_text("new")
+            current = assets / "settings.json"
+            current.write_text(json.dumps({"assets": str(assets), "console": console.__file__}))
+            with patch.object(console, "CURRENT_SETTINGS", current):
+                self.assertEqual(console.asset_directory({"assets": "/old"}, Path("/old")), assets)
+                self.assertTrue(console.settings_are_current({"assets": "/old"}))
+            current.write_text(json.dumps({"assets": str(assets), "console": "/old/console.py"}))
+            with patch.object(console, "CURRENT_SETTINGS", current):
+                self.assertFalse(console.settings_are_current({"assets": "/old"}))
+
+    def test_proxy_on_without_a_desktop_session_is_still_successful(self):
+        with tempfile.NamedTemporaryFile('w', suffix='.json') as settings:
+            json.dump({'desktop_uid': os.getuid(), 'loginctl': 'loginctl'}, settings)
+            settings.flush()
+            with patch.object(console.sys, 'argv', ['mihomo-on', settings.name, 'on']), \
+                    patch.object(console, 'session_property', return_value='wayland'), \
+                    patch.object(console, 'perform', return_value={'result': 'applied'}), \
+                    patch.object(console, 'display_console',
+                                 side_effect=console.RequestError('local-session-required')):
+                output, errors = io.StringIO(), io.StringIO()
+                with redirect_stdout(output), redirect_stderr(errors):
+                    self.assertIsNone(console.main())
+        self.assertIn('proxy is active', errors.getvalue())
+
+    def test_display_console_prints_pairing_and_opens_browser(self):
+        credentials = {'url': 'http://127.0.0.1:12345', 'code': 'a' * 32}
+        with patch.object(console, 'launch', return_value=credentials), \
+                patch.object(console.subprocess, 'Popen') as popen, \
+                patch.dict(console.os.environ, {'WAYLAND_DISPLAY': 'wayland-0'}, clear=False):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                console.display_console('settings', {'browser': '/bin/xdg-open'})
+        self.assertIn('Mihomo WebUI:', output.getvalue())
+        self.assertIn(credentials['url'], output.getvalue())
+        self.assertIn(credentials['code'], output.getvalue())
+        self.assertIn('Pairing code:', output.getvalue())
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.args[0], ['/bin/xdg-open', credentials['url']])
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--seconds", type=int, default=60)
+    args, test_args = parser.parse_known_args()
+    if not args.preview:
+        unittest.main(argv=[sys.argv[0], *test_args])
+        return
+    with fixture() as web:
+        print(json.dumps({"url": web.origin, "code": web.sessions.new_pair()}), flush=True)
+        threading.Event().wait(args.seconds)
+
+
+if __name__ == "__main__":
+    main()

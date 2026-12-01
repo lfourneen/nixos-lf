@@ -9,16 +9,16 @@ System services and policy live under `system/`, while Home Manager modules unde
 | Directory | Responsibility |
 |---|---|
 | [`system/config/network/`](../system/config/network) | Network declarations and their runtime helpers, imported through `default.nix` |
-| [`system/programs/clash/`](../system/programs/clash) | System-wide Clash Verge packaging, GUI launch integration, privileged helper, and Mihomo build |
+| [`system/programs/mihomo/`](../system/programs/clash) | Managed Mihomo package, systemd service, source broker, and local WebUI |
 | [`system/programs/gost/`](../system/programs/gost) | Gost packaging, HTTP patch, and relay service |
 | [`system/programs/hermes/`](../system/programs/hermes) | Agent configuration, `hermes-skills/`, mail CLI, and restricted rootless Docker integration |
-| [`home/config/clash/`](../home/config/clash) | Home Manager user profile files and the English status renderer |
+| [`home/config/mihomo/`](../home/config/clash) | User refresh notifications and terminal status rendering |
 | [`home/programs/brush.nix`](../home/programs/brush.nix) | Desktop user's interactive Brush commands and environment |
 | [`home/programs/firefox/`](../home/programs/firefox) | Managed browser preferences, launcher, and desktop sandbox |
 | [`system/programs/systemd/`](../system/programs/systemd) | Global journald and coredump settings |
 | [`system/hardware/`](../system/hardware) | Device configuration and associated boot, CPU, and NVIDIA service settings |
 
-The status renderer in `home/config/clash/status.py` reads the shared readiness contract defined in `system/config/network/proxy/state.py`. The diagnostics module provides `proxy-status` to interactive shells and scripts. Privileged configuration import and snapshot authorization stay on the system side with the Clash service.
+The status renderer in `home/config/mihomo/status.py` reads the shared readiness contract in `system/config/network/proxy/state.py`. The system provides the CLI and owns source registration, snapshot authorization, and core lifecycle.
 
 ## Network feature
 
@@ -36,9 +36,9 @@ The status renderer in `home/config/clash/status.py` reads the shared readiness 
 | `maintenance/` | Selected-source inventory and component check planning |
 | `lib/` | Shared address classes |
 
-## Clash and Gost build inputs
+## Mihomo and Gost build inputs
 
-Under `system/programs/clash/`, `gui/` handles system-package launch and defaults, `service/` holds the helper patch, service identity, core launcher, authorized snapshot stage tool, and preparation check, and `mihomo/` groups build inputs into `patches/`, `guard/`, `config/`, `controller/`, and `tests/`. The package fileset collects those payloads for the build-time patchers.
+Under `system/programs/mihomo/`, `service/` holds the native systemd unit, core launcher and snapshot handling, `control/` holds the desktop IPC broker and Polkit policy, `webui/` holds the local dashboard and CLI, and `mihomo/` contains the core patch inputs. The package fileset collects those payloads for the build-time patchers.
 
 Gost keeps its own `patches/`, `src/`, and `tests/` inside `system/programs/gost/`. [package.nix](../system/programs/gost/package.nix) builds the patched Gost binary that [relay.nix](../system/programs/gost/relay.nix) runs. See [patch maintenance](maintenance.md) for source entrypoints and validation commands.
 
@@ -47,7 +47,7 @@ Gost keeps its own `patches/`, `src/`, and `tests/` inside `system/programs/gost
 | Directory | Scope |
 |---|---|
 | [`tests/network/`](../tests/network) | Proxy, DNS, firewall, guest, identity, Tailscale, time, integration, unit, and maintenance checks |
-| [`tests/home/clash/`](../tests/home/clash) | GUI defaults and process handling |
+| [`tests/home/clash/`](../tests/home/clash) | Subscription refresh notifications |
 | [`tests/home/firefox/`](../tests/home/firefox) | Browser policy, runtime, sandbox, and ECH fixtures |
 | [`tests/deployment/`](../tests/deployment) | Deployment-copy checks |
 

@@ -29,7 +29,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(module.USER, user)
         self.assertEqual(module.HOME, Path(user.pw_dir))
         self.assertEqual(module.GUI, Path(data))
-        self.assertEqual(module.SOCKET, '/run/user/1107/clash-verge-rev/verge-mihomo.sock')
+        self.assertEqual(module.SOCKET, '/run/user/1107/mihomo/controller.sock')
 
     def test_unrelated_gui_home_is_refused(self):
         user = pwd.struct_passwd(('fixture-user', 'x', 1107, 117, '', '/srv/custom-home', '/bin/sh'))

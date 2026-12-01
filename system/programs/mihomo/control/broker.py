@@ -1,0 +1,432 @@
+"""One authenticated desktop request per connection to the root control socket."""
+
+from contextlib import ExitStack, contextmanager
+import ctypes
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shlex
+import socket
+import struct
+import subprocess
+import sys
+
+
+MAX_REQUEST_BYTES = 64 * 1024
+SOURCE_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
+DIGEST = re.compile(r'[0-9a-f]{64}')
+POLKIT_PREFIX = 'io.github.lfourneen.mihomo.'
+SO_PEERPIDFD = getattr(socket, 'SO_PEERPIDFD', 77)
+
+
+class Refused(ValueError):
+    pass
+
+
+def json_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise Refused('invalid-request')
+        result[key] = value
+    return result
+
+
+def request_fields(request, required=(), optional=()):
+    if not set(required) <= request.keys() or request.keys() - {'action', *required, *optional}:
+        raise Refused('invalid-request')
+
+
+def identifier(request, key, pattern, *, required=True):
+    if not required and key not in request:
+        return None
+    value = request.get(key)
+    if not isinstance(value, str) or pattern.fullmatch(value) is None:
+        raise Refused('invalid-request')
+    return value
+
+
+def peer_session(settings, pidfd):
+    systemd = ctypes.CDLL(settings['libsystemd'])
+    libc = ctypes.CDLL(None)
+    session = ctypes.c_void_p()
+    if systemd.sd_pidfd_get_session(pidfd, ctypes.byref(session)) < 0:
+        return None
+    try:
+        return ctypes.string_at(session).decode('ascii')
+    finally:
+        libc.free(session)
+
+
+def process_start(pid):
+    try:
+        stat = Path(f'/proc/{pid}/stat').read_text()
+        return stat.rsplit(')', 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def session_properties(settings, identity):
+    result = subprocess.run([settings['loginctl'], 'show-session', '--property=Active,Remote,LockedHint,User,Seat,Type',
+                             '--', identity], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            timeout=5, check=False, text=True)
+    if result.returncode != 0:
+        raise Refused('local-session-required')
+    return dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+
+
+def active_session(settings, pidfd, uid):
+    identity = peer_session(settings, pidfd)
+    if identity is not None:
+        try:
+            props = session_properties(settings, identity)
+        except Refused:
+            return None, False
+        direct = True
+    else:
+        # Desktop applications in user units can be shared across logins. Only
+        # choose a session when this verified user has a single active local
+        # login. Ambiguity is not fatal: Polkit can still authorize the exact
+        # caller process, with a terminal agent when there is no login session.
+        try:
+            result = subprocess.run([settings['loginctl'], 'list-sessions', '--no-legend', '--no-pager'],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                    timeout=5, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return None, False
+        candidates = []
+        for row in (line.split() for line in result.stdout.splitlines()):
+            if len(row) < 2 or row[1] != str(uid):
+                continue
+            try:
+                props = session_properties(settings, row[0])
+            except Refused:
+                continue
+            if (props.get('User') == str(uid) and props.get('Seat')
+                    and props.get('Remote') == 'no' and props.get('Active') == 'yes'
+                    and props.get('LockedHint') == 'no'
+                    and props.get('Type') in ('wayland', 'x11')):
+                candidates.append((row[0], props))
+        if len(candidates) != 1:
+            return None, False
+        identity, props = candidates[0]
+        direct = False
+    if (props.get('User') != str(uid) or props.get('Remote') != 'no' or props.get('Active') != 'yes'
+            or props.get('LockedHint') != 'no' or not props.get('Seat')):
+        return None, False
+    return identity, direct
+
+
+def authorize_session(settings, identity, action):
+    interface = 'org.freedesktop.PolicyKit1.Authority'
+    result = subprocess.run([settings['busctl'], '--timeout=90s', 'call', 'org.freedesktop.PolicyKit1',
+                             '/org/freedesktop/PolicyKit1/Authority', interface, 'CheckAuthorization',
+                             '(sa{sv})sa{ss}us', 'unix-session', '1', 'session-id', 's', identity,
+                             action, '0', '1', ''],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            text=True, timeout=95, check=False)
+    response = shlex.split(result.stdout)
+    if result.returncode != 0 or len(response) < 3 or response[0] != '(bba{ss})':
+        raise Refused('authorization-denied')
+    if response[1] == 'true':
+        return
+    if 'polkit.dismissed' in response[3:]:
+        raise Refused('authorization-cancelled')
+    raise Refused('authentication-agent-unavailable' if response[2] == 'true' else 'authorization-denied')
+
+
+@contextmanager
+def authorize(settings, peer, pid, uid, authority):
+    # Pin the exact kernel socket peer, including across PID reuse while polkit waits.
+    try:
+        pidfd = peer.getsockopt(socket.SOL_SOCKET, SO_PEERPIDFD)
+    except OSError:
+        raise Refused('local-session-required') from None
+    try:
+        start_time = process_start(pid)
+        if start_time is None:
+            raise Refused('local-session-required')
+        session, direct = active_session(settings, pidfd, uid)
+        events = select.poll()
+        events.register(pidfd, select.POLLIN)
+        events.register(peer, select.POLLHUP | select.POLLERR)
+
+        def confirm():
+            if events.poll(0) or process_start(pid) != start_time or events.poll(0):
+                raise Refused('authorization-cancelled')
+            if session is not None and active_session(settings, pidfd, uid) != (session, direct):
+                raise Refused('authorization-cancelled')
+            environment = {'LF_DESKTOP_AUTH_UID': str(uid)}
+            if session is not None:
+                environment['LF_DESKTOP_AUTH_SESSION'] = session
+            return environment
+
+        confirm()
+        action = POLKIT_PREFIX + authority
+        try:
+            # A user-manager scope or a terminal outside logind has no session
+            # to bind. Polkit still authenticates this exact process, and a
+            # terminal pkttyagent can present the text prompt, so returning to
+            # direct mode is never blocked on resolvable session metadata.
+            if direct or session is None:
+                result = subprocess.run([settings['pkcheck'], '--action-id', action, '--process',
+                                         f'{pid},{start_time},{uid}', '--allow-user-interaction'],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, timeout=90, check=False)
+                if result.returncode == 2:
+                    raise Refused('authentication-agent-unavailable')
+                if result.returncode == 3:
+                    raise Refused('authorization-cancelled')
+                if result.returncode != 0:
+                    raise Refused('authorization-denied')
+            else:
+                authorize_session(settings, session, action)
+        except subprocess.TimeoutExpired:
+            raise Refused('authorization-timeout') from None
+        confirm()
+        yield confirm
+    finally:
+        os.close(pidfd)
+
+
+def run_control(settings, *args, environment=None, output=False):
+    command = [settings['control'], *args]
+    if output:
+        proc = subprocess.run(command, check=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=230, env=environment)
+        return json.loads(proc.stdout)
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   timeout=230, env=environment)
+    return {'result': 'applied'}
+
+
+class SourceControl:
+    def __init__(self, settings):
+        self.settings = json.loads(Path(settings['source_settings']).read_text())
+        spec = importlib.util.spec_from_file_location('local_sources', self.settings['broker'])
+        self.broker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.broker)
+        self.root = Path(self.settings['root'])
+        self.broker.state_root(self.root)
+        self.manual, self.stage, self.stage_settings = self.broker.refresh_context(self.settings)
+        self.state = Path(self.stage_settings['state'])
+
+    def prepare(self, lock):
+        self.broker.acquire(lock)
+        self.broker.migrate(self.root)
+
+    def registered(self, identity):
+        try:
+            return self.broker.source_path(self.root, identity)
+        except self.broker.UnregisteredSource:
+            raise Refused('source-not-found') from None
+
+    def list(self):
+        with (self.root / 'source.lock').open('a') as lock:
+            self.prepare(lock)
+            return self.broker.list_sources(self.settings, self.root)
+
+    def import_source(self, request, approve):
+        request_fields(request, ('id',), ('url', 'definition', 'revision'))
+        identity = identifier(request, 'id', SOURCE_ID)
+        previous = identifier(request, 'revision', DIGEST, required=False) or 'none'
+        if ('url' in request) == ('definition' in request):
+            raise Refused('invalid-request')
+        raw = request.get('definition', {'subscription': {'url': request.get('url')}})
+        if not isinstance(raw, dict) or 'subscription' not in raw or raw.keys() - {'subscription', 'providers'}:
+            raise Refused('invalid-request')
+        worker = self.broker.load_module('source_definition_worker', self.settings['worker'])
+        try:
+            data = self.broker.canonical(json.dumps({'id': identity, **raw}))
+            source = json.loads(data)
+            for spec in (source['subscription'], *source.get('providers', {}).values()):
+                for url in [spec['url'], *spec.get('redirects', [])]:
+                    worker.endpoint(url)
+                worker.request_headers(spec)
+        except (KeyError, ValueError, TypeError):
+            raise Refused('invalid-source') from None
+        with (self.root / 'source.lock').open('a') as lock:
+            self.prepare(lock)
+            if self.broker.review_definitions(self.root, {identity: data})[0]['previous'] != previous:
+                raise Refused('source-changed')
+        confirmed = approve('register-source')
+        with (self.root / 'source.lock').open('a') as lock:
+            self.prepare(lock)
+            if self.broker.review_definitions(self.root, {identity: data})[0]['previous'] != previous:
+                raise Refused('source-changed')
+            confirmed()
+            revision = self.broker.digest(data)
+            if previous != revision:
+                self.broker.register(self.root, data, revision, previous)
+            selected = self.broker.requested_source(self.root)
+            queued = selected is not None and selected.name == identity and self.queue_refresh()
+        if queued:
+            self.start_refresh()
+        return dict(result='registered', id=identity, revision=revision, refresh_queued=queued)
+
+    def remove(self, request, approve):
+        request_fields(request, ('id',), ('revision',))
+        identity = identifier(request, 'id', SOURCE_ID)
+        revision = identifier(request, 'revision', DIGEST, required=False)
+        with (self.root / 'source.lock').open('a') as lock:
+            self.prepare(lock)
+            pending = self.broker.pending_revocation(self.root)
+            expected = (pending['revision'] if pending.get('source_id') == identity else
+                        self.broker.digest(self.broker.read_private(self.registered(identity) / 'registry.json')))
+            if revision is not None and revision != expected:
+                raise Refused('source-changed')
+        confirmed = approve('revoke-source')
+        return self.broker.revoke_source(self.settings, self.root, identity, expected, confirm=confirmed)
+
+    def queue_refresh(self):
+        mode, intent, policy = self.manual.network_mode(self.stage_settings, self.stage)
+        if not (mode == 'direct' and intent != 'proxy' or mode == 'proxy' and intent == 'proxy'):
+            return False
+        with self.manual.queue_lock(self.state):
+            source = self.broker.requested_source(self.root)
+            attempt = self.stage.read_record(self.state / 'source-refresh-attempt.json')
+            if source is not None and attempt.get('result') == 'fetching':
+                binding = self.broker.attempt_binding(source, self.manual, self.stage, self.stage_settings)
+                binding.update(policy_version=policy, authorization_epoch=self.manual.authorization_epoch(self.state))
+                if all(attempt.get(key) == value for key, value in binding.items()):
+                    with self.manual.download_job(self.state) as idle:
+                        if not idle:
+                            return True
+            (self.state / 'source-refresh-pending').touch(mode=0o600, exist_ok=True)
+        return True
+
+    def start_refresh(self):
+        subprocess.run([self.settings['systemctl'], 'start', '--no-block', 'clash-source-download.service'],
+                       check=True, timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def use(self, request):
+        request_fields(request, ('id',), ('revision',))
+        identity = identifier(request, 'id', SOURCE_ID)
+        revision = identifier(request, 'revision', DIGEST, required=False)
+        with (self.root / 'source.lock').open('a') as lock:
+            self.prepare(lock)
+            path = self.registered(identity)
+            if revision is not None and self.broker.digest(self.broker.read_private(path / 'registry.json')) != revision:
+                raise Refused('source-changed')
+            mode, intent, _ = self.manual.network_mode(self.stage_settings, self.stage)
+            if mode == 'proxy' and intent == 'proxy':
+                manual, stage, stage_settings, candidate, initial = self.broker.prepare_manual(
+                    self.settings, self.root, lock, identity, revision, protect_network=True)
+            elif mode in ('direct', 'blocked'):
+                result = self.broker.select_registered(self.settings, self.root, identity, revision)
+                if self.queue_refresh():
+                    self.start_refresh()
+                return result
+            else:
+                raise Refused('network-state-unavailable')
+        result = manual.verify_selection(stage_settings, stage, candidate, initial, self.broker.acquire)
+        return dict(requested_source=identity, **result)
+
+    def refresh(self):
+        with (self.root / 'source.lock').open('a') as lock:
+            self.prepare(lock)
+            if self.broker.requested_source(self.root) is None:
+                raise Refused('source-not-selected')
+            if not self.queue_refresh():
+                raise Refused('recovery-required')
+        self.start_refresh()
+        return {'result': 'queued'}
+
+    def recovery_target(self):
+        with (self.root / 'source.lock').open('a') as lock:
+            self.prepare(lock)
+            path = self.broker.recovery_source(self.root)
+            revision = self.broker.digest(self.broker.read_private(path / 'registry.json'))
+        return path.name, revision
+
+
+def dispatch(settings, request, approve):
+    if not isinstance(request, dict) or not isinstance(request.get('action'), str):
+        raise Refused('invalid-request')
+    action = request['action']
+    if action == 'source.import':
+        return SourceControl(settings).import_source(request, approve)
+    if action == 'source.revoke':
+        return SourceControl(settings).remove(request, approve)
+    if action == 'source.use':
+        return SourceControl(settings).use(request)
+    if action in ('source.list', 'source.refresh'):
+        request_fields(request)
+        sources = SourceControl(settings)
+        return sources.list() if action == 'source.list' else sources.refresh()
+    if action == 'proxy.on':
+        request_fields(request)
+        confirmed = approve('allow-proxy')
+        return run_control(settings, 'desktop-on', environment={**os.environ, **confirmed()})
+    if action == 'proxy.off':
+        request_fields(request)
+        confirmed = approve('allow-direct')
+        return run_control(settings, 'off', environment={**os.environ, **confirmed()})
+    if action == 'proxy.routing':
+        request_fields(request, ('mode',), ('egress',))
+        if request['mode'] == 'rules' and 'egress' not in request:
+            confirmed = approve('allow-rules')
+            return run_control(settings, 'routing', 'rules', environment={**os.environ, **confirmed()})
+        if request['mode'] == 'proxy-only':
+            return run_control(settings, 'routing', 'proxy-only', identifier(request, 'egress', DIGEST))
+        raise Refused('invalid-request')
+    if action == 'proxy.recover':
+        request_fields(request, ('cached',))
+        if type(request['cached']) is not bool:
+            raise Refused('invalid-request')
+        if request['cached']:
+            return run_control(settings, 'recover', '--cached')
+        sources = SourceControl(settings)
+        identity, revision = sources.recovery_target()
+        confirmed = approve('download-recovery')
+        if sources.recovery_target() != (identity, revision):
+            raise Refused('source-changed')
+        return run_control(settings, 'recover', environment={
+            **os.environ, **confirmed(), 'LF_DESKTOP_RECOVERY_SOURCE': identity, 'LF_DESKTOP_RECOVERY_REVISION': revision})
+    if action == 'egress.list':
+        request_fields(request)
+        return run_control(settings, 'egress', 'list', output=True)
+    if action == 'egress.use':
+        request_fields(request, ('id',))
+        return run_control(settings, 'desktop-egress', identifier(request, 'id', DIGEST))
+    raise Refused('unknown-action')
+
+
+def serve(settings, peer):
+    pid, uid, _ = struct.unpack('3i', peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if pid <= 0 or uid != settings['desktop_uid']:
+        return
+    try:
+        peer.settimeout(5)
+        with peer.makefile('rb') as reader:
+            data = reader.readline(MAX_REQUEST_BYTES + 1)
+        if not data.endswith(b'\n') or len(data) > MAX_REQUEST_BYTES:
+            raise Refused('invalid-request')
+        try:
+            request = json.loads(data, object_pairs_hook=json_fields)
+        except (UnicodeError, ValueError, RecursionError):
+            raise Refused('invalid-request') from None
+
+        with ExitStack() as approvals:
+            def approve(authority):
+                return approvals.enter_context(authorize(settings, peer, pid, uid, authority))
+
+            result = dispatch(settings, request, approve)
+        reply = dict(ok=True, result=result)
+    except Refused as error:
+        reply = dict(ok=False, error=str(error))
+    except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError):
+        # Never echo input, output, argument vectors or diagnostics containing credentials.
+        reply = dict(ok=False, error='operation-failed')
+    try:
+        peer.sendall(json.dumps(reply, ensure_ascii=True).encode() + b'\n')
+    except OSError:
+        pass
+
+
+if __name__ == '__main__':
+    with socket.socket(fileno=os.dup(0)) as connection:
+        serve(json.loads(Path(sys.argv[1]).read_text()), connection)

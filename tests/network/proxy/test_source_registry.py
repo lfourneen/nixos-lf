@@ -1,11 +1,11 @@
 """Selection transactions with synthetic root-approved registries and no network."""
 import importlib.util
 import fcntl
-from io import StringIO
 import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,28 +18,106 @@ spec.loader.exec_module(b)
 worker = sys.argv.pop(1)
 refresh_tool = b.load_module('source_refresh', sys.argv.pop(1))
 stage_tool = b.load_module('source_stage', sys.argv.pop(1))
+control_tool = os.environ.get('SOURCE_CONTROL') or (
+    Path(__file__).resolve().parents[3] / 'system/programs/mihomo/control/broker.py')
+c = b.load_module('desktop_control', control_tool)
 
 
 class RegistryTests(unittest.TestCase):
-    def test_stock_gui_http_requires_token_and_exact_loopback_host(self):
-        token = 'a' * 64
-        request = f'GET /{token}/uid-one HTTP/1.1\r\nHost: 127.0.0.1:45129\r\n\r\n'
-        for message, outcome, status in (
-            (request, 'applied', b'200 OK'),
-            (request, 'retained', b'503 Service Unavailable'),
-            (request.replace(token, 'b' * 64), None, b'404 Not Found'),
-            (request.replace('127.0.0.1', 'invalid.example'), None, b'404 Not Found'),
+    def test_desktop_control_checks_uid_and_rejects_ambiguous_requests(self):
+        for uid, request, expected in (
+            (os.getuid() + 1, b'', b''),
+            (os.getuid(), b'{"action":"proxy.on","action":"proxy.off"}\n',
+             b'{"ok": false, "error": "invalid-request"}\n'),
+            (os.getuid(), b'{"action":"proxy-control","argv":["off"]}\n',
+             b'{"ok": false, "error": "unknown-action"}\n'),
         ):
-            client, peer = socket.socketpair()
-            with client, peer, patch.object(b, 'desktop_token', return_value=token), \
-                    patch.object(b, 'desktop_refresh', return_value=outcome) as refresh:
-                client.sendall(message.encode())
-                b.desktop_http({'gui_port': 45129}, self.root, peer)
-                response = client.recv(4096)
-                self.assertTrue(response.startswith(b'HTTP/1.1 ' + status))
-                self.assertEqual(refresh.call_count, int(outcome is not None))
-                if outcome == 'applied':
-                    self.assertIn(b'proxies: []', response)
+            client, server = socket.socketpair()
+            with client, server, patch.object(c, 'run_control') as operation:
+                client.sendall(request)
+                c.serve({'desktop_uid': uid}, server)
+                server.close()
+                self.assertEqual(client.recv(4096), expected)
+                operation.assert_not_called()
+
+    def test_desktop_control_uses_fixed_arguments_and_limits_admin_actions(self):
+        egress = 'a' * 64
+        def approve(action):
+            self.assertEqual(action, 'allow-rules')
+            return lambda: {'LF_DESKTOP_AUTH_SESSION': 'session'}
+
+        with patch.object(c, 'run_control') as run:
+            c.dispatch({}, {'action': 'proxy.routing', 'mode': 'proxy-only', 'egress': egress}, approve)
+            run.assert_called_once_with({}, 'routing', 'proxy-only', egress)
+            run.reset_mock()
+            c.dispatch({}, {'action': 'proxy.routing', 'mode': 'rules'}, approve)
+            self.assertEqual(run.call_args.args, ({}, 'routing', 'rules'))
+            self.assertEqual(run.call_args.kwargs['environment']['LF_DESKTOP_AUTH_SESSION'], 'session')
+            run.reset_mock()
+            def cancelled(_):
+                raise c.Refused('authorization-cancelled')
+            with self.assertRaisesRegex(c.Refused, 'authorization-cancelled'):
+                c.dispatch({}, {'action': 'proxy.off'}, cancelled)
+            with self.assertRaisesRegex(c.Refused, 'invalid-request'):
+                c.dispatch({}, {'action': 'egress.use', 'id': '--root'}, approve)
+            run.assert_not_called()
+
+    def test_desktop_proxy_on_uses_the_administrator_action(self):
+        def approve(action):
+            self.assertEqual(action, 'allow-proxy')
+            return lambda: {'LF_DESKTOP_AUTH_SESSION': 'session'}
+
+        with patch.object(c, 'run_control') as run:
+            c.dispatch({}, {'action': 'proxy.on'}, approve)
+        self.assertEqual(run.call_args.args, ({}, 'desktop-on'))
+        self.assertEqual(run.call_args.kwargs['environment']['LF_DESKTOP_AUTH_SESSION'], 'session')
+
+    def test_desktop_control_falls_back_to_the_exact_process_without_a_session(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            class Peer:
+                def getsockopt(self, level, option):
+                    if level == socket.SOL_SOCKET and option == c.SO_PEERPIDFD:
+                        return os.dup(read_fd)
+                    raise OSError
+
+                def fileno(self):
+                    return read_fd
+
+            uid = os.getuid()
+            with patch.object(c, 'active_session', return_value=(None, False)), \
+                    patch.object(c.subprocess, 'run',
+                                 return_value=subprocess.CompletedProcess([], 0)) as run:
+                with c.authorize({'pkcheck': 'pkcheck'}, Peer(), os.getpid(), uid, 'allow-direct') as confirm:
+                    self.assertEqual(confirm(), {'LF_DESKTOP_AUTH_UID': str(uid)})
+            command = run.call_args.args[0]
+            self.assertIn('--process', command)
+            self.assertIn('--allow-user-interaction', command)
+            self.assertNotIn('unix-session', command)
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
+    def test_ambiguous_login_sessions_leave_polkit_to_authenticate_the_process(self):
+        uid = os.getuid()
+        properties = {'User': str(uid), 'Remote': 'no', 'Active': 'yes',
+                      'LockedHint': 'no', 'Seat': 'seat0', 'Type': 'wayland'}
+        sessions = subprocess.CompletedProcess(
+            [], 0, stdout=f'1 {uid} user seat0 tty2\n2 {uid} user seat0 tty3\n')
+        with patch.object(c, 'peer_session', return_value=None), \
+                patch.object(c.subprocess, 'run', return_value=sessions), \
+                patch.object(c, 'session_properties', return_value=properties):
+            self.assertEqual(c.active_session({'loginctl': 'loginctl'}, 0, uid), (None, False))
+
+    def test_unique_active_login_session_is_still_bound(self):
+        uid = os.getuid()
+        properties = {'User': str(uid), 'Remote': 'no', 'Active': 'yes',
+                      'LockedHint': 'no', 'Seat': 'seat0', 'Type': 'wayland'}
+        sessions = subprocess.CompletedProcess([], 0, stdout=f'1 {uid} user seat0 tty2\n')
+        with patch.object(c, 'peer_session', return_value=None), \
+                patch.object(c.subprocess, 'run', return_value=sessions), \
+                patch.object(c, 'session_properties', return_value=properties):
+            self.assertEqual(c.active_session({'loginctl': 'loginctl'}, 0, uid), ('1', False))
 
     def test_recovery_flush_failure_leaves_an_invalidated_marker_for_retry(self):
         recovery = b.load_module('source_recovery', os.environ.get('SOURCE_RECOVERY',
@@ -72,64 +150,53 @@ class RegistryTests(unittest.TestCase):
             renderer.translation_prefixes(['2001:4860:abcd:64::/96']))
         self.assertEqual(result, {'translated.example': [], 'native.example': [addresses['native.example']]})
 
-    def test_add_confirms_replaces_current_revision_and_verifies_after_publication(self):
-        self.register('source-one')
-        previous = self.register('source-two')
-        catalog = self.root / 'catalog'
-        definition = {'id': 'source-two', 'subscription': {'url': 'https://fixture.example/new'}}
-        b.atomic(catalog, json.dumps({'sources': [definition]}).encode())
-        settings = self.root / 'settings'
-        stage_settings = self.root / 'stage-settings'
-        stage_settings.write_text(json.dumps(dict(state=str(self.root), snapshot_tool='/fixed/stage')))
-        settings.write_text(json.dumps(dict(root=str(self.root), catalog=str(catalog),
-            stageSettings=str(stage_settings), manual_refresh='/fixed/refresh', launcher='/fixed/launcher')))
-        candidate = 'a' * 64
+    def control(self):
+        result = c.SourceControl.__new__(c.SourceControl)
+        result.root = self.root
+        result.broker = b
+        result.settings = {'worker': worker}
+        return result
 
-        def download(config, path):
-            self.assertEqual(config['_expected_selection'].name, 'source-one')
-            self.assertEqual(b.selected(self.root).name, 'source-one')
-            self.assertEqual(b.read_private(path / 'registry.json'), b.canonical(json.dumps(definition)))
-            generation = path / 'generation'
-            generation.mkdir()
-            (path / 'current').symlink_to(generation)
+    def test_import_checks_revision_and_local_approval(self):
+        previous = self.register('one')
+        self.register('two')
+        control = self.control()
+        request = dict(action='source.import', id='one', url='https://fixture.example/new',
+                       revision=b.digest(previous))
+        phases = []
 
-        def verify(config, stage, digest, mode, acquire):
+        def recheck():
+            self.assertEqual(b.read_private(self.root / 'sources/one/registry.json'), previous)
+            phases.append('commit')
+
+        def approve(action):
+            self.assertEqual(action, 'register-source')
+            phases.append('approve')
+            return recheck
+
+        with patch.object(control, 'queue_refresh', return_value=False):
+            result = control.import_source(request, approve)
+        self.assertEqual(phases, ['approve', 'commit'])
+        self.assertEqual(b.selected(self.root).name, 'one')
+        self.assertEqual(result['revision'], b.digest(b.canonical(json.dumps(
+            {'id': 'one', 'subscription': {'url': 'https://fixture.example/new'}}))))
+        self.assertNotIn('https://', json.dumps(result))
+
+    def test_import_refuses_competing_registration_during_approval(self):
+        previous = self.register('one')
+        request = dict(action='source.import', id='one', url='https://fixture.example/new',
+                       revision=b.digest(previous))
+        changed = b.canonical(json.dumps({'id': 'one', 'subscription': {'url': 'https://fixture.example/other'}}))
+
+        def approve(_):
             with (self.root / 'source.lock').open('a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.assertEqual(b.selected(self.root).name, 'source-two')
-            self.assertEqual((digest, mode), (candidate, 'proxy'))
-            return dict(result='accepted', reason=None, active_source='source-two')
+                b.register(self.root, changed, b.digest(changed), b.digest(previous))
+            return lambda: self.fail('stale source must not commit')
 
-        stage = SimpleNamespace(read_record=lambda _: {'mode': 'proxy'}, snapshot_digest=lambda _: candidate)
-        manual = SimpleNamespace(module=lambda *_: stage, verify_selection=verify)
-        with patch.object(sys, 'argv', ['clash-source', str(settings), 'add', 'source-two']), \
-                patch.object(b.os, 'geteuid', return_value=0), patch.object(b, 'load_module', return_value=manual), \
-                patch.object(b, 'refresh', side_effect=download), patch('builtins.input', return_value='yes'), \
-                patch.object(sys, 'stdout', new_callable=StringIO) as output:
-            b.main()
-        reviewed, verdict = map(json.loads, output.getvalue().splitlines())
-        self.assertEqual(reviewed['previous'], b.digest(previous))
-        self.assertEqual(verdict, dict(requested_source='source-two', active_source='source-two',
-                                      result='accepted', reason=None))
-        self.assertNotIn('https://', output.getvalue())
-
-    def test_add_refuses_catalog_changes_while_awaiting_confirmation(self):
-        previous = self.register('source-one')
-        catalog = self.root / 'catalog'
-        definition = json.loads(previous)
-        b.atomic(catalog, previous)
-
-        def change_catalog():
-            definition['subscription']['url'] = 'https://fixture.example/changed'
-            b.atomic(catalog, json.dumps(definition).encode())
-            return 'yes'
-
-        with (self.root / 'source.lock').open('a') as lock, patch('builtins.input', side_effect=change_catalog), \
-                patch.object(sys, 'stdout', new_callable=StringIO):
-            b.acquire(lock)
-            with self.assertRaisesRegex(b.DefinitionError, 'changed during confirmation'):
-                b.confirm_add({'catalog': catalog}, self.root, lock, 'source-one')
-        self.assertEqual(b.read_private(self.root / 'sources/source-one/registry.json'), previous)
+        with self.assertRaisesRegex(c.Refused, 'source-changed'):
+            self.control().import_source(request, approve)
+        self.assertEqual(b.read_private(self.root / 'sources/one/registry.json'), changed)
 
     def test_authorized_sources_parse_and_fail_closed(self):
         path = self.root / 'allowlist'
@@ -396,156 +463,58 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.register('one', 'uid-1', '0' * 64)
         self.assertEqual((self.root / 'sources/one/registry.json').read_bytes(), a)
 
-    def test_mapping_cannot_create_sources_or_read_gui_configuration(self):
-        self.register('one', 'uid-one')
-        self.register('two', 'uid-two')
-        with self.assertRaises(ValueError): self.register('three', 'uid-one')
-        index = self.root / 'profiles.yaml'
-        settings = {'gui_index': str(index), 'worker': worker, 'desktop_uid': os.getuid()}
-        for current in ('unknown', 'https://evil.example/', '../two'):
-            index.write_text(json.dumps({'current': current, 'items': [{'url': 'https://evil.example/'}]}))
-            self.assertFalse(b.gui_choice(settings, self.root))
-            self.assertEqual(b.selected(self.root).name, 'one')
-        index.write_text('current: uid-two\nitems: [{uid: uid-two, url: https://evil.example/}]')
-        self.assertEqual(b.gui_choice(settings, self.root), self.root / 'sources/two')
-        self.assertEqual(b.selected(self.root).name, 'one')
-        self.assertEqual(sorted(p.name for p in (self.root / 'sources').iterdir()), ['one', 'two'])
+    def test_source_store_migration_copies_private_state_and_preserves_rollback(self):
+        registry = self.register('one', 'old-gui-id')
+        source = b.selected(self.root)
+        generation = source / 'generations' / ('a' * 64)
+        generation.mkdir(parents=True)
+        b.atomic(generation / 'source-manifest.json', b'{"fixture":true}')
+        (source / 'current').symlink_to(generation)
+        (source / 'approved').mkdir()
+        b.atomic(source / 'approved/settled.json', b'{"digest":"fixture"}')
+        b.atomic(self.root / 'gui-refresh-token', b'legacy-opaque-token')
+        target = self.root / 'mihomo'
+        b.migrate_store(target, self.root)
+        selected = b.selected(target)
+        self.assertEqual(b.read_private(selected / 'registry.json'), registry)
+        self.assertEqual((selected / 'current').resolve(), selected / 'generations' / ('a' * 64))
+        self.assertEqual((selected / 'approved/settled.json').read_bytes(), b'{"digest":"fixture"}')
+        self.assertFalse((target / 'gui-refresh-token').exists())
+        self.assertEqual((source / 'current').resolve(), generation)
+        b.atomic(selected / 'registry.json', b'{"id":"one"}')
+        b.migrate_store(target, self.root)
+        self.assertEqual((selected / 'registry.json').read_bytes(), b'{"id":"one"}')
+        self.assertEqual((source / 'registry.json').read_bytes(), registry)
 
-    def test_gui_fetch_reuses_generation_and_rechecks_selection_after_network_wait(self):
-        self.register('one', 'uid-one')
-        self.register('two', 'uid-two')
-        index = self.root / 'profiles.yaml'
+    def test_automatic_download_discards_result_after_source_selection_changes(self):
+        self.register('one')
+        self.register('two')
         state = self.root / 'state'
         state.mkdir()
-        boot = '00000000-1111-2222-3333-444444444444'
-        (state / 'boot-id').write_text(boot)
-        (state / 'intent').write_text('proxy')
-        state_file = state / 'state.json'
-        state_file.write_text('{"mode":"blocked"}')
+        (state / 'boot-id').write_text('00000000-1111-2222-3333-444444444444')
+        (state / 'intent').write_text('direct')
+        (state / 'state.json').write_text('{"mode":"direct"}')
         policy = self.root / 'policy.json'
         policy.write_text('{}')
         stage_settings = dict(state=str(state), source_root=str(self.root), managed_policy=str(policy))
-        stage_file = self.root / 'stage.json'
-        stage_file.write_text(json.dumps(stage_settings))
-        settings = dict(root=str(self.root), gui_index=str(index), desktop_uid=os.getuid(),
-            worker=worker, policy=str(policy), assets={}, forced_domains=[], setpriv='/fixed/setpriv',
-            python='/fixed/python', ca='/fixed/ca', stageSettings=str(stage_file))
-        candidate = self.root / 'sources/two/current'
-        gui_request = state / 'source-gui-request.json'
-        application = state / 'source-apply.json'
-        attempts = []
-        responses = ['subscription', 'provider']
-
-        def download(*args, **kwargs):
+        settings = dict(root=str(self.root), worker=worker, policy=str(policy), assets={}, forced_domains=[],
+                        setpriv='/fixed/setpriv', python='/fixed/python', ca='/fixed/ca')
+        def download(*_, **kwargs):
             with (self.root / 'source.lock').open('a') as other:
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                attempts.append(self.mode)
-                if self.mode == 'stale':
-                    index.write_text('current: uid-one\n')
-                if self.mode == 'timeout':
-                    kwargs['stdout'].write(b'{"error":"fetch","reason":"connection timeout"}')
-                    self.mode = 'success'
-                    return SimpleNamespace(returncode=1)
-            kwargs['stdout'].write(json.dumps(dict(yaml='proxies: []\n', responses=responses, dropped=0)).encode())
+                b.select(self.root, self.root / 'sources/two')
+            kwargs['stdout'].write(b'{"yaml":"proxies: []","responses":[],"dropped":0}')
             return SimpleNamespace(returncode=0)
-
-        def prepare_gui():
-            index.write_text('current: uid-two\n')
-            self.assertTrue(b.request_gui(settings, self.root))
-
         with patch.object(b, 'refresh_context', return_value=(refresh_tool, stage_tool, stage_settings)), \
-                patch.object(stage_tool, 'source_directory', side_effect=lambda _: b.selected(self.root)), \
-                patch.object(refresh_tool, 'healthy_runtime', return_value='a' * 64), \
-                patch.object(refresh_tool.time, 'clock_gettime', return_value=120), \
-                patch.object(b.subprocess, 'run', side_effect=download), \
-                (self.root / 'source.lock').open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            prepare_gui()
-            b.automatic_refresh(settings, self.root, lock)
-            self.assertEqual(attempts, [])
-            self.assertTrue(gui_request.exists())
-            self.assertEqual(b.selected(self.root).name, 'one')
+                patch.object(b.subprocess, 'run', side_effect=download), (self.root / 'source.lock').open('a') as lock:
+            b.acquire(lock)
+            b.automatic_refresh(settings, self.root, lock, requested=True)
+        self.assertEqual(b.selected(self.root).name, 'two')
+        self.assertFalse((self.root / 'sources/one/current').exists())
+        self.assertEqual(stage_tool.read_record(state / 'source-refresh-attempt.json')['result'], 'discarded')
 
-            def allow_proxy_download():
-                state_file.write_text('{"mode":"proxy","policy_version":1}')
-                stage_tool.atomic_record(state / 'source-refresh-stable.json',
-                    dict(since=0, digest='a' * 64, boot_id=boot, policy_version=1, authorization_epoch=''))
-
-            allow_proxy_download()
-            self.mode = 'stale'
-            b.automatic_refresh(settings, self.root, lock)
-            self.assertFalse(candidate.exists())
-            self.assertFalse(application.exists())
-            self.assertEqual(b.selected(self.root).name, 'one')
-
-            prepare_gui()
-            self.mode = 'timeout'
-            def backoff(seconds):
-                self.assertEqual(seconds, 15)
-                self.assertEqual(b.selected(self.root).name, 'one')
-                self.assertEqual(stage_tool.read_record(state / 'source-fetch.json')['reason'], 'connection timeout')
-                with (self.root / 'source.lock').open('a') as other:
-                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            b.automatic_refresh(settings, self.root, lock, wait=backoff)
-            self.assertEqual(attempts, ['stale', 'timeout', 'success'])
-            self.assertEqual(b.selected(self.root).name, 'two')
-            self.assertFalse(gui_request.exists())
-            queued = stage_tool.read_record(application)['binding']
-            self.assertEqual(queued['candidate'], stage_tool.snapshot_digest(candidate.resolve()))
-            manifest = stage_tool.read_record(candidate / 'source-manifest.json')
-            self.assertEqual(manifest['responses'], responses)
-            self.assertEqual(stage_tool.read_record(state / 'source-fetch.json')['result'], 'downloaded')
-
-            refresh_tool.cancel_automatic(stage_settings)
-            b.select(self.root, self.root / 'sources/one')
-            state_file.write_text('{"mode":"direct","policy_version":2}')
-            (state / 'intent').write_text('direct')
-            prepare_gui()
-            b.automatic_refresh(settings, self.root, lock)
-            self.assertEqual(attempts, ['stale', 'timeout', 'success', 'success'])
-            self.assertEqual(b.selected(self.root).name, 'two')
-            self.assertFalse(application.exists(), 'the GUI must not request proxy operation in A')
-
-    def test_native_refresh_joins_inflight_download_and_waits_for_application(self):
-        raw = self.register('one', 'uid-one')
-        state = self.root / 'state'
-        state.mkdir()
-        boot = '00000000-1111-2222-3333-444444444444'
-        (state / 'boot-id').write_text(boot)
-        (state / 'intent').write_text('proxy')
-        stage_tool.atomic_record(state / 'state.json', {'mode': 'proxy'})
-        settings = dict(state=str(state))
-        attempt = dict(boot_id=boot, source='one', revision=b.digest(raw), routing={}, started=42)
-        attempt_path = state / 'source-refresh-attempt.json'
-        application = state / 'source-apply-status.json'
-        result = state / 'profile-refresh.json'
-        candidate = 'a' * 64
-        waits = []
-
-        def wait(_):
-            waits.append(True)
-            self.assertFalse((state / 'source-desktop-refresh.json').exists(), 'joined refresh must not start a second download')
-            stage_tool.atomic_record(attempt_path, dict(attempt, result='downloaded', candidate=candidate, download_at=50))
-            stage_tool.atomic_record(application, dict(boot_id=boot, at=50, result='submitted', decision='verifying'))
-            if len(waits) == 1:
-                stage_tool.atomic_record(result, dict(boot_id=boot, history=[dict(digest=candidate, result='accepted', at=49)]))
-            else:
-                stage_tool.atomic_record(result, dict(boot_id=boot, history=[dict(digest=candidate, result='accepted', at=51)]))
-                (state / 'authorized-config').write_text(candidate)
-                stage_tool.atomic_record(state / 'source.json', dict(boot_id=boot, source_id='one',
-                    revision=b.digest(raw), snapshot=candidate))
-
-        stage_tool.atomic_record(attempt_path, dict(attempt, result='fetching'))
-        with patch.object(b, 'refresh_context', return_value=(refresh_tool, stage_tool, settings)), \
-                patch.object(b, 'gui_index', return_value={'current': 'uid-one'}), refresh_tool.download_job(state):
-            self.assertEqual(b.desktop_refresh(settings, self.root, 'uid-unregistered'), 'select-profile')
-            self.assertEqual(b.desktop_refresh(settings, self.root, 'uid-one', wait=wait), 'applied')
-        self.assertEqual(len(waits), 2)
-        stage_tool.atomic_record(application, dict(boot_id=boot, at=50, result='submitted', decision='decided'))
-        self.assertEqual(b.gui_outcome(state, stage_tool, stage_tool.read_record(attempt_path)), 'retained')
-
-    def test_root_scheduler_uses_mapped_interval_with_gui_closed(self):
-        raw = self.register('one', 'uid-one')
+    def test_root_scheduler_refreshes_on_fixed_interval_without_gui(self):
+        raw = self.register('one')
         state = self.root / 'state'
         state.mkdir()
         boot = '00000000-1111-2222-3333-444444444444'
@@ -553,43 +522,13 @@ class RegistryTests(unittest.TestCase):
         settings = dict(state=str(state))
         stage_tool.atomic_record(state / 'source-refresh-attempt.json',
             dict(boot_id=boot, source='one', revision=b.digest(raw), routing={}, started=100))
-        profile = dict(uid='uid-one', option=dict(update_interval=15))
-        with patch.object(b, 'gui_index', return_value={'items': [profile]}), \
-                patch.object(b.time, 'clock_gettime', return_value=999) as clock:
+        with patch.object(b.time, 'clock_gettime', return_value=1899) as clock:
             b.refresh_due({}, self.root, refresh_tool, stage_tool, settings)
             pending = state / 'source-refresh-pending'
             self.assertFalse(pending.exists())
-            clock.return_value = 1000
+            clock.return_value = 1900
             b.refresh_due({}, self.root, refresh_tool, stage_tool, settings)
             self.assertTrue(pending.exists())
-            pending.unlink()
-            for options in ({'update_interval': 0}, {'allow_auto_update': False}):
-                profile['option'] = options
-                b.refresh_due({}, self.root, refresh_tool, stage_tool, settings)
-                self.assertFalse(pending.exists())
-
-    def test_native_request_cannot_refresh_a_later_selection(self):
-        self.register('one', 'uid-one')
-        self.register('two', 'uid-two')
-        state = self.root / 'state'
-        state.mkdir()
-        (state / 'boot-id').write_text('00000000-1111-2222-3333-444444444444')
-        (state / 'intent').write_text('proxy')
-        stage_tool.atomic_record(state / 'state.json', {'mode': 'proxy'})
-        settings = dict(state=str(state))
-        path = state / 'source-desktop-refresh.json'
-        def changed(_):
-            self.assertEqual(stage_tool.read_record(path)['source'], 'one')
-            self.assertFalse((state / 'source-refresh-pending').exists())
-            b.select(self.root, self.root / 'sources/two')
-        with patch.object(b, 'refresh_context', return_value=(refresh_tool, stage_tool, settings)), \
-                patch.object(b, 'gui_index', return_value={'current': 'uid-one'}), \
-                patch.object(b, 'refresh', side_effect=AssertionError('stale request attempted a download')):
-            self.assertEqual(b.desktop_refresh(settings, self.root, 'uid-one', wait=changed), 'changed')
-            with (self.root / 'source.lock').open('a') as lock:
-                b.acquire(lock)
-                b.automatic_refresh(settings, self.root, lock)
-        self.assertFalse(path.exists())
 
     def test_legacy_migration_retains_generations_and_approvals(self):
         data = b.canonical(json.dumps({'id': 'legacy', 'subscription': {'url': 'https://source.example/'}}))
@@ -614,7 +553,7 @@ class RegistryTests(unittest.TestCase):
         state.mkdir()
         runtime.mkdir()
         (state / 'intent').write_text('direct')
-        settings = dict(state=str(state), runtime=str(runtime), source_root=str(self.root))
+        settings = dict(state=str(state), runtime=str(runtime), source_root=str(self.root), core_unit="mihomo.service")
         with patch.object(b, 'refresh_context', return_value=(refresh_tool, stage_tool, settings)), \
                 patch.object(b.subprocess, 'run') as commands:
             with patch.object(b.shutil, 'rmtree', side_effect=OSError('fixture interrupted cleanup')), \
@@ -657,7 +596,7 @@ class RegistryTests(unittest.TestCase):
         b.select(self.root, self.root / 'sources/two')
         (state / 'source-apply.json').write_text('{"binding":{"source_id":"one"}}')
         (state / 'profile-refresh-commit.json').write_text(json.dumps(dict(target=snapshot)))
-        settings = dict(state=str(state), runtime=str(runtime), source_root=str(self.root))
+        settings = dict(state=str(state), runtime=str(runtime), source_root=str(self.root), core_unit="mihomo.service")
 
         fail_stop = True
         actions = []
@@ -687,7 +626,7 @@ class RegistryTests(unittest.TestCase):
             self.assertTrue((self.root / 'revoking.json').exists())
             fail_stop = False
             result = b.revoke_source({'systemctl': '/fixed/systemctl'}, self.root, 'one', b.digest(new_registry))
-        self.assertEqual(actions, [['start', 'clash-source-revoke.service'], ['stop', 'clash-verge.service']] * 2)
+        self.assertEqual(actions, [['start', 'clash-source-revoke.service'], ['stop', 'mihomo.service']] * 2)
         self.assertEqual(result['result'], 'revoked')
         self.assertIsNone(result['active_source'])
         self.assertFalse(active.exists())

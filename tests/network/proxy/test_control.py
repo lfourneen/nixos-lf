@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 source = Path(sys.argv.pop(1)) if len(sys.argv) > 1 else (
-    Path(__file__).resolve().parents[3] / 'system/programs/clash/service/clash-verge-stage.py')
+    Path(__file__).resolve().parents[3] / 'system/programs/mihomo/service/clash-verge-stage.py')
 health_source = Path(sys.argv.pop(1)) if len(sys.argv) > 1 else Path(__file__).resolve().parents[3] / 'system/config/network/proxy/health.py'
 preflight_source = Path(sys.argv.pop(1)) if len(sys.argv) > 1 else source.with_name('preflight.py')
 spec = importlib.util.spec_from_file_location('stage', source)

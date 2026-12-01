@@ -32,7 +32,8 @@ let
 in
 pkgs.writeText "proxy-inspect.json" (builtins.toJSON {
   state_tool = "${../proxy/state.py}";
-  profiles = "${config.users.users.${config.my.machine.desktopUser}.home}/.local/share/io.github.clash-verge-rev.clash-verge-rev/profiles.yaml";
+  profiles = if (proxy.legacyProfileDirectory or null) == null then null
+    else "${proxy.legacyProfileDirectory}/profiles.yaml";
   interfaces = [ config.my.machine.wired.name config.my.machine.wireless.name config.my.proxy.tunDev ];
   ip = "${pkgs.iproute2}/bin/ip";
   tc = "${pkgs.iproute2}/bin/tc";
@@ -59,10 +60,10 @@ pkgs.writeText "proxy-inspect.json" (builtins.toJSON {
       ++ lib.optionals (config.my.hardening.socketGuestUsers != [ ] || proxy.controlledSources)
         (map (protocol: (listener "unbound-infrastructure" null protocol "127.0.0.1" machine.ports.unboundInfrastructure)
           // { uids = [ machine.uids.unboundInfrastructure ]; }) [ "tcp" "udp" ]);
-    unix = lib.optionalAttrs config.programs.clash-verge.enable {
+    unix = lib.optionalAttrs config.my.proxy.managedCoreEnabled {
       core-controller = { path = "/run/clash-verge-rev/core/mihomo.sock"; uid = machine.uids.clashCore; };
-      gui-controller = {
-        path = "/run/user/${toString desktopUid}/clash-verge-rev/verge-mihomo.sock";
+      desktop-controller = {
+        path = "/run/user/${toString desktopUid}/mihomo/controller.sock";
         uid = desktopUid;
         group = "clash-core";
         mode = "0600";

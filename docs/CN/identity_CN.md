@@ -116,7 +116,7 @@ my.hardening.arp = {
 
 `filter = "observe"` 会固定网关，并在宿主 ARP 入站 hook 统计无效帧和冲突声明；确认兼容后可以先用 `sudo nft list table arp lf_arp` 看计数，再切到 `"enforce"` 正式拦截这些帧。`managedInterfaces` 会对声明的访客接口应用同样的帧检查，合法的地址冲突探测和换址通告依然能正常通过（见 [IPv4 地址冲突检测](https://www.rfc-editor.org/rfc/rfc5227.html)）。
 
-需要显式切回 **A** 时跑 `clash-off`，已配置的绑定在 **A** 里照样生效。万一绑定本身卡住了恢复流程，可以激活改好参数的新配置，或者把有线设为 `wired = null`、把对应 Wi-Fi UUID 删掉，让连接退回动态解析；改回 `"observe"` 则能保留固定邻居、只撤回帧拦截。
+需要显式切回 **A** 时跑 `mihomo-off`，已配置的绑定在 **A** 里照样生效。万一绑定本身卡住了恢复流程，可以激活改好参数的新配置，或者把有线设为 `wired = null`、把对应 Wi-Fi UUID 删掉，让连接退回动态解析；改回 `"observe"` 则能保留固定邻居、只撤回帧拦截。
 
 还要注意，当前链路 MAC 在整个广播域内都是可见的。如果在做二层或网络侧隔离，记得结合 VLAN 或 AP 隔离设置分别核对同 AP、跨 AP 和有线桥接的可达性；部署 DHCP Snooping 和 Dynamic ARP Inspection 时，也要核对 VLAN、受信上行、静态绑定，以及接入端口是否能拦住同时冒用已授权 IP 和 MAC 的设备。需要隔离邻居视图的工作负载可以放进独立网络命名空间，比如[身份浏览器的网络沙箱](browser_CN.md#网络策略与身份)（参考 [OpenWrt 无线隔离](https://openwrt.org/docs/guide-user/network/wifi/basic?s%5B%5D=2&s%5B%5D=server) 和 [Cisco Dynamic ARP Inspection](https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst9400/software/release/16-6/configuration_guide/sec/b_166_sec_9400_cg/configuring_dynamic_arp_inspection.html)）。
 

@@ -13,10 +13,8 @@ let
   };
 
   sources = builtins.mapAttrs (_: fingerprint) {
-    mihomo = config.programs.clash-verge.package.managedCore;
+    mihomo = config.my.proxy.managedCore;
     gost = config.my.proxy.gostPackage;
-    helper = config.programs.clash-verge.package.managedService;
-    gui = config.programs.clash-verge.package.unwrapped;
     dnsmasq = config.services.dnsmasq.package;
     firefox = config.home-manager.users.${config.my.machine.desktopUser}.programs.firefox.finalPackage.unwrapped;
     unbound = config.services.unbound.package;

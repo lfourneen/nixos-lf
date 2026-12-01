@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 source = Path(sys.argv.pop(1)) if len(sys.argv) > 1 else (
-    Path(__file__).resolve().parents[3] / 'home/config/clash/refresh_notify.py')
+    Path(__file__).resolve().parents[3] / 'home/config/mihomo/refresh_notify.py')
 spec = importlib.util.spec_from_file_location('refresh_notify', source)
 notify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(notify)

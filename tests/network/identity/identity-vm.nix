@@ -24,7 +24,7 @@ pkgs.testers.runNixOSTest {
 
   nodes.client = { config, lib, pkgs, ... }: {
     imports = [
-      ../../../system/programs/clash/service/identity.nix
+      ../../../system/programs/mihomo/service/identity.nix
       ../../../system/config/machine.nix
       ../../../system/config/network/options.nix
       ../../../system/config/network/proxy/options.nix

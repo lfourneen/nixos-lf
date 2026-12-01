@@ -1,7 +1,7 @@
 {
   imports = [
     # Folders
-    ./clash
+    ./mihomo
     # The FPGA tools' FHS environments require GTK 2, marked broken in Nixpkgs 26.11.
     #./fhs
     ./flatpak

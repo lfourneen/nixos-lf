@@ -16,16 +16,16 @@ import subprocess
 import sys
 import time
 DESKTOP = runpy.run_path('/etc/netsec_desktop.py')
-GUI, USER = DESKTOP['GUI'], DESKTOP['USER']
+USER = DESKTOP['USER']
 
 SETTINGS = json.loads(Path('/etc/netsec-managed.json').read_text())
 SOURCE_ORIGIN = 'https://source.fixture.example'
 NODE_PASSWORD = 'fixture-aead-key'
 
 
-def run(*args, **kwargs):
+def run(*args, timeout=70, **kwargs):
     result = subprocess.run(list(map(str, args)), text=True, capture_output=True,
-                            timeout=70, **kwargs)
+                            timeout=timeout, **kwargs)
     if result.returncode:
         raise AssertionError((args, result.returncode, result.stdout, result.stderr))
     return result
@@ -38,6 +38,28 @@ def wait(check, timeout=60):
             return
         time.sleep(.1)
     raise AssertionError('managed namespace fixture timed out')
+
+
+def desktop_request_arguments(action, **fields):
+    return [
+        'setpriv', f'--reuid={USER.pw_uid}', f'--regid={USER.pw_gid}', '--clear-groups',
+        sys.executable, '-c',
+        r"""import json, socket, sys
+with socket.socket(socket.AF_UNIX) as client:
+    client.settimeout(190)
+    client.connect('/run/mihomo-control/control.sock')
+    client.sendall((sys.argv[1] + '\n').encode())
+    print(json.dumps(json.loads(client.makefile('rb').readline(1048576))))
+""",
+        json.dumps(dict(action=action, **fields)),
+    ]
+
+
+def observed_core_pid(stage, settings):
+    try:
+        return stage.core_pid(settings)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 def source():
@@ -156,16 +178,16 @@ def setup():
     node.write_text(json.dumps(profile))
     registry = Path('/run/managed-source-definition.json')
     for identity in ('one', 'two'):
-        definition = {'id': identity, 'gui-profile': 'uid-' + identity,
+        definition = {'id': identity,
                       'subscription': {'url': SOURCE_ORIGIN + '/' + identity}}
         if identity == 'two' and not SETTINGS.get('routing'):
             definition['providers'] = {'fixture': {'url': SOURCE_ORIGIN + '/provider-two'}}
         registry.write_text(json.dumps(definition))
         registry.chmod(0o600)
-        review = json.loads(run('clash-source', 'review', registry).stdout)
-        run('clash-source', 'register', registry, '--digest', review['digest'], '--previous', 'none')
-    run('clash-source', 'refresh')
-    assert Path('/var/lib/clash-source/selected').resolve().name == 'one'
+        review = json.loads(run('mihomo-source-admin', 'review', registry).stdout)
+        run('mihomo-source-admin', 'register', registry, '--digest', review['digest'], '--previous', 'none')
+    run('mihomo-source-admin', 'refresh')
+    assert Path('/var/lib/mihomo-source/selected').resolve().name == 'one'
 
 
 def state_is(mode):
@@ -189,8 +211,7 @@ def advance_refresh_window(state, stage):
     def advance():
         with (state / 'source-refresh.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            if not any((state / name).exists() for name in ('source-refresh-pending', 'source-gui-request.json',
-                                                            'source-desktop-refresh.json')):
+            if not (state / 'source-refresh-pending').exists():
                 return True
             binding = stage.read_record(path)
             now = time.clock_gettime(time.CLOCK_BOOTTIME)
@@ -231,7 +252,7 @@ def refresh():
     assert denied.returncode != 0, 'desktop borrowed source-worker DNS access'
     run('systemctl', 'start', 'clash-source-refresh.service')
     wait(ready, 90)
-    assert Path('/var/lib/clash-source/selected').resolve().name == 'one'
+    assert Path('/var/lib/mihomo-source/selected').resolve().name == 'one'
     print('B fake-IP answers cannot poison source fetch or node pinning; source DNS stays UID-scoped')
 
 
@@ -252,7 +273,7 @@ def browser_request(allowed=True):
 
 
 def recover():
-    source = Path('/var/lib/clash-source/selected')
+    source = Path('/var/lib/mihomo-source/selected')
     settled = source / 'approved/settled.json'
     wait(settled.exists, 90)
     state = Path('/run/proxy-mode')
@@ -267,7 +288,7 @@ def recover():
     marker = Path('/run/managed-source-change')
     stage = stage_tool()
     stage_settings = json.loads(Path(SETTINGS['stageSettings']).read_text())
-    before_pid = stage.service_request(stage_settings, 'GET', '/status')['core_pid']
+    before_pid = stage.core_pid(stage_settings)
     before_version = json.loads((state / 'state.json').read_text())['policy_version']
     before_authority = (state / 'authorized-config').read_bytes()
     context = ssl.create_default_context(cafile=str(Path(SETTINGS['tls']) / 'ca.pem'))
@@ -285,27 +306,8 @@ def recover():
     assert stream.getresponse().read() == b'before-refresh'
     held_socket = stream.sock
     assert held_socket is not None
-    index = GUI / 'profiles.yaml'
-    pending_index = GUI / '.refresh-fixture-index'
-    pending_index.write_text('current: uid-one\n')
-    os.chown(pending_index, USER.pw_uid, USER.pw_gid)
-    pending_index.replace(index)
-    desktop_refresh = [
-        'setpriv', f'--reuid={USER.pw_uid}', '--clear-groups', sys.executable, '-c',
-        "import http.client, json, socket, sys\n"
-        "with socket.socket(socket.AF_UNIX) as client:\n"
-        "    client.settimeout(5)\n"
-        "    client.connect('/run/clash-source-gui-refresh.sock')\n"
-        "    client.sendall(b'index\\n')\n"
-        "    config = json.loads(client.makefile().readline())\n"
-        "with_socket = http.client.HTTPConnection('127.0.0.1', config['port'], timeout=140)\n"
-        "with_socket.request('GET', f\"/{config['token']}/{sys.argv[1]}\")\n"
-        "reply = with_socket.getresponse()\n"
-        "reply.read()\n"
-        "print(reply.status)\n"
-        "with_socket.close()\n",
-    ]
-    assert run(*desktop_refresh, 'uid-two').stdout.strip() == '503'
+    refused = json.loads(run(*desktop_request_arguments('source.use', id='unregistered')).stdout)
+    assert refused == {'ok': False, 'error': 'source-not-found'}, refused
     formatting = Path('/run/managed-source-format')
     original_generation = (source / 'current').resolve()
     started = time.time()
@@ -314,9 +316,14 @@ def recover():
     formatting.touch()
     try:
         first_proof = stage.read_record(state / 'authorization.json')['proof_id']
-        gui_requests = [subprocess.Popen([*desktop_refresh, 'uid-one'], stdout=subprocess.PIPE, text=True)
-                        for _ in range(2)]
-        wait(lambda: (state / 'source-desktop-refresh.json').exists()
+        requests = [subprocess.Popen(desktop_request_arguments('source.refresh'), stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        for request in requests:
+            stdout, stderr = request.communicate(timeout=20)
+            assert request.returncode == 0, (stdout, stderr)
+            queued = json.loads(stdout)
+            assert queued == {'ok': True, 'result': {'result': 'queued'}}, queued
+        wait(lambda: (state / 'source-refresh-pending').exists()
              or stage.read_record(state / 'source-apply-status.json').get('at', 0) >= started, 20)
         advance_refresh_window(state, stage)
         def equivalent_applied():
@@ -327,9 +334,8 @@ def recover():
                     and result.get('result') == 'submitted' and result['at'] >= started
                     and stage.read_record(state / 'authorization.json')['proof_id'] != first_proof)
         wait(equivalent_applied, 120)
-        assert [request.communicate(timeout=5)[0].strip() for request in gui_requests] == ['200', '200']
         assert source_log.read_text().splitlines().count('/one') == downloads + 1
-        assert stage.service_request(stage_settings, 'GET', '/status')['core_pid'] == before_pid
+        assert stage.core_pid(stage_settings) == before_pid
         assert (state / 'authorized-config').read_bytes() == before_authority
         assert stage.read_record(state / 'state.json')['policy_version'] == before_version
     finally:
@@ -345,7 +351,7 @@ def recover():
         rejection = json.loads((state / 'profile-refresh.json').read_text())
         assert rejection['result'] == 'fallback' and rejection['audit']['deny']['node_identity'] == 1
         assert rejection['audit']['deny']['hosts_override'] == 1
-        assert stage.service_request(stage_settings, 'GET', '/status')['core_pid'] == before_pid
+        assert stage.core_pid(stage_settings) == before_pid
         assert json.loads((state / 'state.json').read_text())['policy_version'] == before_version
         assert (state / 'authorized-config').read_bytes() == before_authority
         stream.request('GET', '/echo?after-refresh')
@@ -353,14 +359,6 @@ def recover():
         assert stream.sock is held_socket
         stream.close()
         print('Rejected source kept the same core, B generation, authority and established TLS stream')
-        gui_config = GUI / 'clash-verge.yaml'
-        gui_config.write_bytes(gui_config.read_bytes() + b'\n# GUI display copy update\n')
-        stage.service_request(stage_settings, 'POST', '/clash/start', dict(
-            core_config=dict(core_path=SETTINGS['launcher'], config_dir=str(GUI),
-                config_path=str(gui_config), core_ipc_path='/run/clash-verge-rev/core/mihomo.sock'),
-            log_config=dict(directory='/var/lib/clash-verge-service/logs',
-                max_log_size=10485760, max_log_files=8)))
-        assert stage.service_request(stage_settings, 'GET', '/status')['core_pid'] == before_pid
         run('proxy-control', 'off')
         wait(lambda: state_is('direct'))
         assert not (state / 'authorized-config').exists()
@@ -387,12 +385,12 @@ def recover():
         wait(ready, 90)
         assert not run('dig', '+short', '+time=1', '+tries=1', '@127.0.0.1', '-p',
                        '1053', 'rotated-block.fixture.example', 'A').stdout.strip()
-        stable_pid = run('systemctl', 'show', '-p', 'MainPID', '--value', 'clash-verge.service').stdout.strip()
-        core_pid = stage.service_request(stage_settings, 'GET', '/status')['core_pid']
+        stable_pid = run('systemctl', 'show', '-p', 'MainPID', '--value', 'mihomo.service').stdout.strip()
+        core_pid = stage.core_pid(stage_settings)
         time.sleep(5)
         assert json.loads((state / 'source-fetch.json').read_text())['result'] == 'deferred'
-        assert stage.service_request(stage_settings, 'GET', '/status')['core_pid'] == core_pid
-        assert run('systemctl', 'show', '-p', 'MainPID', '--value', 'clash-verge.service').stdout.strip() == stable_pid
+        assert stage.core_pid(stage_settings) == core_pid
+        assert run('systemctl', 'show', '-p', 'MainPID', '--value', 'mihomo.service').stdout.strip() == stable_pid
         assert json.loads((state / 'profile-refresh.json').read_text())['result'] == 'restored'
         wait(lambda: json.loads((state / 'source-fetch.json').read_text()).get('result') == 'failed', 130)
         restored = json.loads((state / 'profile-refresh.json').read_text())
@@ -411,7 +409,7 @@ def recover():
         assert rejection['result'] == 'fallback' and rejection['audit']['deny']['node_identity'] == 1
         assert json.loads(settled.read_text())['digest'] == baseline
         print('Off restores dual-stack main routing and direct TLS/DNS; on retains the settled baseline after audit denial')
-        reviewed = json.loads(run('clash-diff', '--json').stdout)
+        reviewed = json.loads(run('mihomo-diff', '--json').stdout)
         assert reviewed['audit_current'] and reviewed['audit']['deny'] == {'node_identity': 1, 'hosts_override': 1}
         assert reviewed['nodes'][0]['changes'] == [{'field': 'logical-server', 'hidden': False,
             'before': 'source-node.fixture.example', 'after': 'source-node-updated.fixture.example'}]
@@ -419,11 +417,10 @@ def recover():
         assert not (source / 'review.json').exists(), 'read-only comparison wrote a review'
         assert (state / 'authorized-config').read_text().strip() == baseline
         blocked.unlink()
-        rotation_helper = run('systemctl', 'show', '-p', 'MainPID', '--value', 'clash-verge.service').stdout.strip()
-        rotation_core = stage.service_request(stage_settings, 'GET', '/status')['core_pid']
+        rotation_core = stage.core_pid(stage_settings)
         run('systemctl', 'start', 'clash-source-refresh.service')
         wait(lambda: json.loads((state / 'profile-refresh.json').read_text()).get('result') in
-             ('verifying', 'accepted') and stage.service_request(stage_settings, 'GET', '/status')['core_pid']
+             ('verifying', 'accepted') and observed_core_pid(stage, stage_settings)
              not in (None, rotation_core), 90)
         wait(ready, 90)
         wait(accepted_and_healthy, 90)
@@ -433,22 +430,21 @@ def recover():
         assert imported['last_auto_approval']['categories'] == {'node_identity': 1}
         assert imported['last_auto_approval']['nodes'] == 1
         assert (state / 'authorized-config').read_text().strip() != baseline
-        assert run('systemctl', 'show', '-p', 'MainPID', '--value', 'clash-verge.service').stdout.strip() == rotation_helper
-        assert stage.service_request(stage_settings, 'GET', '/status')['core_pid'] != rotation_core
+        assert stage.core_pid(stage_settings) != rotation_core
         assert not (source / 'approval.json').exists() and not (source / 'review.json').exists()
         status = run('setpriv', f'--reuid={USER.pw_uid}', '--clear-groups', 'proxy-status', '--plain').stdout
         assert 'Last auto approval:' in status and 'node_identity=1' in status
         browser_request()
         print('Root refresh auto-imported node rotation through normal audit and health gates; read-only diff retained authority')
-        run('systemctl', 'stop', 'clash-verge.service')
+        run('systemctl', 'stop', 'mihomo.service')
         wait(lambda: state_is('blocked'), 45)
         print(run(sys.executable, '/etc/netsec-core-network.py', 'host-input-boundary', 'blocked').stdout,
               end='', flush=True)
         browser_request(False)
-        run('systemctl', 'start', 'clash-verge.service')
+        run('systemctl', 'start', 'mihomo.service')
         wait(ready, 90)
         browser_request()
-        print('Stopping the helper retained C protection and restarting it recovered the accepted source')
+        print('Stopping Mihomo retained C protection and restarting it recovered the accepted source')
     except Exception:
         # This VM contains synthetic source data only.
         for name in ('profile-refresh.json', 'source-validator.log'):
@@ -525,7 +521,7 @@ def strict():
         assert not pending.exists(), 'an update activation guard must not enqueue another download'
         coordinator = int(run('systemctl', 'show', '-p', 'MainPID', '--value', 'proxy-mode.service').stdout)
         os.kill(coordinator, signal.SIGSTOP)
-        source_status = Path('/var/lib/clash-source/selected/status.json')
+        source_status = Path('/var/lib/mihomo-source/selected/status.json')
         before_download = source_status.read_bytes()
         before_authority = Path('/run/proxy-mode/authorized-config').read_bytes()
         run('systemctl', 'start', 'clash-source-refresh.service')
@@ -571,44 +567,39 @@ def switch():
         'profile-refresh-commit.json')), 90)
     original = json.loads(Path('/run/clash-verge-rev/effective/source-manifest.json').read_text())
     assert original['source_id'] == 'one'
-    index = GUI/'profiles.yaml'
     requests = Path('/run/managed-source-requests')
     before = requests.read_text().splitlines()
-    run('setpriv', f'--reuid={USER.pw_uid}', f'--regid={USER.pw_gid}', '--clear-groups',
-        sys.executable, '-c', 'from pathlib import Path; import sys; Path(sys.argv[1]).write_text(sys.argv[2])',
-        index, 'current: uid-two\nitems: [{uid: uid-two, url: https://unregistered.invalid/}]\n')
-    wait(lambda: (state / 'source-gui-request.json').exists()
-         or Path('/var/lib/clash-source/selected').resolve().name == 'two', 20)
-    advance_refresh_window(state, stage_tool())
+    switched = json.loads(run(*desktop_request_arguments('source.use', id='two'), timeout=195).stdout)
+    assert switched['ok'], switched
     wait(lambda: json.loads(Path('/run/clash-verge-rev/effective/source-manifest.json').read_text())['source_id'] == 'two', 180)
     wait(ready, 90)
     browser_request()
-    assert Path('/var/lib/clash-source/selected').resolve().name == 'two'
+    assert Path('/var/lib/mihomo-source/selected').resolve().name == 'two'
     after = requests.read_text().splitlines()
     assert after[len(before):].count('/two') == after[len(before):].count('/provider-two') == 1
-    print('Actual TLS registration, source worker, approved GUI source switch and core restart passed')
+    print('Actual TLS registration, source worker, desktop selection of a registered source and core restart passed')
 
 
 def revoke():
     state = Path('/run/proxy-mode')
-    root = Path('/var/lib/clash-source')
+    root = Path('/var/lib/mihomo-source')
     stage = stage_tool()
     settings = json.loads(Path(SETTINGS['stageSettings']).read_text())
-    initial = json.loads(run('clash-source', 'list').stdout)
+    initial = json.loads(run('mihomo-source-admin', 'list').stdout)
     identity = initial['active_source']
     assert identity and identity == initial['selected'], initial
     other, = [item['id'] for item in initial['sources'] if item['id'] != identity]
     active_snapshot = (state / 'authorized-config').read_text()
-    core_pid = stage.service_request(settings, 'GET', '/status')['core_pid']
+    core_pid = stage.core_pid(settings)
 
-    run('clash-source', 'use', '--select-only', other)
-    mismatch = json.loads(run('clash-source', 'list').stdout)
+    run('mihomo-source-admin', 'use', '--select-only', other)
+    mismatch = json.loads(run('mihomo-source-admin', 'list').stdout)
     assert (mismatch['selected'], mismatch['active_source']) == (other, identity), mismatch
-    inactive = json.loads(run('clash-source', 'revoke', other).stdout)
+    inactive = json.loads(run('mihomo-source-admin', 'revoke', other).stdout)
     assert inactive['active_source'] == identity and inactive['upstream_signature'] == 'not-verified', inactive
     assert (root / 'selected').resolve().name == identity
     assert (state / 'authorized-config').read_text() == active_snapshot
-    assert stage.service_request(settings, 'GET', '/status')['core_pid'] == core_pid
+    assert stage.core_pid(settings) == core_pid
     browser_request()
 
     tls = ssl.create_default_context(cafile=str(Path(SETTINGS['tls']) / 'ca.pem'))
@@ -626,19 +617,19 @@ def revoke():
         at=time.time()), mode=0o600)
     hold = Path('/run/managed-revocation-hold')
     hold.write_text('/' + identity)
-    process = subprocess.Popen(['clash-source', 'refresh'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = subprocess.Popen(['mihomo-source-admin', 'refresh'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         wait(Path('/run/managed-revocation-fetching').exists, 20)
         revision = next(item['revision'] for item in initial['sources'] if item['id'] == identity)
-        active = json.loads(run('clash-source', 'revoke', identity, '--revision', revision).stdout)
+        active = json.loads(run('mihomo-source-admin', 'revoke', identity, '--revision', revision).stdout)
         assert active['active_source'] is None and active['result'] == 'revoked', active
         assert state_is('blocked') and not lease_elements()
         assert (state / 'intent').read_text().strip() == 'proxy'
         assert all(not (state / name).exists() for name in (
-            'authorized-config', 'config-digest', 'source-apply.json', 'source-gui-request.json'))
+            'authorized-config', 'config-digest', 'source-apply.json', 'source-refresh-pending'))
         assert not (root / 'selected').is_symlink() and not (root / 'sources' / identity).exists()
         assert not (Path(settings['runtime']) / 'effective').exists()
-        assert subprocess.run(['systemctl', 'is-active', '--quiet', 'clash-verge.service'],
+        assert subprocess.run(['systemctl', 'is-active', '--quiet', 'mihomo.service'],
             timeout=5, check=False).returncode != 0
         try:
             stream.request('GET', '/echo?after-revoke')
@@ -655,28 +646,25 @@ def revoke():
     assert process.returncode != 0, (output, error)
     assert not (root / 'sources' / identity).exists()
 
-    run('systemctl', 'start', 'clash-source-apply.path', 'clash-verge.service')
-    def helper_without_core():
-        try:
-            return stage.service_request(settings, 'GET', '/status', timeout=1).get('core_pid') is None
-        except (OSError, ValueError, http.client.HTTPException):
-            return False
-    wait(helper_without_core, 25)
+    run('systemctl', 'start', 'clash-source-apply.path')
+    start = subprocess.run(['systemctl', 'start', 'mihomo.service'], capture_output=True, timeout=45)
+    assert start.returncode != 0
+    assert observed_core_pid(stage, settings) is None
     assert state_is('blocked') and not lease_elements() and not (state / 'authorized-config').exists()
-    status = json.loads(run('clash-source', 'list').stdout)
+    status = json.loads(run('mihomo-source-admin', 'list').stdout)
     assert status['selected'] is None and status['active_source'] is None and status['sources'] == [], status
-    print('Inactive selection kept the current core. Active revocation cut B, discarded a live fetch and survived helper restart.')
+    print('Inactive selection kept the current core. Active revocation cut B, discarded a live fetch and stayed blocked on a subsequent start attempt.')
 
 
 def revoke_direct():
     state = Path('/run/proxy-mode')
     registration = Path('/run/managed-source-definition.json')
-    review = json.loads(run('clash-source', 'review', registration).stdout)
-    run('clash-source', 'register', registration, '--digest', review['digest'], '--previous', 'none')
-    status = json.loads(run('clash-source', 'list').stdout)
+    review = json.loads(run('mihomo-source-admin', 'review', registration).stdout)
+    run('mihomo-source-admin', 'register', registration, '--digest', review['digest'], '--previous', 'none')
+    status = json.loads(run('mihomo-source-admin', 'list').stdout)
     assert status['selected'] == 'two' and status['active_source'] is None, status
     before = json.loads((state / 'state.json').read_text())
-    run('clash-source', 'revoke', 'two', '--revision', review['digest'])
+    run('mihomo-source-admin', 'revoke', 'two', '--revision', review['digest'])
     after = json.loads((state / 'state.json').read_text())
     assert before['mode'] == after['mode'] == 'direct'
     assert before['policy_version'] == after['policy_version']

@@ -40,7 +40,7 @@ Mihomo marks its own sockets with `6666` / `0x1a0a` inside its namespace. The ho
 
 [core-network.nix](../system/config/network/proxy/core-network.nix) sets up the private namespace and its `veth` link. The host-side interface uses the configured `tunDev` name, while the actual TUN with that name lives solely inside `lf-clash-core`; a capability-free root observer reads private listeners and routes via fixed operations, and readiness requires both host and private routing checks to finish within a shared two-second deadline.
 
-`my.proxy.coreLink` provides private IPv4 `/30` and IPv6 `/64` endpoints with fixed local MACs, and both setup and readiness reject any overlap with existing LAN/VPN addresses or routes. Losing the `veth` cannot spill a core inlet onto a physical LAN, and core transport lookups fail immediately if the host main table has no route rather than looping back through the TUN table. Physical address/route changes and resume refresh the authorized helper/core, while an explicit `clash-on` rebuilds the namespace and drops existing core connections.
+`my.proxy.coreLink` provides private IPv4 `/30` and IPv6 `/64` endpoints with fixed local MACs, and both setup and readiness reject any overlap with existing LAN/VPN addresses or routes. Losing the `veth` cannot spill a core inlet onto a physical LAN, and core transport lookups fail immediately if the host main table has no route rather than looping back through the TUN table. Physical address/route changes and resume refresh the authorized helper/core, while an explicit `mihomo-on` rebuilds the namespace and drops existing core connections.
 
 The host firewall checks core transports in both directions: forwarded public TCP/UDP and declared `localTargetCidrs` are allowed, with unsafe targets, reserved ports, and external plaintext DNS restricted. Host input from the core `veth` accepts tracked replies carrying the core-link conntrack mark, and drops any new flows targeting host listeners on private or public addresses. This is a transport boundary rather than per-workload business-target authorization; localhost compatibility and the GUI channel use [separate Unix relays](proxy.md#components-and-identities) without passing host INET/netlink descriptors into the core.
 
@@ -48,11 +48,11 @@ The host firewall checks core transports in both directions: forwarded public TC
 
 | Mode | Entry | Application egress | Default DNS upstream |
 |---|---|---|---|
-| **A** / `direct` | Direct boot policy or explicit `clash-off` | Direct access | Validating Unbound DoT, with bounded plaintext recovery |
+| **A** / `direct` | Direct boot policy or explicit `mihomo-off` | Direct access | Validating Unbound DoT, with bounded plaintext recovery |
 | **B** / `proxy` | Proxy intent, authorized core, required TUN routes, and health proof | Proxy, explicit exceptions, or drop | Managed fake-IP, or validated real addresses with the WireGuard exit |
 | **C** / `blocked` | Proxy requested but not ready, crashed, or unhealthy | Blocked except recovery and link infrastructure | Unbound (external DoT cut; eligible cached answers served) |
 
-`proxy-mode` follows root-written, boot-scoped intent. Closing the GUI leaves proxy intent intact—if the core stops or crashes while proxy intent is active, the host drops into **C**. Run `clash-off` to switch to **A**, or see [recover a registered source](operations.md#recover-a-registered-source) to fetch a source while staying in **C**. Starting the GUI alone never authorizes `A → B`. `my.proxy.bootMode="proxy"` (default `"direct"`) installs **C** before physical networking comes up and waits for **B**.
+`proxy-mode` follows root-written, boot-scoped intent. Closing the GUI leaves proxy intent intact—if the core stops or crashes while proxy intent is active, the host drops into **C**. Run `mihomo-off` to switch to **A**, or see [recover a registered source](operations.md#recover-a-registered-source) to fetch a source while staying in **C**. Starting the GUI alone never authorizes `A → B`. `my.proxy.bootMode="proxy"` (default `"direct"`) installs **C** before physical networking comes up and waits for **B**.
 
 DNS transport has its own independent knob: `my.proxy.dnsEncryption="strict"` disables **A**'s public plaintext recovery and its runtime override while keeping approved split DNS and MagicDNS, whereas the default `"opportunistic"` preserves portal recovery. Both share domain-filter data between `dnsmasq` and the core, including proxy target checks (see [DNS responsibilities](dns.md#responsibilities)). `unenforced` is an error state—not another protected mode—indicating that the expected kernel policy could not be confirmed or repaired, and apps using the shared readiness check reject it.
 
@@ -60,7 +60,12 @@ Health evaluation looks at the core's service cgroup, namespace-specific passive
 
 `data_plane_ok`, `route_ok`, `dns_ok`, and `tun_ok` report per-layer verdicts (`null` means unproven or out of scope), and only an overall `ok=true` authorizes **B** or renews its lease. `health.json.scope` records what the invocation covered: `scope.requests` lists active request paths (empty for `--fast`), and the WireGuard exit adds real-address DNS plus native IPv4/IPv6 echo to the full proof. `scope.udp_data_plane="not-probed"` makes the UDP boundary explicit—listener identity is checked, while UDP reachability and association return traffic are not continuously probed, so a UDP-only outage can leave **B** and its TCP verdict healthy. In runtime `proxy-only`, the selected adapter reports `unsupported` when it lacks UDP, and IPv6 target support depends on the node.
 
-Mode **B** has two routing selections: `rules` and `proxy-only`. `clash-rules` and `clash-proxy-only` transition through **C** and wait for verified **B**, while `proxy-status` shows the selection and transaction state in **B** and **C**. `clash-off`/`clash-on` preserves the choice within the current boot, and rebooting resets to `rules` (see [routing policy](proxy.md#routing-policy)).
+Mode **B** has two routing selections:
+
+- `rules`: run the subscription's own routing rules. Traffic the rules send to DIRECT leaves directly; the Nodes page can switch rule-group nodes or measure latency. Use this for normal split routing.
+- `proxy-only`: all managed application and DNS egress goes through one approved fixed exit. DIRECT is not used and rule groups no longer affect application egress. The exit list contains only nodes from the currently selected subscription that passed review and are reachable from the catch-all; switch subscriptions on the Subscriptions page and let them verify first. Changing the selection or the exit goes through **C** and returns to **B** only after a complete health proof; a failure stays in **C**. Leave fixed exit with `mihomo-routing rules`.
+
+Both commands transition through **C** and wait for verified **B**, while `proxy-status` shows the selection and transaction state in **B** and **C**. `mihomo-off`/`mihomo-on` preserves the choice within the current boot, and rebooting resets to `rules` (see [routing policy](proxy.md#routing-policy)). `mihomo-on` only enters **B**; it does not choose `rules` or `proxy-only` for you.
 
 ### B authorization lifetime
 

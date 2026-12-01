@@ -58,7 +58,7 @@ context.load_cert_chain(Path(s['tls'])/'trusted.pem', Path(s['tls'])/'trusted.ke
 origin.socket = context.wrap_socket(origin.socket, server_side=True)
 threading.Thread(target=origin.serve_forever, daemon=True).start()
 renderer = dict(forced_domains=['cp.cloudflare.com', 'www.baidu.com'], probe_domains=[], remote_only_catchall=False)
-bs = dict(root='/var/lib/clash-source', policy='/run/fixture-policy.json', assets={}, **renderer,
+bs = dict(root='/var/lib/mihomo-source', policy='/run/fixture-policy.json', assets={}, **renderer,
           python=s['python'], worker=s['worker'], setpriv=s['setpriv'], ca=s['tls']+'/ca.pem', stageSettings='/run/stage-settings.json',
           manual_refresh=s['manualRefresh'], launcher=s['launcher'],
           gui_index='/run/gui-profiles.yaml', desktop_uid=0)
@@ -101,14 +101,14 @@ review = json.loads(broker('review', str(registry)))
 broker('register', str(registry), '--digest', '0'*64, '--previous', 'none', okay=False)
 broker('register', str(registry), '--digest', review['digest'], '--previous', 'none')
 broker('refresh')
-current = Path('/var/lib/clash-source/selected/current').resolve()
+current = Path('/var/lib/mihomo-source/selected/current').resolve()
 assert json.loads((current/'source-manifest.json').read_text())['revision'] == review['digest']
 # Wrong SNI/CA never reaches the source handler; old candidate remains intact.
 registry.write_text(json.dumps({'id':'fixture', 'subscription':{'url':'https://1.1.1.1/sub'}, 'providers':{}}))
 review2 = json.loads(broker('review', str(registry)))
 broker('register', str(registry), '--digest', review2['digest'], '--previous', review['digest'])
 broker('refresh', okay=False)
-assert not Path('/var/lib/clash-source/selected/current').exists()
+assert not Path('/var/lib/mihomo-source/selected/current').exists()
 # Explicit restoration needs the current revision; no silent TOFU after reboot.
 registry.write_text(json.dumps({'id':'fixture', 'subscription':{'url':'https://privacy-fixture.invalid/sub'}, 'providers':{}}))
 broker('register', str(registry), '--digest', review['digest'], '--previous', review2['digest'])
@@ -122,7 +122,7 @@ runtime = Path('/run/source-test-runtime'); runtime.mkdir()
 data = Path('/run/source-test-data'); data.mkdir(); (data/'proxies').mkdir(); (data/'cache.db').touch()
 gui = Path('/tmp/forged-gui'); gui.mkdir(); (gui/'clash-verge.yaml').write_text('mode: direct\n')
 st = dict(runtime=str(runtime), state=str(state), core_gid=982, refresh_policy='auto',
-          source_root='/var/lib/clash-source', gui_data=str(gui), desktop_uid=1000, data=str(data),
+          source_root='/var/lib/mihomo-source', gui_data=str(gui), desktop_uid=1000, data=str(data),
           snapshot_tool=s['stage'], renderer_settings=renderer,
           audit_policy='enforce', audit_python=s['python'], audit_tool=s['audit'],
           audit_settings='/run/audit-settings.json', setpriv=s['setpriv'], managed_policy='/run/fixture-policy.json')
@@ -177,7 +177,7 @@ assert (state / 'authorized-config').read_text().strip() == baseline
 assert stage.read_record(state / 'profile-refresh.json')['result'] == 'restored'
 Path(st['audit_settings']).write_text(json.dumps({'strict_semantics': True, 'subscription_trust': 'fixed'}))
 
-with Path('/var/lib/clash-source/source.lock').open('a') as lock:
+with Path('/var/lib/mihomo-source/source.lock').open('a') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     waiting = subprocess.Popen([s['python'], s['broker'], '/run/broker-settings.json', 'refresh'],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -186,7 +186,7 @@ with Path('/var/lib/clash-source/source.lock').open('a') as lock:
     fcntl.flock(lock, fcntl.LOCK_UN)
     output = waiting.communicate(timeout=60)
     assert waiting.returncode == 0, output
-manifest_path = Path('/var/lib/clash-source/selected/current/source-manifest.json')
+manifest_path = Path('/var/lib/mihomo-source/selected/current/source-manifest.json')
 original_manifest = manifest_path.read_bytes()
 for changed in ({'source_id': 'forged'}, {'revision': '0' * 64}):
     manifest_path.write_text(json.dumps(dict(json.loads(original_manifest), **changed)))
@@ -261,10 +261,10 @@ registry.write_text(json.dumps({'id':'bad', 'subscription':{'url':'https://1.1.1
 bad = json.loads(broker('review', str(registry)))
 broker('register', str(registry), '--digest', bad['digest'], '--previous', 'none')
 select_registered('bad', okay=False)
-assert Path('/var/lib/clash-source/selected').resolve().name == 'fixture'
+assert Path('/var/lib/mihomo-source/selected').resolve().name == 'fixture'
 for identity in ('second', 'third', 'bad', 'rejected'):
     broker('revoke', identity)
-assert Path('/var/lib/clash-source/sources/fixture/approved/settled.json').exists()
+assert Path('/var/lib/mihomo-source/sources/fixture/approved/settled.json').exists()
 source['proxies'][0]['server'] = '8.8.8.8'
 broker('refresh')
 stage.stage(st, str(gui/'clash-verge.yaml'), validate)
@@ -276,7 +276,7 @@ stage.stage(st, str(gui/'clash-verge.yaml'), validate)
 assert (state/'authorized-config').read_text().strip() != baseline
 approved = stage.read_record(state / 'profile-refresh.json')
 assert approved['last_auto_approval']['categories'] == {'node_identity': 1} and approved['previous_digest'] == baseline
-assert not Path('/var/lib/clash-source/selected/approval.json').exists()
+assert not Path('/var/lib/mihomo-source/selected/approval.json').exists()
 # A fresh runtime must recover the last settled baseline, not trust the newest
 # downloaded or merely staged generation after a reboot.
 shutil.rmtree(runtime); runtime.mkdir()

@@ -106,7 +106,7 @@ in
       wantedBy = [ "multi-user.target" ];
       requires = [ "nftables.service" ];
       after = [ "nftables.service" ];
-      before = [ "clash-verge.service" "clash-network-observer.service" ];
+      before = [ "mihomo.service" "clash-network-observer.service" ];
       restartTriggers = [ settings policy ];
       serviceConfig = {
         Type = "oneshot";

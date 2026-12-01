@@ -2,8 +2,8 @@
   imports = [
     # Folders
     ./agent-skills
-    ./clash
     ./gnome
+    ./mihomo
     ./niri
 
     # Files
@@ -12,4 +12,3 @@
     ./theme.nix
   ];
 }
-

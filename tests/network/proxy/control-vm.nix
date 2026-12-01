@@ -1,10 +1,10 @@
-{ pkgs, clashPackage, restricted ? false, strictDns ? false, ech ? null, targetPolicy ? false, guests ? false, uniformProxy ? false, refresh ? false, hermesContainers ? false, managedSources ? false, assurance ? false, routing ? false, guiControls ? false, guiPkgs ? pkgs, egressBrowser ? null, evidenceIdentity ? {}, ipTunnelRelay ? null, arpProtection ? false, recoveryOnly ? false }:
+{ pkgs, runtime, restricted ? false, strictDns ? false, ech ? null, targetPolicy ? false, guests ? false, uniformProxy ? false, refresh ? false, hermesContainers ? false, managedSources ? false, assurance ? false, routing ? false, egressBrowser ? null, evidenceIdentity ? {}, ipTunnelRelay ? null, arpProtection ? false, recoveryOnly ? false }:
 
 let
-  desktop = clashPackage.desktopIdentity;
+  desktop = runtime.desktopIdentity;
   desktopRuntime = "/run/user/${toString desktop.uid}";
   ipTunnel = ipTunnelRelay != null;
-  dataplane = !(refresh || restricted || strictDns || targetPolicy || guests || uniformProxy || managedSources || assurance || guiControls || ech != null || arpProtection);
+  dataplane = !(refresh || restricted || strictDns || targetPolicy || guests || uniformProxy || managedSources || assurance || ech != null || arpProtection);
   fixturePython = pkgs.python3.withPackages (p: [ p.pyyaml ] ++ pkgs.lib.optional assurance p.dnspython);
   maskSupervisor = "mkdir -p /run/systemd/system.control; ln -s /dev/null /run/systemd/system.control/proxy-mode.service; systemctl daemon-reload; systemctl stop proxy-mode.service; test $(systemctl show -p LoadState --value proxy-mode.service) = masked";
   unmaskSupervisor = "unlink /run/systemd/system.control/proxy-mode.service; systemctl daemon-reload";
@@ -26,7 +26,7 @@ let
 
 in
 pkgs.testers.runNixOSTest {
-  name = if recoveryOnly then "proxy-routing-recovery" else if arpProtection then "proxy-arp-protection" else if ipTunnel then "proxy-ip-tunnel" else if guiControls then "proxy-gui-controls" else if routing then "proxy-runtime-routing" else if assurance then "proxy-authorization-and-dnssec" else if managedSources then "managed-core-namespace" else if hermesContainers then "hermes-container-network" else if refresh then "managed-profile-refresh" else if uniformProxy then (if ech != null then "browser-ech-uniform" else "proxy-uniform-policy") else if guests then "guest-trust-layers" else if targetPolicy then "proxy-target-authorization" else if ech != null then "browser-ech" else if strictDns then "strict-dns-policy" else if restricted then "restricted-egress-core" else "proxy-control-privileges";
+  name = if recoveryOnly then "proxy-routing-recovery" else if arpProtection then "proxy-arp-protection" else if ipTunnel then "proxy-ip-tunnel" else if routing then "proxy-runtime-routing" else if assurance then "proxy-authorization-and-dnssec" else if managedSources then "managed-core-namespace" else if hermesContainers then "hermes-container-network" else if refresh then "managed-profile-refresh" else if uniformProxy then (if ech != null then "browser-ech-uniform" else "proxy-uniform-policy") else if guests then "guest-trust-layers" else if targetPolicy then "proxy-target-authorization" else if ech != null then "browser-ech" else if strictDns then "strict-dns-policy" else if restricted then "restricted-egress-core" else "proxy-control-privileges";
   node.pkgs = pkgs.lib.mkForce (pkgs.extend (_final: prev: { unstable = prev; }));
   nodes.machine = { config, lib, pkgs, ... }: {
     imports = [
@@ -70,14 +70,14 @@ pkgs.testers.runNixOSTest {
       ../../../system/config/network/firewall/verify.nix
       ../../../system/programs/gost
       ../../../system/config/network/diagnostics
-      ../../../system/programs/clash/service
+      ../../../system/programs/mihomo
     ] ++ lib.optional assurance (import ../dns/assurance-config.nix {
       inherit sourceTls;
       localProbeAnswers = !recoveryOnly;
     })
       ++ lib.optional guests ../guests/guest-config.nix
       ++ lib.optional hermesContainers ../guests/hermes-container-config.nix
-      ++ lib.optional (ech != null || guiControls || egressBrowser != null) ../../home/firefox/firefox-desktop.nix;
+      ++ lib.optional (ech != null || egressBrowser != null) ../../home/firefox/firefox-desktop.nix;
     my.machine.desktopUser = desktop.name;
     users.users.${desktop.name} = { isNormalUser = true; inherit (desktop) uid home; };
     _module.args.desktopTestUser = desktop.name;
@@ -91,12 +91,8 @@ pkgs.testers.runNixOSTest {
     users.groups.dhcpcd = { };
     users.users.dhcpcd = { isSystemUser = true; group = "dhcpcd"; };
 
-    programs.clash-verge = {
-      enable = true;
-      serviceMode = true;
-      group = "clash-verge-control";
-      package = clashPackage;
-    };
+    my.proxy.managedCore = lib.mkForce runtime.managedCore;
+    my.proxy.legacyProfileDirectory = lib.mkIf (!managedSources) desktop.guiData;
 
     my.proxy.profileRefreshPolicy = if refresh || managedSources then "auto" else "strict";
     my.proxy.authorizationLeaseSeconds = lib.mkIf ((managedSources && !assurance) || arpProtection) 60;
@@ -142,7 +138,7 @@ pkgs.testers.runNixOSTest {
     my.proxy.subscriptionTrust = lib.mkIf managedSources "fixed";
     my.proxy.remoteOnlyCatchAll = managedSources;
     my.proxy.nodeProbeUrls = [ "http://node.fixture.example:8080/" ];
-    my.proxy.delayTestUrl = lib.mkIf guiControls "https://source.fixture.example:17443/speed?policy=root";
+
     my.proxy.tunProbeName = "tun.fixture.example";
     my.proxy.subscriptionAuditProtectedRoutes."tun.fixture.example" = lib.mkIf (!uniformProxy && !managedSources) "direct";
     my.proxy.healthBudgetSeconds = lib.mkIf assurance 18;
@@ -224,8 +220,8 @@ pkgs.testers.runNixOSTest {
     };
 
     environment.etc."netsec-managed.json" = lib.mkIf managedSources {
-      text = builtins.toJSON { tls = sourceTls; inherit routing ipTunnel; egress = egressBrowser != null; stage = ../../../system/programs/clash/service/clash-verge-stage.py;
-        stageSettings = clashPackage.stageSettings; launcher = "${clashPackage}/bin/verge-mihomo"; };
+      text = builtins.toJSON { tls = sourceTls; inherit routing ipTunnel; egress = egressBrowser != null; stage = ../../../system/programs/mihomo/service/clash-verge-stage.py;
+        stageSettings = config.my.proxy.stageSettings; launcher = config.my.proxy.coreLauncher; };
     };
 
     environment.etc."netsec-routing.py" = lib.mkIf routing { source = ./routing_fixture.py; };
@@ -238,16 +234,6 @@ pkgs.testers.runNixOSTest {
       } // lib.optionalAttrs (egressBrowser != null) {
         browser = { package = egressBrowser; settings = egressBrowser.netsec.settings; };
       });
-    };
-
-    environment.etc."netsec-gui-webdriver.py" = lib.mkIf guiControls { source = ./gui_webdriver.py; };
-    environment.etc."netsec-gui-webdriver.json" = lib.mkIf guiControls {
-      text = builtins.toJSON {
-        package = clashPackage;
-        webdriver = "${guiPkgs.webkitgtk_4_1}/bin/WebKitWebDriver";
-        gsettings = "${guiPkgs.glib.bin}/bin/gsettings";
-        schemas = "${guiPkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${guiPkgs.gsettings-desktop-schemas.name}/glib-2.0/schemas";
-      };
     };
 
     users.users.routing-guest = lib.mkIf (routing || assurance) {
@@ -276,8 +262,8 @@ pkgs.testers.runNixOSTest {
 
     environment.etc."network-benchmark.py".source = ../../../scripts/network-benchmark.py;
     environment.etc."netsec-target.py" = lib.mkIf targetPolicy { source = ./target_fixture.py; };
-    environment.etc."netsec-launcher".text = "${clashPackage}/bin/verge-mihomo";
-    environment.etc."netsec-core".text = "${clashPackage.managedCore}/bin/mihomo";
+    environment.etc."netsec-launcher".text = "${config.my.proxy.coreLauncher}";
+    environment.etc."netsec-core".text = "${runtime.managedCore}/bin/mihomo";
     environment.etc."netsec-firefox-driver.py" = lib.mkIf (ech != null || egressBrowser != null) { source = ../../home/firefox/firefox_driver.py; };
     environment.etc."netsec-ech.py" = lib.mkIf (ech != null) { source = ../../home/firefox/test_ech.py; };
 
@@ -296,8 +282,7 @@ pkgs.testers.runNixOSTest {
       ++ lib.optionals ipTunnel [ pkgs.wireguard-tools pkgs.iputils pkgs.tcpdump ipTunnelRelay ]
       ++ lib.optional arpProtection pkgs.iputils
       ++ lib.optionals dataplane [ pkgs.conntrack-tools ];
-    virtualisation.cores = lib.mkIf guiControls 4;
-    virtualisation.memorySize = if guiControls || egressBrowser != null then 4096 else if ech != null then 3072 else if managedSources then 2048 else 1024;
+    virtualisation.memorySize = if egressBrowser != null then 4096 else if ech != null then 3072 else if managedSources then 2048 else 1024;
   };
 
   testScript = ''
@@ -319,7 +304,7 @@ pkgs.testers.runNixOSTest {
         except Exception:
             print(machine.execute("proxy-control status proxy; cat /run/netsec/state.json /run/gost-relay/state.json /run/dns-policy/state.json; journalctl -u nftables-verify --no-pager -n 30"))
             print(machine.execute("python3 /etc/netsec-core-network.py diagnose"))
-            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/health.json; journalctl -u clash-verge -u proxy-mode --no-pager -n 40; cat /run/clash-verge-rev/validator.log; find /var/lib/clash-verge-service -name '*.log' -exec tail -n 40 {} +"))
+            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/health.json; journalctl -u mihomo -u proxy-mode --no-pager -n 40; cat /run/clash-verge-rev/validator.log; true"))
             raise
 
     ${if routing then "machine.start(allow_reboot=True)" else "start_all()"}
@@ -499,18 +484,11 @@ pkgs.testers.runNixOSTest {
     machine.succeed("python3 -u /etc/netsec-assurance.py dns-handoff-start", timeout=55)
     ''}
     try:
-        ${if guiControls then ''
-        print(machine.succeed("python3 -u /etc/netsec-routing.py cold-start", timeout=130))
-        '' else ''
         machine.succeed("proxy-control on")
-        ''}
     except Exception:
-        print(machine.execute("journalctl -u clash-verge -u proxy-mode --no-pager -n 60; cat /run/proxy-mode/preflight.log /run/clash-verge-rev/validator.log 2>/dev/null"))
-        ${pkgs.lib.optionalString guiControls ''
-        print(machine.execute("tail -n 50 /var/lib/clash-verge-service/logs/service_latest.log; cat /run/proxy-mode/profile-refresh.json /var/lib/clash-source/selected/status.json 2>/dev/null"))
-        ''}
+        print(machine.execute("journalctl -u mihomo -u proxy-mode --no-pager -n 60; cat /run/proxy-mode/preflight.log /run/clash-verge-rev/validator.log 2>/dev/null"))
         raise
-    machine.wait_for_file("/run/clash-verge-rev/service.sock")
+    machine.wait_for_file("/run/clash-verge-rev/core/mihomo.sock")
     machine.succeed("python3 /etc/netsec-control.py start")
     ${pkgs.lib.optionalString (assurance && !routing) ''
     with subtest("DNS handoff prevents the old A resolver from sending or answering in B"):
@@ -551,15 +529,15 @@ pkgs.testers.runNixOSTest {
             machine.succeed(f"ip -{family} route del {prefix} dev ens1")
             wait_proxy()
     with subtest("physical address renewal refreshes namespace transports without a new import grant"):
-        previous_core = machine.succeed("pgrep -u clash-core -f '/[.]verge-mihomo-wrapped'").strip()
+        previous_core = machine.succeed("pgrep -u clash-core -f '/bin/mihomo'").strip()
         # Removing the last address also removes the gateway route. Model the
         # complete DHCP renewal, including its replacement default route.
         machine.succeed("ip addr del 100.67.0.2/24 dev ens1; ip addr add 100.67.0.3/24 dev ens1; ip route replace default via 100.67.0.1 dev ens1 metric 1")
-        machine.wait_until_succeeds(f"test $(pgrep -u clash-core -f '/[.]verge-mihomo-wrapped') != {previous_core}", timeout=35)
+        machine.wait_until_succeeds(f"test $(pgrep -u clash-core -f '/bin/mihomo') != {previous_core}", timeout=35)
         wait_proxy()
-        changed_core = machine.succeed("pgrep -u clash-core -f '/[.]verge-mihomo-wrapped'").strip()
+        changed_core = machine.succeed("pgrep -u clash-core -f '/bin/mihomo'").strip()
         machine.succeed("ip addr del 100.67.0.3/24 dev ens1; ip addr add 100.67.0.2/24 dev ens1; ip route replace default via 100.67.0.1 dev ens1 metric 1")
-        machine.wait_until_succeeds(f"test $(pgrep -u clash-core -f '/[.]verge-mihomo-wrapped') != {changed_core}", timeout=35)
+        machine.wait_until_succeeds(f"test $(pgrep -u clash-core -f '/bin/mihomo') != {changed_core}", timeout=35)
         wait_proxy()
     with subtest("missing physical default routes cannot reflect core transports back into the namespace"):
         # Isolate the routing/fallback contract from the separately tested
@@ -589,16 +567,16 @@ pkgs.testers.runNixOSTest {
         machine.succeed("python3 /etc/netsec-core-network.py lost-peer", timeout=40)
         machine.wait_until_succeeds("jq -e '.mode == \"blocked\"' /run/proxy-mode/state.json", timeout=45)
         machine.succeed("proxy-control on")
-        machine.wait_for_file("/run/clash-verge-rev/service.sock")
+        machine.wait_for_file("/run/clash-verge-rev/core/mihomo.sock")
         machine.succeed("python3 /etc/netsec-control.py start")
         wait_proxy()
         machine.fail("ip netns exec lf-clash-core nft list table inet namespace_sentinel")
     with subtest("the real resume hook renews core transports without importing a new profile"):
-        before_sleep = machine.succeed("pgrep -u clash-core -f '/[.]verge-mihomo-wrapped'").strip()
+        before_sleep = machine.succeed("pgrep -u clash-core -f '/bin/mihomo'").strip()
         machine.succeed("systemctl start namespace-sleep-hold.service; test -e /run/dns-policy/sleeping")
         machine.succeed("systemctl stop namespace-sleep-hold.service")
         machine.wait_until_succeeds("test ! -e /run/dns-policy/sleeping")
-        machine.wait_until_succeeds(f"test $(pgrep -u clash-core -f '/[.]verge-mihomo-wrapped') != {before_sleep}", timeout=35)
+        machine.wait_until_succeeds(f"test $(pgrep -u clash-core -f '/bin/mihomo') != {before_sleep}", timeout=35)
         wait_proxy()
     ''}
     machine.succeed("setpriv --reuid=${toString desktop.uid} --clear-groups proxy-status --json | jq -e '(.ready | type) == \"boolean\" and .mode == \"proxy\"'")
@@ -616,7 +594,7 @@ pkgs.testers.runNixOSTest {
             print(machine.succeed("python3 -u /etc/netsec-managed.py switch", timeout=240))
             wait_proxy()
         except Exception:
-            print(machine.execute("journalctl -u clash-strict -u clash-source-select -u clash-source-download -u clash-source-apply -u clash-source-refresh --no-pager -n 60"))
+            print(machine.execute("journalctl -u clash-strict -u clash-source-download -u clash-source-apply -u clash-source-refresh --no-pager -n 60"))
             raise
     with subtest("source revocation uses effective authority and a checked C transaction"):
         try:
@@ -625,16 +603,16 @@ pkgs.testers.runNixOSTest {
             machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = direct", timeout=45)
             print(machine.succeed("python3 -u /etc/netsec-managed.py revoke-direct", timeout=35))
         except Exception:
-            print(machine.execute("journalctl -u clash-source-revoke -u clash-source-apply -u clash-verge -u proxy-mode --no-pager -n 100"))
+            print(machine.execute("journalctl -u clash-source-revoke -u clash-source-apply -u mihomo -u proxy-mode --no-pager -n 100"))
             raise
     ''}
     ${pkgs.lib.optionalString hermesContainers ''
     machine.succeed("python3 /etc/hermes-container.py B", timeout=90)
-    machine.succeed("systemctl stop clash-verge.service")
+    machine.succeed("systemctl stop mihomo.service")
     machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = blocked", timeout=45)
     machine.succeed("python3 /etc/hermes-container.py C", timeout=90)
-    machine.succeed("systemctl start clash-verge.service")
-    machine.wait_for_file("/run/clash-verge-rev/service.sock")
+    machine.succeed("systemctl start mihomo.service")
+    machine.wait_for_file("/run/clash-verge-rev/core/mihomo.sock")
     machine.succeed("python3 /etc/netsec-control.py start")
     wait_proxy()
     machine.succeed("python3 /etc/hermes-container.py B", timeout=90)
@@ -660,7 +638,7 @@ pkgs.testers.runNixOSTest {
         try:
             print(machine.succeed("python3 -u /etc/netsec-ip-tunnel.py check", timeout=420))
         except Exception:
-            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/health.json /run/clash-verge-rev/validator.log 2>/dev/null || true; ip rule; ip -6 rule; wg show; nft list table inet lf_routing; journalctl -u proxy-mode -u clash-verge -u nftables-verify -n 60"))
+            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/health.json /run/clash-verge-rev/validator.log 2>/dev/null || true; ip rule; ip -6 rule; wg show; nft list table inet lf_routing; journalctl -u proxy-mode -u mihomo -u nftables-verify -n 60"))
             print(machine.execute("ip -4 route get 9.9.9.99 ipproto icmp; ip -6 route get 2606:4700:1111::99 ipproto ipv6-icmp; ping -4 -c 1 -w 2 -m 1279655953 -I 172.31.77.2 9.9.9.99 || true; ping -6 -c 1 -w 2 -m 1279655953 -I fd42:77::2 2606:4700:1111::99 || true"))
             print(machine.execute("for location in uplink peer target; do tcpdump -nn -r /tmp/ip-tunnel-evidence/$location.pcap 'icmp or icmp6' 2>/dev/null | tail -16; done"))
             raise
@@ -686,11 +664,11 @@ pkgs.testers.runNixOSTest {
             machine.copy_from_vm("/tmp/egress-evidence")
     ''}
     ${pkgs.lib.optionalString (!recoveryOnly) ''
-    with subtest("${if guiControls then "GUI controls and root routing ownership" else "root routing transactions, exact outer transports and proxied real DNS"}"):
+    with subtest("root routing transactions, exact outer transports and proxied real DNS"):
         try:
             print(machine.succeed("python3 -u /etc/netsec-routing.py check", timeout=1200))
         except Exception:
-            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/routing.json /run/proxy-mode/health.json /run/proxy-mode/routing-firewall.json 2>/dev/null || true; journalctl -u proxy-mode -u clash-verge -u proxy-real-dns -u clash-real-dns --no-pager -n 70; nft -j list table inet lf_routing"))
+            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/routing.json /run/proxy-mode/health.json /run/proxy-mode/routing-firewall.json 2>/dev/null || true; journalctl -u proxy-mode -u mihomo -u proxy-real-dns -u clash-real-dns --no-pager -n 70; nft -j list table inet lf_routing"))
             raise
     ''}
     ${pkgs.lib.optionalString recoveryOnly ''
@@ -698,10 +676,10 @@ pkgs.testers.runNixOSTest {
         try:
             print(machine.succeed("python3 -u /etc/netsec-routing.py cached-recovery", timeout=680))
         except Exception:
-            print(machine.execute("cat /run/proxy-mode/{state,routing,health,health-observations,profile-refresh,source-fetch}.json; journalctl -u proxy-mode -u clash-verge --no-pager -n 60"))
+            print(machine.execute("cat /run/proxy-mode/{state,routing,health,health-observations,profile-refresh,source-fetch}.json; journalctl -u proxy-mode -u mihomo --no-pager -n 60"))
             raise
     with subtest("explicit off restores direct egress while the encrypted validator is stalled"):
-        machine.succeed("systemctl stop clash-verge.service")
+        machine.succeed("systemctl stop mihomo.service")
         machine.wait_until_succeeds("grep -qx blocked /run/proxy-mode/status")
         direct_http = "setpriv --reuid=${toString desktop.uid} --clear-groups curl --noproxy '*' -fsS --max-time 3 http://203.0.113.10:8080/ >/dev/null"
         machine.fail(direct_http)
@@ -736,7 +714,7 @@ pkgs.testers.runNixOSTest {
             # All data in this VM is synthetic. Retain authority, process and
             # private launcher evidence when recovery fails, before teardown.
             print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/health.json /run/proxy-mode/profile-refresh.json /run/proxy-mode/profile-refresh-restart.json"))
-            print(machine.execute("tail -n 100 /var/lib/clash-verge-service/logs/service_latest.log"))
+            print(machine.execute("journalctl -u mihomo --no-pager -n 100"))
             print(machine.execute("ps -eo pid,ppid,stat,wchan:32,args"))
             raise
         wait_proxy()
@@ -756,7 +734,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("setpriv --reuid=${toString desktop.uid} --clear-groups python3 /etc/network-benchmark.py measure --url http://203.0.113.10:18094 --proxy http://127.0.0.1:33332 --samples 10 >/tmp/baseline-http-proxy.json")
         machine.copy_from_vm("/tmp/baseline-tun.json")
         machine.copy_from_vm("/tmp/baseline-http-proxy.json")
-        machine.succeed("python3 /etc/network-benchmark.py snapshot --tool ${../../../system/programs/clash/service/clash-verge-stage.py} >/tmp/baseline-snapshot.json")
+        machine.succeed("python3 /etc/network-benchmark.py snapshot --tool ${../../../system/programs/mihomo/service/clash-verge-stage.py} >/tmp/baseline-snapshot.json")
         machine.copy_from_vm("/tmp/baseline-snapshot.json")
         machine.succeed("proxy-inspect --sample-seconds 5 >/tmp/baseline-services.json")
         machine.copy_from_vm("/tmp/baseline-services.json")
@@ -868,10 +846,10 @@ pkgs.testers.runNixOSTest {
     ''}
     ${pkgs.lib.optionalString targetPolicy ''
     machine.succeed("python3 /etc/netsec-target.py check")
-    machine.succeed("systemctl stop clash-verge.service")
+    machine.succeed("systemctl stop mihomo.service")
     machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = blocked")
     machine.fail("setpriv --reuid=${toString desktop.uid} --clear-groups curl --noproxy \"\" -x http://127.0.0.1:33332 -fsS --max-time 2 http://127.0.0.1:18081/")
-    machine.succeed("systemctl start clash-verge.service")
+    machine.succeed("systemctl start mihomo.service")
     wait_proxy()
     ''}
     # Same suffix/exception rules at dnsmasq, direct core DNS and HTTP proxy
@@ -921,10 +899,10 @@ pkgs.testers.runNixOSTest {
     except Exception:
         print(machine.execute("cat /run/netsec-ech/events.jsonl; tail -n 40 /run/netsec-ech/dns.log; tail -n 40 /tmp/ech-firefox-*.log"))
         raise
-    machine.succeed("systemctl stop clash-verge.service")
+    machine.succeed("systemctl stop mihomo.service")
     machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = blocked")
     machine.fail("setpriv --reuid=${desktop.name} --regid=users --init-groups ${ech.transparent}/bin/firefox --check")
-    machine.succeed("systemctl start clash-verge.service")
+    machine.succeed("systemctl start mihomo.service")
     wait_proxy()
     ''}
     # The production TUN must preserve Tailscale's pre-existing bypass route
@@ -948,7 +926,7 @@ pkgs.testers.runNixOSTest {
         # Keep the real core and its TUN FD alive. Hiding the configured name
         # isolates missing-interface handling from the existing core-gone case.
         # SIGSTOP prevents the core racing our deliberate link manipulation.
-        core_pid = machine.succeed("pgrep -u clash-core -f '/[.]verge-mihomo-wrapped'").strip()
+        core_pid = machine.succeed("pgrep -u clash-core -f '/bin/mihomo'").strip()
         assert core_pid.isdigit(), core_pid
         machine.succeed("systemd-run --unit=tun-loss-http6 ip netns exec outside ${pkgs.python3}/bin/python3 /etc/netsec-integration.py http6")
         try:
@@ -978,10 +956,10 @@ pkgs.testers.runNixOSTest {
             machine.succeed(f"ip -n lf-clash-core link set dev lost-tun name Mihomo; ip -n lf-clash-core link set dev Mihomo up; kill -CONT {core_pid}")
         # Link-down removes kernel routes. Renaming/up alone is insufficient;
         # retain C until the production helper rebuilds the core's TUN/routes.
-        machine.succeed("jq -e '.mode == \"blocked\"' /run/proxy-mode/state.json; systemctl restart clash-verge.service", timeout=45)
+        machine.succeed("jq -e '.mode == \"blocked\"' /run/proxy-mode/state.json; systemctl restart mihomo.service", timeout=45)
         wait_proxy()
         machine.succeed("grep -qx proxy /run/proxy-mode/intent")
-        assert machine.succeed("pgrep -u clash-core -f '/[.]verge-mihomo-wrapped'").strip() != core_pid
+        assert machine.succeed("pgrep -u clash-core -f '/bin/mihomo'").strip() != core_pid
         # A restarted core may allocate a fresh fake-IP for the same domain.
         for command in tun_loss_requests():
             machine.succeed(command + " >/dev/null")
@@ -989,7 +967,7 @@ pkgs.testers.runNixOSTest {
     ''}
     # Force a guarded recovery; the DNS/TUN probe and response sockets are now
     # owned by the actual service UID, never an independently tested setpriv.
-    machine.succeed("${clashPackage.managedCore}/bin/mihomo -v; systemctl reload nftables.service")
+    machine.succeed("${runtime.managedCore}/bin/mihomo -v; systemctl reload nftables.service")
     wait_proxy()
 
     # Migration starts supervision again. Hold its guarded C policy explicitly
@@ -1025,7 +1003,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("systemctl start proxy-mode.service")
     wait_proxy()
 
-    machine.succeed("systemctl restart clash-verge.service")
+    machine.succeed("systemctl restart mihomo.service")
     wait_proxy()
     machine.succeed("proxy-control off")
     machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = direct", timeout=45)

@@ -90,7 +90,7 @@ def selection(settings):
 def binding(settings):
     record, stale = selection(settings)
     if stale:
-        raise StalePolicy('routing policy changed; run clash-rules to recover')
+        raise StalePolicy('routing policy changed; run mihomo-routing rules to recover')
     return record
 
 
@@ -157,7 +157,7 @@ def begin(settings, target, egress_id=None, prepared=None):
     with transition_locks(settings) as source_settings:
         current, stale = selection(settings)
         if stale and target != 'rules':
-            raise StalePolicy('routing policy changed; run clash-rules to recover')
+            raise StalePolicy('routing policy changed; run mihomo-routing rules to recover')
         stage = module(settings['stage_tool'], 'routing_stage')
         if prepared is not None:
             if stale or target != current['routing_requested'] or egress_id is not None:
@@ -216,7 +216,7 @@ def recover(settings):
         target = record['routing_requested']
         if stale:
             if record['routing_policy_digest'] != sha(Path(settings['policies'][target]).read_bytes()):
-                raise StalePolicy('routing policy changed; run clash-rules to recover')
+                raise StalePolicy('routing policy changed; run mihomo-routing rules to recover')
             activate(settings, target)
         if record['routing_phase'] == 'preparing':
             for name in ('authorize-window', 'authorized-config', 'config-digest', 'effective-config-sha256',
@@ -535,7 +535,7 @@ if __name__ == '__main__':
             'source requires pinned public endpoints': 'pinned-endpoints-required',
             'original Rule data is unavailable': 'original-rules-unavailable',
             'routing authority is missing or inconsistent': 'routing-authority-invalid',
-            'routing policy changed; run clash-rules to recover': 'routing-policy-changed (run clash-rules)',
+            'routing policy changed; run mihomo-routing rules to recover': 'routing-policy-changed (run clash-rules)',
             'routing firewall differs from the declared transport boundary': 'routing-firewall-drift',
             'routing requires a complete current health proof': 'complete-health-proof-required',
         }

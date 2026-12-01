@@ -2,146 +2,72 @@
 
 [English](../operations.md) | 简体中文 | [文档目录](README_CN.md)
 
-## GUI 控制权限
+## WebUI 与本机授权
 
-Clash Verge GUI 直接用 Nixpkgs 的上游构建，独立编译的 Rust 后台服务则打上了本地补丁。首页、设置页、托盘菜单和快捷键里的 System Proxy、TUN 和核心模式按钮都还能点、也会写入 GUI 本地偏好，但在碰到底层系统或受管核心前会被静默丢弃：
+在本机终端运行 `mihomo-ui`；有图形环境时会自动打开浏览器，未自动打开时复制终端显示的本机地址并输入一次性配对码。`mihomo-on` 会请求管理员授权启动代理，并显示同一个管理入口；只用终端时运行 `mihomo-on --no-ui`。HTTP 服务空闲后关闭。Niri 由 Noctalia、GNOME 由 GNOME Shell 弹出系统认证窗口，管理员凭据在该窗口输入。概览会显示 `rules` 下最后一条 `MATCH` 规则所选组的当前节点和延迟，以及 `proxy-only` 下的固定出口。关闭网页后当前系统模式继续生效。
 
-- **启动 shim**：System Proxy、PAC 和代理守护调用在启动时被换成只丢弃写入的 shim；私有挂载命名空间遮蔽绝对 helper 路径（以内存 GSettings 后端和 KDE 5 helper 名称作后备），确保启动和退出清理都不改系统代理设置。
-- **控制器策略**：对 `mode`、`tun` 的 `PATCH /configs` 和 `PUT /configs` 重载都返回 `204` 但不应用，其余配置写操作、禁用规则、升级和重启一律返回 `403`。
-- **调用者身份**：helper 按内核 Unix peer 凭据认人，GUI 的停止/重启请求动不了受管核心，受控来源只能由 root 启动。
-- **受管解析器**：最终校验前把核心模式钉死为 `rule`，并用 root 策略覆盖整段 `tun`，所以本地偏好既改不了实际状态，也不会让重启因校验失败而卡住。
-
-GUI 界面里显示的只是它自己的本地偏好，实际状态以控制器、`proxy-status` 或受管核心为准（策略缺失或损坏也不会开放 GUI 写权限）。受管组内选节点、关连接、测速、状态读取和看日志都照常可用。切换系统路由子模式请用 `clash-rules` 或 `clash-proxy-only`——两者渲染出来的核心设置都是 `mode: rule`，所以 GUI 上的 Rule 只代表核心在跑规则表，不代表当前是哪个路由子模式（具体看 `proxy-status`）。
+“设置”页可以切换 **谷地黄 / 武陵青** 两套强调色、**亮色 / 暗色** 外观，以及 **中文 / English** 界面文案。偏好写入 `$XDG_STATE_HOME/mihomo-ui/preferences.json`（未设置时回退到 `~/.local/state/mihomo-ui/`，再回退到运行时目录），文件权限为 `0600`；默认是谷地黄、亮色、中文。设置页底部有“重新加载界面”按钮；只更新静态界面时，后台服务会从当前系统配置重新读取资源，无需重启。若 `console.py` 本身变更，服务会在检测到当前系统配置后退出，重新运行 `mihomo-ui` 即可；新版会替换仍在提供旧 Nix store 资源的后台服务。
 
 ## 来源登记
 
-私有来源清单存在 Sops 加密的 [system/secrets/proxy.yaml](../../system/secrets/proxy.yaml) 里，激活时渲染成 root 私有的 `/run/secrets/proxy_source`（权限 `0400`）。在 Sops 编辑器中，`proxy_source` 是一个包含 `sources` 数组的 JSON 字符串：
-
-```yaml
-proxy_source: |-
-  {
-    "sources": [
-      {
-        "id": "primary",
-        "subscription": {"url": "https://subscription-a.example.invalid/config"},
-        "providers": {}
-      },
-      {
-        "id": "secondary",
-        "subscription": {"url": "https://subscription-b.example.invalid/config"},
-        "providers": {}
-      }
-    ]
-  }
-```
-
-每个来源有一条主 `subscription` 和可选的 HTTP `providers`（新增订阅要配独立 ID，同一来源内的 provider 须匹配订阅声明的名称和 URL）。端点可选字段包括最多四个精确 HTTPS `redirects` 和 `user-agent`（默认 `clash.meta`）；`"gui-profile":"REMOTE_PROFILE_UID"` 则把 Verge 本地 `profiles.yaml` 里的精确 UID 映射过来，用来授权选择来源而不导入 GUI 的 URL 或 YAML。
+订阅 URL、凭据与已接受快照保存在 root 私有的 `/persist/var/lib/mihomo-source`。升级会从旧本机目录迁移已登记订阅。新订阅可以在 WebUI 粘贴，也可以用终端导入。
 
 ### 添加与切换来源
 
-运行 `sops edit system/secrets/proxy.yaml`，在 `sources` 里追加一条带唯一 ID 的记录（清单支持 1–256 条），重建部署后再添加来源：
-
 ```sh
-sudo nixos-rebuild switch --flake .#lfour
-sudo clash-source add SOURCE_ID
+mihomo-source import SOURCE_ID
+mihomo-source list
+mihomo-source use SOURCE_ID
+mihomo-source refresh
 ```
 
-核对终端打出来的 `digest` 和 `previous` 版本确认无误后输入 `yes`（broker 只登记这一条并复核期间定义和历史版本没变；URL 和凭据始终保密）。`add` 会用无特权 worker 下载、选中该来源并等待现有 verifier：处于 **A** 时通过受保护启动事务请求代理；处于 **B** 时沿用当前路由策略，不用另跑 `clash-on` 或 `clash-rules`（在 **A** 或 **B** 下的显式命令会跳过自动更新的 90 秒稳定期立刻执行；若当前在 **C**，先恢复 **B** 或切到 **A** 再下载）。
+导入或撤销来源需要系统授权，终端输入 URL 时关闭回显。切换和刷新已登记来源沿用网页的校验。在 **A**，选择来源为下次启用做准备。在 **B**，候选通过审核后按当前路由策略应用。在 **C**，可先选已登记来源，再显式恢复。校验期间，请求来源和活动来源可能不同。
 
-终端最后会输出 `requested_source`、`active_source`、`result` 和 `reason`（`accepted` 退出 `0`，拒绝、回退、回滚或验证超时退出非零）。即使验证过了也仍要走完正常健康观察期，可用 `proxy-status` 查看 `Active source` 和 `Dropped leaves`（发生回退时，活动来源可能与请求的来源不同）。
-
-想对已登记来源直接拉取、选中并验证，跑 `sudo clash-source use SOURCE_ID`（加 `--revision REVIEWED_DIGEST` 可强制核对版本；下载失败保留原选择，在 `proxy-only` 下候选仍须包含已选固定出口，想换出口先在 `rules` 接受更新再选新出口）。底层命令 `review FILE --id SOURCE_ID` 和 `register FILE --id SOURCE_ID --digest REVIEWED_DIGEST --previous PREVIOUS_DIGEST` 也保留着（首次登记用 `none` 作上一修订；不带 `--id` 的 `review` 会列出清单，多条清单时 `register` 须指定 ID）。
-
-更新登记会让该来源的旧下载和批准失效：已跑着的核心保留原来源身份，已接受快照也保留原修订供审计比较，但重启或回滚必须用符合当前登记修订的快照（先下载并接受新修订再依赖离线启动；`sudo clash-source list` 可看选择、活动授权、修订、已接受摘要和本地验证结果）。从 Sops 清单删掉条目不会撤销本地登记，需要用 `sudo clash-source revoke SOURCE_ID`（可加 `--revision REVIEWED_DIGEST`）移除本地登记及排队任务和快照（撤销活动来源会进 **C**、清掉 **B** 租约并停核心；撤销非活动来源则不影响当前授权）。开启运行时路由且处于 **C** 时，可以先用 `sudo clash-source use SOURCE_ID --select-only` 选好替代来源，再用 `sudo proxy-control recover` 拉取恢复。
-
-`clash-source-select.path` 盯着 GUI 的 `profiles.yaml`，切到已映射 UID 就会请求对应来源（未知 profile 不动选择，改 GUI URL/YAML/脚本也不授新权限）。如果 GUI 选择和实际活动来源对不上，查一下这几个日志：
-
-```bash
-journalctl -u clash-source-select -u clash-source-download -u clash-source-apply
-```
-
-在 **A** 下发起 GUI 请求会下载并选中来源，留给下次 `clash-on` 用。
-
-`clash-source refresh` 只准备候选；想直接触发自动下载和应用流程可以启动 `clash-source-refresh.service`。显式跑 `clash-on` 时，有已接受快照就先用它启动并记一次待处理更新，等 **B** 在同一次启动、快照、策略和路由选择下持续健康 90 秒，协调器就会拉起下载（离开健康 **B** 重置计时，**C** 中继续排队，`clash-off` 则清空队列）。root timer 开机约两分钟后也会按期检查（哪怕关掉 GUI 照样跑；每轮最多试三次、间隔 15 秒、总超时 210 秒；若导入或回滚尚未收尾，候选按摘要排队等待应用）。启动 Verge 时，包装器会把已登记配置的 GUI URL 指向本机受控入口（已开着的旧窗口重开一次生效），点 Verge 的刷新按钮走同一队列，等候选生效或确认等价才返回成功；Verge 在 **B** 里用自己的定时器，关掉后由 root 读保存的间隔和自动更新开关（默认 30 分钟，设为 `0` 停用定时刷新）。
-
-只要当前快照依然获授权且完整、通过新鲜完整健康与就绪检查及所需 **B** 租约，被拒或未变化的候选就会让现核心和已有连接继续跑（当前授权失效或健康失败才走 **C** 恢复）。真正要切换时会先入 **C**，经 helper IPC 换核、重跑导入检查并等代理健康后再回 **B**。worker 失败分 `fetch`、`parse`、`render` 和 `pin-addresses`（`proxy-status` 的 `Subscription download` 会附带 DNS/TLS/连接/HTTP 失败分类、HTTP 状态码和等待应用状态；`Profile refresh` 给审计和健康结论；`Dropped leaves` 统计剔除数；`Leaf session sample` 报抽查到的认证拒绝和会话不可用）。过滤掉不安全的 TLS 节点后，解析失败和回环 IP 占位节点最多丢 `max(1, remaining_node_count // 5)` 个，非公网答案或非公网字面端点则直接拒掉候选（留住有效回退，没有回退就停在 **C**）。
+候选没有改变转发行为且现快照仍已授权并健康时，现有连接继续运行。配置变化时，系统先进入 **C** 再重启核心，并重新验证。失败时保留兼容且仍获授权的回退快照，或继续阻断。
 
 ### 恢复已登记来源
 
-启用运行时路由并在 **C** 中保留代理意图时，可以先尝试应用所选来源最近一次下载的候选：
+在阻断状态下选择已登记来源，再使用恢复操作。应用已经下载且兼容的候选沿用现行策略。在 **C** 下载新候选必须经过管理员确认，系统为下载分配有界恢复租约。维护时也可以运行：
 
 ```sh
 sudo proxy-control recover --cached
-```
-
-命令会在停核心前先检查本机下载（须不同于已接受快照且匹配当前登记修订和路由策略，同样要过内容审计和健康检查才进 **B**；不可用时命令和 `proxy-status` 会写明原因）。没有兼容缓存就抓一份新的：
-
-```sh
 sudo proxy-control recover
 ```
 
-两种操作期间，**C** 都继续阻断普通应用和访客的公网访问。专用解析器经认证 DoT 上游做本地 DNSSEC 验证，下载进程对登记的 HTTPS 端点用固定解析结果、校验 TLS 证书并只跟精确跳转，防火墙按服务身份、物理接口、源/目标地址和端口把恢复流量锁在 55 秒内核租约内（收到上行变更或休眠提前撤权）。下载失败会保持 **C** 并留住已接受基线；在 `proxy-only` 下下载内容还得包含已选固定出口（要换出口看下面流程；没开运行时路由的配置在 **A** 里走手动来源流程）。
-
 ### 只读查看订阅变化
 
-本机平时会自动导入正常节点轮换，想看看当前候选和已接受基线差在哪，跑：
-
-```sh
-clash-diff
-```
-
-命令通过 `sudo` 读本地快照，不下载、不写批准记录，在 **A**、**B**、**C** 下都不改网络模式。输出节点地址、端口、TLS 名称、分组和规则，同时隐藏认证值和嵌套传输参数（`clash-diff --json` 输出 JSON），纯粹用来排查，不是更新前提。
-
-`proxy-status` 的 `Profile refresh` 和 `Last auto approval` 分别展示刷新结果、审计分类计数以及上次自动批准的去重节点数和时间（`fallback` 代表候选被拒、沿用旧快照；`verifying` 代表正在等健康接受）。遇到结构阻断得去改来源内容或本地策略，别靠批准日常轮换硬过。用户通知 timer 每五分钟读一次本地文件，只把下载失败、导入被拒、回滚和健康失败合并成每轮一条 Noctalia 通知（固定分类，不含节点名、URL 或凭据；成功更新、恢复、审计警告、订阅年龄和 GUI 副本差异不弹窗）。
+用 `proxy-status --json` 检查已脱敏的下载、验证与回退结果。管理员可用 `mihomo-diff` 比较本地候选与已接受基线。命令只读本地数据，隐藏认证值。
 
 ### 门户登录
 
-需要过门户登录时，先显式切到 **A**（`clash-off`），再用实际字面 IP 跑 `firefox-portal http://192.168.1.1/`。它会拉起一个无扩展临时会话，背后是限死单 IP 80/443 端口、最多活 15 分钟的 relay（跳转到别的 IP 会失败，审阅后为新地址另开一次即可），关掉就清数据。日常 Firefox 可以留在 **A** 用，`firefox-identity` 则等恢复 **B** 再开。平时留好可离线启动的 generation 和登记密钥备份——这个命令不建恢复 generation 也不改 DNS 回退策略。
+运行 `mihomo-off` 并授权回到 **A**，再用门户的字面地址打开临时会话，例如 `firefox-portal http://192.168.1.1/`。relay 只允许该地址的 80 和 443 端口，会话最多 15 分钟。
 
 ## 模式切换
 
-在 Brush 里用 `clash-on` 和 `clash-off` 切换。开启运行时路由时，`clash-on` 每次起核心最多等 90 秒完成 DNS/TUN 预热并拿到就绪证明；要是恢复的受控快照连续在数据面翻车，`clash-on` 会在 **C** 里试一次兼容缓存更新（本机还开了 `my.proxy.startupRecoveryFetch`，缓存不可用时允许在 **C** 受限下载一次——共用从首个核心启动算起的 210 秒就绪截止）。关掉 GUI 不影响代理意图和核心运行，彻底停代理用 `clash-off`。
+```sh
+mihomo-on
+mihomo-routing proxy-only EXIT_ID
+mihomo-routing rules
+mihomo-off
+```
 
-`clash-rules` 和 `clash-proxy-only` 一键选好路由子模式并请求 **B**（核心启动后最多等 90 秒确认就绪），只在终端返回模式或失败阶段，不开 GUI、不发通知、也不跑 `proxy-status`（底层是 `sudo proxy-control routing rules` 和 `sudo proxy-control routing proxy-only`）。`clash-off` 会为本次启动留住选择，`clash-on` 复用它，重启恢复 `rules`。`proxy-only` 要求已有已接受的固定节点来源，准备或健康检查挂了就停在 **C** 等重试。
+页面同时显示 **A/B/C** 和请求与实际生效的路由策略。WebUI 的“路由控制”页顶部写明了 `rules` 与 `proxy-only` 的区别：`rules` 按订阅规则分流并允许 DIRECT；`proxy-only` 把所有受管应用和 DNS 固定到一个已审核出口、不使用 DIRECT。`mihomo-on` 只进入 **B**，不会替你选路由模式。
 
-用 `clash-egress` 列出已接受来源的出口 ID，再把完整 ID 填进 `clash-egress APPROVED_NODE_ID` 切到严格 **B**（底层是 `sudo proxy-control egress list` 和 `sudo proxy-control egress APPROVED_NODE_ID`）。换出口会经 **C** 关掉旧流和 association，本次启动 off/on 后保留，来源改了节点定义则得先在 `rules` 接受更新再选新 ID（见[路由策略](proxy_CN.md#路由策略)）。
+进入 `proxy-only` 需要指定已接受来源的固定出口，通过 `mihomo-node list --fixed` 查询出口 ID。固定出口下拉的占位项不会提交；要退出固定出口，使用“路由控制”里的“切换到规则路由”或：
 
-底层系统命令是 `sudo proxy-control on`（打开一次性导入窗口并起 helper，受控来源用登记候选起核心，兼容模式由 GUI 供配置）和 `sudo proxy-control off`（清授权、停 helper 并确认直连防火墙与路由生效；`clash-off` 还会后台关掉 GUI，直连 DNS 就绪用 `proxy-status` 单独看）。在 **A** 里光起 `clash-verge` 不会授权核心。
+```sh
+mihomo-routing rules
+```
 
-| 命令 | 用途 |
-|---|---|
-| `sudo proxy-control preflight` | 检查受控来源的配置和资源，不改变网络意图 |
-| `proxy-policy` | 查看当前网络权限和策略 |
-| `proxy-control status auto --check` | 检查请求的模式是否就绪 |
-| `proxy-control status proxy` | 查看代理状态 |
-| `proxy-control wait proxy` | 最多等待 30 秒，检查代理是否就绪 |
-| `proxy-control status direct` | 查看直连状态 |
-| `firefox --check` | 检查浏览器启动条件，不开窗口 |
+固定出口只列当前选中订阅中已审核、可从 catch-all 到达的节点；其他订阅要先在“订阅”页切换并完成验证。换固定出口时撤销当前 **B** 授权，并等待重新验证。切回 `rules` 或关闭代理回到 **A** 都可能重新允许直连，需要系统授权。
 
-`status auto` 跟随请求的模式，未就绪时 `--check` 返回非零，`wait` 每十秒报一次进度。
-
-| 工具 | 输出 |
-|---|---|
-| `proxy-status` | 模式、DNS、就绪、探针失败层、刷新结果和审计计数 |
-| `clash-diff` | 比较候选与所选来源已接受基线的差异 |
-| `proxy-status --plain` | 适合日志的纯文本 |
-| `proxy-status --json` | 结构化状态 |
-| `proxy-inspect` | 服务、链路、队列和资源的被动诊断 |
-| `proxy-application-check` | 在就绪的 **B** 中按需检查桌面 DNS、HTTPS 和严格中继 |
-| `proxy-inspect --posture` | 监听绑定、声明的入站策略和本机信任状态 |
-| `egress-audit` | 额外的主动网络探测 |
-
-用 `--no-color` 或 `NO_COLOR` 可以关掉状态面板的颜色。
-
-`proxy-policy` 把原生 UID/接口/CIDR 授权、核心 `DIRECT` 范围、远程目标授权和订阅信任列在一起。它们相互独立：如果原生设为 `restricted` 但核心 `DIRECT` 范围很宽，连本地代理入口的客户端照样能用核心授权——真想锁死宿主应用访问内网，得同时配好 `directEgress.mode="restricted"` 和 `localTargetCidrs=[]`，再声明必需授权。`proxy-inspect` 只报失败分类和退出码，不吐任意服务 stderr。
-
-`proxy-inspect --posture` 按调用者命名空间列出 IPv4/IPv6 监听，并把绑定/身份与 LAN、tailnet、路由访客的入站声明分开显示（代理端口提示仅供人工复核，不主动连端口；`--json` 补充结构化结果和声明的控制/浏览器/容器 Unix socket 元数据）。查特定进程启动环境用 `proxy-inspect --posture --pid PID`，查系统单元用 `sudo proxy-inspect --posture --privileged`（只列跟踪的变量名及比对状态、CA bundle 摘要、SSH 状态和可读 Tailscale 设置摘要；桌面会话内运行才会带出已保存的桌面代理模式）。桌面配置通过断言保持 OpenSSH 关闭，且声明的宿主入站端口不含 TCP/22。
+`proxy-status --json` 显示模式、DNS、就绪状态、探针失败层、应用健康与订阅结果。`proxy-inspect` 检查服务和监听身份，`proxy-policy` 查看已生效的策略，`proxy-application-check` 在健康 **B** 下按需验证桌面 DNS、HTTPS 和严格中继。root 可以用 `proxy-control preflight` 只读检查来源是否就绪。
 
 ## 远程桌面
 
 Sunshine 随 `graphical-session.target` 启动，把当前会话暴露为 **Desktop**。部署后先在电脑桌面本机打开 `https://localhost:47990` 设好凭据并批准 Moonlight 配对 PIN，手机和电脑登录同一获准 tailnet，然后在 Moonlight 里手动填电脑的 Tailscale IP（不依赖自动发现，默认 `trustedLanCidrs` 为空所以不开放物理 LAN IP 直连）。
 
-管理界面只接本机客户端、关闭 UPnP，串流走 [options.nix](../../system/config/network/options.nix) 里明写的 tailnet TCP/UDP 端口列表（清空某协议列表就关掉该协议全部入站，删掉端口会切断对端已有连接而不影响其他服务和主动出站），手机到电脑的 grants 另在 Tailscale 后台配。**A** 和健康 **B** 允许远控，**C** 会立刻切断会话（包括既有 UDP 流和已解密 tailnet 入站），需要直连就在本机跑 `clash-off`。
+管理界面只接本机客户端、关闭 UPnP，串流走 [options.nix](../../system/config/network/options.nix) 里明写的 tailnet TCP/UDP 端口列表（清空某协议列表就关掉该协议全部入站，删掉端口会切断对端已有连接而不影响其他服务和主动出站），手机到电脑的 grants 另在 Tailscale 后台配。**A** 和健康 **B** 允许远控，**C** 会立刻切断会话（包括既有 UDP 流和已解密 tailnet 入站），需要直连就在本机跑 `mihomo-off`。
 
 [sunshine.nix](../../system/programs/sunshine.nix) 选了 CUDA 构建变体，`https://cache.nixos-cuda.org` 提供与 lock 匹配的缓存（可用 `nix build --max-jobs 0 --no-link .#nixosConfigurations.lfour.config.services.sunshine.package` 验证缓存命中而不本地编译）。凭据和配对状态留在用户的 Sunshine 目录，Desktop 入口和服务设置由 Nix 声明，部署后在图形会话里检查硬件捕获/编码和手机串流：
 
@@ -152,7 +78,7 @@ sudo tailscale netcheck
 sudo tailscale ping <手机的-tailnet-名称或-IP>
 ```
 
-可选受限 **B**（保留协商后的 Sunshine 媒体）、Unbound DoT 开关和时间目标限制见[直连例外](egress_CN.md)（**C** 始终切断远控）。如果 Tailscale 打标失败，**B** 会阻断未打标的 root UDP——核对服务权限和 socket mark，或本机跑 `clash-off` 切直连（升级检查见[维护手册](maintenance_CN.md#验证)，专用访客账户保留独立边界）。
+可选受限 **B**（保留协商后的 Sunshine 媒体）、Unbound DoT 开关和时间目标限制见[直连例外](egress_CN.md)（**C** 始终切断远控）。如果 Tailscale 打标失败，**B** 会阻断未打标的 root UDP——核对服务权限和 socket mark，或本机跑 `mihomo-off` 切直连（升级检查见[维护手册](maintenance_CN.md#验证)，专用访客账户保留独立边界）。
 
 ## 状态与定位
 
@@ -186,7 +112,7 @@ sudo tailscale ping <手机的-tailnet-名称或-IP>
 | 原因 | 定位方向 |
 |---|---|
 | `request`、`reload` | 转换中等待核心健康与验证 |
-| `unauthorized-core`、`core-gone` | 意图、启动器/helper 与核心 cgroup |
+| `unauthorized-core`、`core-gone` | 意图、Mihomo 启动器 与核心 cgroup |
 | `no-tun`、`tun` | 设备、受管表/规则、实际选路与 fake-IP HTTP |
 | `config` | 快照摘要、受管 API 和 TCP/UDP 监听身份 |
 | `route` | 日志实际叶子为 `DIRECT`/`REJECT` 或与选择图不符 |
@@ -196,7 +122,7 @@ sudo tailscale ping <手机的-tailnet-名称或-IP>
 | DNS `degraded-dot-only` | 检查 **A** 的已认证 DoT 上游及 DNSSEC 探测结果 |
 
 ```sh
-journalctl -b -u proxy-mode -u dns-upstream -u gost-relay -u clash-verge
+journalctl -b -u proxy-mode -u dns-upstream -u gost-relay -u mihomo
 cat /run/proxy-mode/health.json
 cat /run/dns-upstream/state.json
 cat /var/lib/dns-upstream/history.log
@@ -227,15 +153,15 @@ sudo proxy-inspect --drops | jq '{available,error,policy,state_consistent,groups
 
 ### 刷新状态
 
-`proxy-status` 把更新信息拆到 `Auto update`（调度）、`Profile refresh`/`Update result`（最近刷新）和 `Profile vs runtime`（GUI 副本——受控来源只作展示，兼容导入比对摘要），`proxy-policy` 带 `profile_refresh`，`proxy-inspect` 则提供最多 20 条脱敏历史。
+`proxy-status` 把更新信息拆到 `Auto update`（调度）、`Profile refresh`/`Update result`（最近刷新）和 `Profile vs runtime`（显式配置兼容导入时比对摘要），`proxy-policy` 带 `profile_refresh`，`proxy-inspect` 则提供最多 20 条脱敏历史。
 
-`Subscription download` 把拉取和下载错误与导入分开显示：`deferred` 表示网络保护顺延了尝试（不算失败、不弹窗），`Content audit` 报自动内容批准（不等同健康接受），`restored` 表示启动复用了已接受快照，`verifying` 表示正等健康结果，`fallback` 表示候选被拒、留住旧快照，`rolled_back` 表示恢复授权并请求换核（核心是否恢复看就绪字段）。最近更新失败和订阅年龄分开显示以保留上次接受时间（受控来源以 root 记录为准，GUI 更新时间不代表 root 成功），摘要不同也只说明内容不同而非谁更新。切换订阅共用同一 root 策略、不会扩大 `subscriptionAuditAllowedHosts`；受保护路由仍无法确定时，`enforce` 保留旧快照方便你先看审计分类再调策略。
+`Subscription download` 把拉取和下载错误与导入分开显示：`deferred` 表示网络保护顺延了尝试（不算失败、不弹窗），`Content audit` 报自动内容批准（不等同健康接受），`restored` 表示启动复用了已接受快照，`verifying` 表示正等健康结果，`fallback` 表示候选被拒、留住旧快照，`rolled_back` 表示恢复授权并请求换核（核心是否恢复看就绪字段）。最近更新失败和订阅年龄分开显示以保留上次接受时间，订阅年龄以已接受的来源记录为准，摘要不同也只说明内容不同而非谁更新。切换订阅共用同一 root 策略、不会扩大 `subscriptionAuditAllowedHosts`；受保护路由仍无法确定时，`enforce` 保留旧快照方便你先看审计分类再调策略。
 
-用户通知 timer 每五分钟读一次本地文件，把更新和健康失败合并成每轮一条消息（刷新失败按结果和完整摘要去重，下载失败按尝试时间去重，健康失败按状态迁移提醒），状态私有存在 `$XDG_STATE_HOME/clash-verge/refresh-notified.json` 且发送成功后才推进，不下载订阅，也不因成功更新、恢复、审计警告、订阅年龄或 GUI 副本差异弹窗。
+用户通知 timer 每五分钟读一次本地文件，把更新和健康失败合并成每轮一条消息（刷新失败按结果和完整摘要去重，下载失败按尝试时间去重，健康失败按状态迁移提醒），状态私有存在 `$XDG_STATE_HOME/mihomo/refresh-notified.json` 且发送成功后才推进，不下载订阅，也不因成功更新、恢复、审计警告、订阅年龄弹窗。
 
 ### 订阅连通性
 
-显式跑 `proxy-subscription --check --json` 测试当前订阅：它从 GUI 索引读地址，报告 HTTP 状态、传输路径、耗时、字节数、HTTPS 和重定向次数（带 `--etag` 发条件 GET）。命令先走当前策略允许的直连路径，传输失败才试配置的 mixed 端口（拿到 `403` 这类完整 HTTP 响应直接报告，不再经代理重试），不写 profile、不导入配置也不推进更新时间。总超时默认 15 秒（`--timeout` 支持 1–120 秒），上限 8 MiB、三次同源重定向（跨源跳转和 HTTPS 降级均拒绝），输出不含 URL、响应正文和 validator 原文。`proxy-inspect --deep` 另附服务重启次数和固定 journal 查询命令。
+用 `mihomo-source refresh` 请求刷新已登记来源。用 `proxy-status --json` 查看下载阶段、HTTP 状态及验证结果。
 
 ## 协调与防火墙恢复
 
@@ -248,7 +174,7 @@ sudo systemctl restart nftables.service
 sudo systemctl start nftables-verify.service
 ```
 
-Restart/reload 原子重装所属静态策略和安全模式（代理意图先过 **C** 再由健康门开 **B**，主表丢失时 `inet lf_policy_guard` 继续阻断代理意图下的流量——若要热回滚到引入 `inet lf_policy_guard` 之前的代次，先 `clash-off` 切进 **A** 清掉逐包要求）。停掉 `nftables` 会保留已装规则，`nftables-verify-repair.service` 显式修复并复验，`nftables-recover` 重试失败的 `nftables` unit 并拉起首启时因防火墙依赖被取消的网络和时间服务。别清空全局 ruleset。
+Restart/reload 原子重装所属静态策略和安全模式（代理意图先过 **C** 再由健康门开 **B**，主表丢失时 `inet lf_policy_guard` 继续阻断代理意图下的流量——若要热回滚到引入 `inet lf_policy_guard` 之前的代次，先 `mihomo-off` 切进 **A** 清掉逐包要求）。停掉 `nftables` 会保留已装规则，`nftables-verify-repair.service` 显式修复并复验，`nftables-recover` 重试失败的 `nftables` unit 并拉起首启时因防火墙依赖被取消的网络和时间服务。别清空全局 ruleset。
 
 ## 防火墙表迁移
 
@@ -273,13 +199,13 @@ sudo systemctl start nftables-verify.service
 
 宿主的 `Mihomo` 接口是受管 `veth`，看实际核心 TUN 和 `auto-redirect` 表用 `sudo ip -n lf-clash-core link` 和 `sudo ip netns exec lf-clash-core nft list table inet mihomo`，完整就绪看 `proxy-control status proxy --check`（光有宿主接口不算就绪）。
 
-`clash-on` 停掉旧 helper 后重建私有命名空间、保持来源授权流程并断开已有核心连接，物理上行变化和休眠唤醒也会自动重启已授权核心。万一 LAN/VPN 和内部地址冲突，通过 `my.proxy.coreLink` 换一组空闲私有 `/30` 和 `/64`（子网和 host/core 端点一起改，别删重叠检查）。内部 MAC 是独立的本地单播地址，与物理 MAC 随机化无关，激活前记得留好上一代系统。
+`mihomo-on` 停掉核心后重建私有命名空间、保持来源授权流程并断开已有核心连接，物理上行变化和休眠唤醒也会自动重启已授权核心。万一 LAN/VPN 和内部地址冲突，通过 `my.proxy.coreLink` 换一组空闲私有 `/30` 和 `/64`（子网和 host/core 端点一起改，别删重叠检查）。内部 MAC 是独立的本地单播地址，与物理 MAC 随机化无关，激活前记得留好上一代系统。
 
 要退回使用宿主 TUN 的旧代次：
 
 1. 执行 `sudo proxy-control off` 并等 **A** 就绪。
 2. 停掉 `clash-core-network.service`（清理只删它自己的 namespace、`veth` 和路由优先级，拒绝删外来接口或旧 TUN）。
-3. 激活选定代次，按正常 `clash-on` 流程启动。
+3. 激活选定代次，按正常 `mihomo-on` 流程启动。
 
 ## 配置入口
 
@@ -290,7 +216,7 @@ sudo systemctl start nftables-verify.service
 | [profile.nix](../../system/config/network/proxy/profile.nix) | root 受管 DNS/TUN/profile 约定 |
 | [routing.nix](../../system/config/network/proxy/routing.nix) | `runtimeRouting`、不可变 rules/proxy-only 策略及 `proxyOnlyDnsUpstreams` |
 | [options.nix](../../system/config/network/options.nix) | 宿主/访客私网、逐接口访客信任/源地址、独立 socket 访客账户、宿主端口、热点、tailnet 和 Wi-Fi MAC |
-| [cvr-merge.nix](../../home/config/clash/cvr-merge.nix) | 匹配的 GUI Merge 及路由增强 |
+| [source_worker.py](../../system/programs/mihomo/service/source_worker.py) | 受控来源下载、校验和渲染 |
 | [firefox.nix](../../home/programs/firefox/firefox.nix)、[options.nix](../../home/programs/firefox/options.nix) | 原生浏览器、`networkPath`、`nvidiaAcceleration`、隐私、策略、字体和外层沙箱 |
 
 TUN 默认值（`Mihomo`、表 2022、规则优先级 9000、内部 mark 8227/8228、fallback 优先级 32768、fd 0）由 parser、模板和健康检查共用；`tunMode=false` 切到 HTTP-only/`redir-host` 不再要 TUN，fake-IP 网络从 `fakeIpRange` 推导，别单独改消费者。
@@ -375,7 +301,7 @@ systemctl list-units 'hermes-time@*.service'
 
 ## 离线恢复
 
-想走直连就跑 `clash-off`。默认 `dnsEncryption="opportunistic"` 下，**A** 中门户/DNS 恢复先看 DNS 状态和历史，确实需要时再开有界续租 override：
+想走直连就跑 `mihomo-off`。默认 `dnsEncryption="opportunistic"` 下，**A** 中门户/DNS 恢复先看 DNS 状态和历史，确实需要时再开有界续租 override：
 
 ```sh
 sudo touch /run/dns-upstream/force-plaintext
@@ -383,7 +309,7 @@ sudo touch /run/dns-upstream/force-plaintext
 sudo rm /run/dns-upstream/force-plaintext
 ```
 
-这会放行明文 DNS 并继续扣会话预算，但越不过 **C** 的出站 guard（范围见 [DNS](dns_CN.md)）。在 `my.proxy.dnsEncryption="strict"` 下，override 会被忽略且不给明文后备（`clash-off` 仍切到带加密 DNS 的 **A**）——试试字面 HTTP 门户地址、换个上行，或修好 DoT 配置；若门户非得靠不可用的公网 DNS，就得事先留一个预构建好的 `opportunistic` generation 离线切过去（出差依赖严格模式前先备好，私网 split DNS 和 MagicDNS 仍按各自批准和模式运行）。
+这会放行明文 DNS 并继续扣会话预算，但越不过 **C** 的出站 guard（范围见 [DNS](dns_CN.md)）。在 `my.proxy.dnsEncryption="strict"` 下，override 会被忽略且不给明文后备（`mihomo-off` 仍切到带加密 DNS 的 **A**）——试试字面 HTTP 门户地址、换个上行，或修好 DoT 配置；若门户非得靠不可用的公网 DNS，就得事先留一个预构建好的 `opportunistic` generation 离线切过去（出差依赖严格模式前先备好，私网 split DNS 和 MagicDNS 仍按各自批准和模式运行）。
 
 遇到系统 generation 故障起不来时按顺序恢复：
 

@@ -76,7 +76,7 @@ my.proxy.dnsEncryption = "strict";
 
 已批准的私网 split DNS 和 MagicDNS 仍是有意留下的例外，loopback DNS 也仍是本机 IPC。注意这并不负责加密所有应用协议、识别任意 HTTPS/DoH 载荷、给未签名区域做认证，也不限制特权 root 诊断（[Mihomo 的解析器角色](https://wiki.metacubex.one/config/dns/)把应用 DNS、代理端点和解析器引导分得很清楚）。
 
-加密 DNS 挂掉时，新的公网域名解析会失败，但本地和符合条件的缓存答案仍会继续返回；状态会报 `encryption_policy=strict`、`degraded-dot-only`、零窗口且无有效明文 override，直到加密路径恢复才算就绪。真遇到这种情况，可以换上行、在 **A** 里用字面 HTTP 门户地址，或者修好声明的认证上游；要是门户非得依赖不可用的公网 DNS，那就只能主动重启进预先构建好的 `opportunistic` generation（`clash-off` 和运行时 override 都放宽不了严格策略，见[离线恢复](operations_CN.md#离线恢复)）。
+加密 DNS 挂掉时，新的公网域名解析会失败，但本地和符合条件的缓存答案仍会继续返回；状态会报 `encryption_policy=strict`、`degraded-dot-only`、零窗口且无有效明文 override，直到加密路径恢复才算就绪。真遇到这种情况，可以换上行、在 **A** 里用字面 HTTP 门户地址，或者修好声明的认证上游；要是门户非得依赖不可用的公网 DNS，那就只能主动重启进预先构建好的 `opportunistic` generation（`mihomo-off` 和运行时 override 都放宽不了严格策略，见[离线恢复](operations_CN.md#离线恢复)）。
 
 ## B：受管 Mihomo DNS
 

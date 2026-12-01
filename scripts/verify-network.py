@@ -351,7 +351,7 @@ def main():
         ["nix", "eval", *offline, "--no-write-lock-file", "--json",
          ".#nixosConfigurations.lfour.config",
          "--apply", "c: { kernel = c.boot.kernelPackages.kernel.version; "
-                     "mihomo = c.programs.clash-verge.package.managedCore.version; "
+                     "mihomo = c.my.proxy.managedCore.version; "
                      "gost = c.my.proxy.gostPackage.version; "
                      "unbound = c.services.unbound.package.version; }"],
         run_root)

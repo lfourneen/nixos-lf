@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "https://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Managed Mihomo</vendor>
+  <icon_name>network-workgroup</icon_name>
+
+  <action id="io.github.lfourneen.mihomo.register-source">
+    <description>Register a managed Mihomo subscription</description>
+    <message>Administrator authentication is required to add or update this subscription.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="io.github.lfourneen.mihomo.revoke-source">
+    <description>Revoke a managed Mihomo subscription</description>
+    <message>Administrator authentication is required to revoke this subscription.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="io.github.lfourneen.mihomo.allow-proxy">
+    <description>Start managed proxy mode</description>
+    <message>Administrator authentication is required to enable managed proxying.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="io.github.lfourneen.mihomo.allow-direct">
+    <description>Return to direct network access</description>
+    <message>Administrator authentication is required to stop managed proxying and allow direct access.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="io.github.lfourneen.mihomo.allow-rules">
+    <description>Use managed routing rules</description>
+    <message>Administrator authentication is required to permit direct traffic allowed by routing rules.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="io.github.lfourneen.mihomo.download-recovery">
+    <description>Download a recovery subscription</description>
+    <message>Administrator authentication is required to temporarily permit this recovery download.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

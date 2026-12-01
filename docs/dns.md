@@ -76,7 +76,7 @@ This governs managed **public DNS transport** independently of A/B/C, `bootMode`
 
 Approved private split DNS and MagicDNS stay open as intentional exceptions, and loopback DNS remains local IPC. Note that this setting does not encrypt every application protocol, inspect arbitrary HTTPS/DoH payloads, authenticate unsigned zones, or constrain privileged root diagnostics ([Mihomo's resolver roles](https://wiki.metacubex.one/config/dns/) separate application DNS from proxy-endpoint and resolver bootstrap).
 
-When encrypted DNS goes down, fresh public lookups fail while local and eligible cached answers keep working; state reports `encryption_policy=strict`, `degraded-dot-only`, a zero window, and no active plaintext override until the encrypted path recovers. You can switch uplinks, use a literal HTTP portal address in **A**, or fix the declared authenticated upstreams—if a portal truly depends on broken public DNS, boot into a pre-built `opportunistic` generation deliberately (neither `clash-off` nor a runtime override relaxes strict mode; see [offline recovery](operations.md#offline-recovery)).
+When encrypted DNS goes down, fresh public lookups fail while local and eligible cached answers keep working; state reports `encryption_policy=strict`, `degraded-dot-only`, a zero window, and no active plaintext override until the encrypted path recovers. You can switch uplinks, use a literal HTTP portal address in **A**, or fix the declared authenticated upstreams—if a portal truly depends on broken public DNS, boot into a pre-built `opportunistic` generation deliberately (neither `mihomo-off` nor a runtime override relaxes strict mode; see [offline recovery](operations.md#offline-recovery)).
 
 ## Mode B: managed Mihomo DNS
 

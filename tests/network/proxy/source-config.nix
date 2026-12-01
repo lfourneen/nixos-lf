@@ -4,8 +4,7 @@ let
   c = config;
   h = c.home-manager.users.${c.my.machine.desktopUser};
   entries = builtins.filter (p: builtins.elem (p.name or "") [ "firefox-identity" "firefox-portal" ]) h.home.packages;
-  command = builtins.head (builtins.filter (p: (p.pname or (p.name or "")) == "clash-source") c.environment.systemPackages);
-  diagnosticCommands = builtins.filter (p: builtins.elem (p.pname or (p.name or "")) [ "clash-diff" ]) c.environment.systemPackages;
+  diagnosticCommands = builtins.filter (p: builtins.elem (p.pname or (p.name or "")) [ "mihomo-diff" ]) c.environment.systemPackages;
   applicationProbe = c.systemd.services.proxy-application-dns-probe.serviceConfig;
 
 in
@@ -14,10 +13,9 @@ assert builtins.length entries == 2;
 assert c.systemd.sockets.clash-strict.socketConfig.ListenStream == "/run/clash-strict/proxy.sock";
 assert builtins.elem "sockets.target" c.systemd.sockets.clash-strict.wantedBy;
 assert !h.my.firefox.dailyRequireProxy;
-assert c.systemd.paths.clash-source-select.pathConfig ? PathChanged;
-assert builtins.elem "CAP_DAC_READ_SEARCH" c.systemd.services.clash-source-select.serviceConfig.CapabilityBoundingSet;
-assert builtins.elem "/var/lib/clash-source" c.systemd.services.clash-verge.serviceConfig.ReadWritePaths;
-assert builtins.elem "/var/lib/clash-source" c.systemd.services.profile-refresh-verify.serviceConfig.ReadWritePaths;
+assert !(c.systemd.paths ? clash-source-select);
+assert builtins.elem c.my.proxy.sourceRoot c.systemd.services.mihomo.serviceConfig.ReadWritePaths;
+assert builtins.elem c.my.proxy.sourceRoot c.systemd.services.profile-refresh-verify.serviceConfig.ReadWritePaths;
 assert c.my.proxy.dnsEncryption == "strict";
 assert c.users.users.clash-fetch.uid == c.my.machine.uids.clashFetch;
 assert c.systemd.services.socket-guest-dns.enable;
@@ -29,12 +27,11 @@ assert !(builtins.elem "CAP_NET_ADMIN" c.systemd.services.clash-source-refresh.s
 assert c.systemd.services.profile-refresh-verify.environment.LF_MANAGED_PROXY_POLICY == c.my.proxy.activeManagedPolicy;
 assert c.systemd.timers.clash-source-refresh.timerConfig.Unit == "clash-source-refresh-due.service";
 assert c.systemd.timers.clash-source-refresh.timerConfig.OnUnitActiveSec == "1min";
-assert c.systemd.sockets.clash-source-gui.socketConfig.Accept;
-assert c.systemd.sockets.clash-source-gui.socketConfig.SocketMode == "0600";
-assert c.systemd.sockets.clash-source-gui.socketConfig.SocketUser == c.my.machine.desktopUser;
-assert c.systemd.services."clash-source-gui@".serviceConfig.RestrictAddressFamilies == [ "AF_UNIX" ];
-assert c.systemd.sockets.clash-source-gui-http.socketConfig.ListenStream == "127.0.0.1:45129";
-assert c.systemd.services."clash-source-gui-http@".serviceConfig.IPAddressAllow == "localhost";
+assert c.systemd.sockets.mihomo-control.socketConfig.ListenStream == "/run/mihomo-control/control.sock";
+assert c.systemd.sockets.mihomo-control.socketConfig.SocketUser == c.my.machine.desktopUser;
+assert c.systemd.sockets.mihomo-control.socketConfig.SocketMode == "0600";
+assert c.systemd.sockets.mihomo-control.socketConfig.Accept;
+assert !(c.systemd.sockets ? clash-source-gui-http);
 assert c.systemd.paths.clash-source-download.pathConfig.PathExists == "/run/proxy-mode/source-refresh-ready";
 assert c.systemd.paths.clash-source-apply.pathConfig.PathExists == "/run/proxy-mode/source-apply.json";
 assert c.systemd.services.clash-source-guard.serviceConfig.CapabilityBoundingSet == [ "CAP_NET_ADMIN" ];
@@ -47,15 +44,16 @@ assert !(builtins.any (p: (p.pname or (p.name or "")) == "clash-apply") c.enviro
 assert !(pkgs.lib.hasInfix "clash-apply" h.home.file.".brushrc".text);
 
 pkgs.runCommand "source-and-browser-config" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-  test -x ${command}/bin/clash-source
+  test -x ${c.my.proxy.sourceCommand}
   ${pkgs.lib.concatMapStringsSep "\n" (p: "${p}/bin/${p.name} --help >/dev/null") diagnosticCommands}
   ${pkgs.lib.concatMapStringsSep "\n" (p: "test -d ${p}/bin") entries}
   python3 - <<'PY'
   import json
   from pathlib import Path
-  stage = json.loads(Path('${c.programs.clash-verge.package.stageSettings}').read_text())
+  stage = json.loads(Path('${c.my.proxy.stageSettings}').read_text())
   browser = json.loads(Path('${h.programs.firefox.finalPackage.netsec.settings}').read_text())
-  assert stage['source_root'] == '/var/lib/clash-source'
+  assert stage['source_root'] == '/var/lib/mihomo-source'
+  assert stage['gui_data'] is None
   assert stage['audit_auto_approve'] == ['node_identity', 'node_authentication', 'node_transport']
   assert browser['requireProxy'] is False and browser['proxyPort'] == 18080
   ${pkgs.lib.concatMapStringsSep "\n" (p: ''

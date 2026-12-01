@@ -1,4 +1,4 @@
-{ pkgs, core, clashPackage, ... }:
+{ pkgs, core, ... }:
 
 let
   signedZone = import ../dns/signed-zone.nix { inherit pkgs; };
@@ -47,7 +47,7 @@ pkgs.testers.runNixOSTest {
 
   nodes.machine = { config, lib, pkgs, ... }: {
     imports = [
-      ../../../system/programs/clash/service/identity.nix
+      ../../../system/programs/mihomo/service/identity.nix
       ../../../system/config/machine.nix
       ../../../system/config/network/options.nix
       ../../../system/config/network/proxy/options.nix
@@ -87,7 +87,6 @@ pkgs.testers.runNixOSTest {
     ];
 
     users.users.lfour = { isNormalUser = true; uid = 1000; };
-    programs.clash-verge.package = clashPackage;
 
     # The test driver's default VLAN owns 192.168.1.1 on the host. Move that
     # auxiliary network so the portal fixture really traverses an uplink.
@@ -286,29 +285,26 @@ pkgs.testers.runNixOSTest {
     environment.etc."netsec-events-test.py".source = ./events_fixture.py;
     environment.etc."netsec-listeners-test.py".source = ./listeners_fixture.py;
     environment.etc."netsec-listener-check".source = config.my.proxy.listenerCheck;
-    environment.etc."netsec-launcher".text = "${config.programs.clash-verge.package}/bin/verge-mihomo\n";
+    environment.etc."netsec-launcher".text = "${core}/bin/mihomo\n";
 
-    systemd.services.clash-verge.serviceConfig.ExecStart = pkgs.writeShellScript "test-core-listeners" ''
+    systemd.services.mihomo.serviceConfig.ExecStart = pkgs.writeShellScript "test-core-listeners" ''
       if test -e /run/netsec-real-profile.json; then
-        install -d -m 0755 /run/clash-verge-rev/core /run/user/1000/clash-verge-rev
-        rm -f /run/user/1000/clash-verge-rev/verge-mihomo.sock
+        install -d -m 0755 /run/clash-verge-rev/core /run/user/1000/mihomo
+        rm -f /run/user/1000/mihomo/controller.sock
         ${pkgs.socat}/bin/socat \
-          UNIX-LISTEN:/run/user/1000/clash-verge-rev/verge-mihomo.sock,mode=0777,fork,unlink-early \
+          UNIX-LISTEN:/run/user/1000/mihomo/controller.sock,mode=0777,fork,unlink-early \
           UNIX-CONNECT:/run/clash-verge-rev/core/mihomo.sock &
         for _ in 1 2 3 4 5 6 7 8 9 10; do
-          test -S /run/user/1000/clash-verge-rev/verge-mihomo.sock && break
+          test -S /run/user/1000/mihomo/controller.sock && break
           sleep 0.1
         done
-        exec ${pkgs.runCommand "vm-managed-core" { } ''
-          mkdir -p "$out/bin"
-          ln -s ${core}/bin/mihomo "$out/bin/verge-mihomo"
-        ''}/bin/verge-mihomo -d /run/netsec-real-core -f /run/netsec-real-profile.json \
+        exec ${core}/bin/mihomo -d /run/netsec-real-core -f /run/netsec-real-profile.json \
           -ext-ctl-unix /run/clash-verge-rev/core/mihomo.sock
       fi
       exec ${pkgs.python3}/bin/python3 /etc/netsec-listeners-test.py serve "$(cat /run/listener-good-protocol)" --mixed --tproxy
     '';
 
-    systemd.services.clash-verge.environment = {
+    systemd.services.mihomo.environment = {
       LF_MANAGED_PROXY_POLICY = pkgs.writeText "vm-managed-policy.json" (builtins.toJSON config.my.proxy.managedProfile);
       SKIP_SYSTEM_IPV6_CHECK = "1";
     };
@@ -770,7 +766,7 @@ pkgs.testers.runNixOSTest {
 
     # Real managed core, real supervisor and real listeners on the same stack.
     # Its SOCKS node and all destinations live in the outside namespace.
-    machine.succeed("systemctl stop clash-verge.service netsec-tproxy.service; python3 /etc/netsec-integration.py prepare")
+    machine.succeed("systemctl stop mihomo.service netsec-tproxy.service; python3 /etc/netsec-integration.py prepare")
     machine.succeed("ip route replace default via 100.67.0.1 dev ens1 metric 1")
     # Model remote public hosts, reached through defaults rather than connected
     # or explicit main-table routes (sing-tun intentionally preserves those).
@@ -781,7 +777,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds("ip netns exec outside curl --noproxy '*' -fsS http://[2001:db8:dead::1]:8080/ >/dev/null")
     machine.succeed("ip netns exec outside sh -c '${core}/bin/mihomo -d /run/netsec-node -f /run/netsec-node.json >/tmp/netsec-node.log 2>&1 &'")
     machine.wait_until_succeeds("ip netns exec outside ss -ltn | grep -q ':18080 '")
-    machine.succeed("systemctl start clash-verge.service dns-upstream.service")
+    machine.succeed("systemctl start mihomo.service dns-upstream.service")
     wait_proxy()
     # Tailscale's bypass routes precede Mihomo's rules. With the real TUN and
     # auto-redirect installed, transport SO_MARK must survive to our exact
@@ -952,7 +948,7 @@ pkgs.testers.runNixOSTest {
         machine.fail(f"setpriv --reuid=1000 --clear-groups curl --noproxy '*' -fsS --max-time 3 http://{fake}:8080/")
     machine.succeed("curl --noproxy \"\" --socks5-hostname 127.0.0.1:7897 -fsS --max-time 5 http://allowed.home.arpa:8080/ >/dev/null; python3 /etc/netsec-integration.py guarded-udp")
     # Core-mode writes are discarded; the managed core stays in rule mode.
-    socket = "/run/user/1000/clash-verge-rev/verge-mihomo.sock"
+    socket = "/run/user/1000/mihomo/controller.sock"
     machine.succeed(f"curl --noproxy '*' -fsS --unix-socket {socket} -X PATCH -H 'Content-Type: application/json' -d '{{\"mode\":\"global\"}}' http://localhost/configs")
     machine.succeed(f"curl --noproxy '*' -fsS --unix-socket {socket} http://localhost/configs | jq -e '.mode == \"rule\"'")
     machine.fail("curl --noproxy \"\" --socks5-hostname 127.0.0.1:7897 -fsS --max-time 3 http://private.core.fixture.example:8080/")

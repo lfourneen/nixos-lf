@@ -25,7 +25,9 @@ class UpgradeTests(unittest.TestCase):
             selected = copy.deepcopy(review['sources'])
             selected['mihomo'][field] = '0' * 64
             result = upgrades.plan(review, selected)
-            self.assertEqual(result['changed'], ['browser-isolation', 'controlled-source', 'mihomo', 'sing-tun', 'socks'])
+            self.assertEqual(result['changed'],
+                             ['browser-isolation', 'controlled-source', 'mihomo', 'mihomo-service', 'sing-tun', 'socks'])
+            self.assertIn('proxy-webui', result['checks'])
             self.assertIn('proxy-uniform-vm', result['checks'])
             self.assertIn('proxy-network-vm', result['checks'])
             self.assertIn('browser-ech-uniform-vm', result['checks'])

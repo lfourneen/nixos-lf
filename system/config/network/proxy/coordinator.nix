@@ -105,18 +105,18 @@ let
   };
 
   # The core runs as clash-core and owns its control socket outside the desktop
-  # user's 0700 runtime directory. An unprivileged forwarder exposes the legacy
-  # /run/user/<uid>/clash-verge-rev/verge-mihomo.sock path for the GUI, so the
+  # user's 0700 runtime directory. An unprivileged forwarder exposes the desktop
+  # /run/user/<uid>/mihomo/controller.sock path for the GUI, so the
   # supervisors watch the socket the core actually creates.
   clashCoreUid = m.uids.clashCore;
-  coreUids = if config.programs.clash-verge.enable then [ clashCoreUid ] else [ 0 clashCoreUid ];
+  coreUids = if config.my.proxy.managedCoreEnabled then [ clashCoreUid ] else [ 0 clashCoreUid ];
   mihomoDir = "/run/clash-verge-rev/core";
   mihomoSock = "${mihomoDir}/mihomo.sock";
-  frontSock = "/run/user/${toString config.users.users.${config.my.machine.desktopUser}.uid}/clash-verge-rev/verge-mihomo.sock";
+  frontSock = "/run/user/${toString config.users.users.${config.my.machine.desktopUser}.uid}/mihomo/controller.sock";
 
   listener = service: uids: protocol: address: port: {
     inherit uids protocol address port;
-    namespace = config.my.proxy.coreNetns && service == "clash-verge";
+    namespace = config.my.proxy.coreNetns && service == "mihomo";
     cgroup = "/system.slice/${service}.service";
   };
 
@@ -127,21 +127,21 @@ let
     (map (value: value // { namespace = true; })
       (dnsListeners "clash-dns-application" [ config.users.users.unbound.uid ] port.unbound
        ++ dnsListeners "clash-dns-infrastructure" [ config.users.users.unbound.uid ] port.socketGuestDns
-       ++ dnsListeners "clash-verge" coreUids port.coreDnsTransport
-       ++ dnsListeners "clash-verge" coreUids port.coreDnsBootstrapTransport));
+       ++ dnsListeners "mihomo" coreUids port.coreDnsTransport
+       ++ dnsListeners "mihomo" coreUids port.coreDnsBootstrapTransport));
 
   listenerSettings = pkgs.writeText "proxy-listeners.json" (builtins.toJSON {
     ss = "${pkgs.iproute2}/bin/ss";
     observer = config.my.proxy.coreTopology.observer;
     observer_module = ./core_network.py;
     groups = {
-      core-dns = dnsListeners "clash-verge" coreUids port.mihomoDns ++ validatorListeners;
-      core-mixed = [ (listener "clash-verge" coreUids "tcp" "127.0.0.1" port.mihomoMixed) ];
+      core-dns = dnsListeners "mihomo" coreUids port.mihomoDns ++ validatorListeners;
+      core-mixed = [ (listener "mihomo" coreUids "tcp" "127.0.0.1" port.mihomoMixed) ];
 
-      core = [ (listener "clash-verge" coreUids "tcp" "127.0.0.1" port.mihomoMixed) ]
-        ++ dnsListeners "clash-verge" coreUids port.mihomoDns ++ validatorListeners
+      core = [ (listener "mihomo" coreUids "tcp" "127.0.0.1" port.mihomoMixed) ]
+        ++ dnsListeners "mihomo" coreUids port.mihomoDns ++ validatorListeners
         ++ lib.optionals (config.my.proxy.transparentGuestInterfaces != [ ])
-          (map (protocol: listener "clash-verge" coreUids protocol "0.0.0.0" port.mihomoTproxy) [ "tcp" "udp" ]);
+          (map (protocol: listener "mihomo" coreUids protocol "0.0.0.0" port.mihomoTproxy) [ "tcp" "udp" ]);
 
       dns = dnsListeners "dnsmasq" [ 0 config.users.users.dnsmasq.uid ] port.dnsmasq
         ++ dnsListeners "unbound" [ 0 config.users.users.unbound.uid ] port.unbound
@@ -179,9 +179,9 @@ let
     curl = "${pkgs.curl}/bin/curl";
     dig = "${pkgs.dnsutils}/bin/dig";
     socket = mihomoSock;
-    snapshot_tool = "${../../../programs/clash/service/clash-verge-stage.py}";
+    snapshot_tool = "${../../../programs/mihomo/service/clash-verge-stage.py}";
     effective_directory = "/run/clash-verge-rev/effective";
-    snapshot_required = config.programs.clash-verge.enable;
+    snapshot_required = config.my.proxy.managedCoreEnabled;
     digest_file = "/run/proxy-mode/config-digest";
     authorization_file = "/run/proxy-mode/authorized-config";
     listener_check = config.my.proxy.listenerCheck;
@@ -291,13 +291,23 @@ let
   # Single source of truth for "Clash is on": ../dns/upstream.nix calls the same script, so
   # the criterion cannot drift between the two supervisors.
   isClashOn = pkgs.writeShellScript "is-clash-on" ''
-    # clash-verge.service also runs an on-demand root helper, so its state alone
-    # is not "Clash is on": require the core inside the unit's cgroup, which a local
-    # process cannot forge. Matching a process name would let any user process pin
-    # the host in proxy mode with a dead core. The cgroup is read directly -- an
-    # `is-active` would only add a D-Bus round-trip the cgroup already answers.
-    for p in $(${pkgs.coreutils}/bin/cat /sys/fs/cgroup/system.slice/clash-verge.service/cgroup.procs 2>/dev/null); do
-      ${pkgs.gnugrep}/bin/grep -qa -e 'bin/verge-mihomo' -e 'bin/.verge-mihomo-wrapped' "/proc/$p/cmdline" 2>/dev/null && exit 0
+    # Match the configured executable inside the systemd cgroup. Unit readiness
+    # and controller/transport health are checked independently. The supervisors
+    # only hold CAP_NET_ADMIN and CAP_DAC_READ_SEARCH, so /proc/<pid>/exe is not
+    # readable here: the core runs as clash-core and readlink would need
+    # CAP_SYS_PTRACE. Cgroup membership is root-controlled, so an exact argv
+    # entry is sufficient and cannot be forged by an unprivileged process.
+    # Matching the whole NUL-delimited argv also sees a wrapper that execs the
+    # packaged binary with its own argv[0].
+    for pid in $(${pkgs.coreutils}/bin/cat /sys/fs/cgroup/system.slice/mihomo.service/cgroup.procs 2>/dev/null); do
+      ${if config.my.proxy.managedCoreEnabled then ''
+        ${pkgs.gnugrep}/bin/grep -a -z -F -x -q -- ${lib.escapeShellArg config.my.proxy.coreLauncher} \
+          "/proc/$pid/cmdline" 2>/dev/null && exit 0
+      '' else ''
+        argv0=
+        IFS= read -r -d $'\0' argv0 < "/proc/$pid/cmdline" 2>/dev/null || true
+        [ "$(${pkgs.coreutils}/bin/basename -- "$argv0")" = mihomo ] && exit 0
+      ''}
     done
     exit 1
   '';
@@ -365,7 +375,7 @@ let
     }
     # Publish before mode decisions or helper startup, outside the helper's
     # restricted /proc view. A missing identity must not be silently invented.
-    ${pkgs.python3}/bin/python3 ${../../../programs/clash/service/clash-verge-stage.py} initialize-boot /run/proxy-mode || exit 1
+    ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/clash-verge-stage.py} initialize-boot /run/proxy-mode || exit 1
     lock_state() { $FLOCK -x -w 10 9 || exit 1; }
     unlock_state() { forget_snapshot; $FLOCK -u 9; }
     read_intent() {
@@ -379,12 +389,12 @@ let
     }
     ${lib.optionalString config.my.proxy.controlledSources ''
     source_schedule() {
-      ${pkgs.python3}/bin/python3 ${../../../programs/clash/service/source_refresh.py} schedule \
-        ${config.programs.clash-verge.package.stageSettings} "$@" || true
+      ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/source_refresh.py} schedule \
+        ${config.my.proxy.stageSettings} "$@" || true
     }
     ''}
     read_version() { $CAT "$VERSION" 2>/dev/null || echo 0; }
-    core_stamp() { $CAT /sys/fs/cgroup/system.slice/clash-verge.service/cgroup.procs 2>/dev/null || true; }
+    core_stamp() { $CAT /sys/fs/cgroup/system.slice/mihomo.service/cgroup.procs 2>/dev/null || true; }
     publish_state() {
       version=$(read_version)
       if [ "''${1:-policy}" = policy ]; then version=$((version + 1)); fi
@@ -820,9 +830,7 @@ NFT_OFF
         if [ "$intent" = direct ]; then
           want=blocked; want_reason="stopping"
         elif [ "$intent" != proxy ]; then
-          # Mode B needs an explicit clash-on. A core started by the GUI (or
-          # restored by the helper) while the boot default is Mode A stays
-          # blocked instead of silently turning the host into Mode B.
+          # An independently started core cannot grant Mode B without proxy intent.
           want=blocked; want_reason="unauthorized-core"
         elif [ "$arp_ok" != 1 ]; then
           want=blocked; want_reason="arp-binding"
@@ -1016,7 +1024,7 @@ NFT_OFF
           umask 077
           exec 8>>/run/proxy-mode/operator.lock
           if $FLOCK -n 8 && [ "$(read_intent)" = direct ]; then
-            $SYSTEMCTL stop --no-block clash-verge.service
+            $SYSTEMCTL stop --no-block mihomo.service
           fi
         ) || true
       fi
@@ -1143,8 +1151,22 @@ NFT_OFF
 
   proxyControl = pkgs.writeShellApplication {
     name = "proxy-control";
-    runtimeInputs = [ pkgs.coreutils pkgs.systemd pkgs.jq pkgs.util-linux pkgs.python3 ];
+    runtimeInputs = [ pkgs.coreutils pkgs.gnugrep pkgs.systemd pkgs.jq pkgs.util-linux pkgs.python3 ];
     text = ''
+      desktop_session_valid() {
+        local session="''${LF_DESKTOP_AUTH_SESSION:-}" properties
+        [ -n "$session" ] || return 0
+        [[ "$session" =~ ^[a-zA-Z0-9_-]+$ ]] || return 1
+        properties=$(loginctl show-session "$session" -p User -p Active -p Remote -p LockedHint) || return 1
+        if ! grep -Fxq 'User=${toString config.users.users.${config.my.machine.desktopUser}.uid}' <<< "$properties" \
+          || ! grep -Fxq 'Active=yes' <<< "$properties" \
+          || ! grep -Fxq 'Remote=no' <<< "$properties" \
+          || ! grep -Fxq 'LockedHint=no' <<< "$properties"; then
+          echo 'The authorized desktop session is no longer active and unlocked.' >&2
+          return 1
+        fi
+      }
+
       wait_policy() {
         local target="$1" deadline="$2" attempt=0 observation
         shift 2
@@ -1172,6 +1194,11 @@ NFT_OFF
         done
       }
 
+      ${lib.optionalString (!config.my.proxy.runtimeRouting) ''
+      if [ "''${1:-}" = desktop-on ]; then
+        set -- on "''${@:2}"
+      fi
+      ''}
       case "''${1:-}" in
         ${lib.optionalString config.my.proxy.runtimeRouting ''
         egress)
@@ -1183,12 +1210,14 @@ NFT_OFF
           [[ "$2" =~ ^[a-f0-9]{64}$ ]] || { echo 'Invalid egress ID' >&2; exit 2; }
           exec "$0" routing proxy-only "$2"
           ;;
-        routing|recover|on)
+        routing|recover|on|desktop-on|desktop-egress)
           [ "$EUID" = 0 ] || { echo "Use sudo proxy-control $*" >&2; exit 1; }
           recovery=0
           recovery_source=recover
           keep_selection=0
           explicit_start=0
+          desktop_egress=0
+          original_action="$1"
           if [ "$1" = recover ]; then
             case "$#:''${2:-}" in
               1:) ;;
@@ -1197,11 +1226,16 @@ NFT_OFF
             esac
             recovery=1
             keep_selection=1
-          elif [ "$1" = on ]; then
+          elif [ "$1" = on ] || [ "$1" = desktop-on ]; then
             [ "$#" = 1 ] || { echo 'Usage: sudo proxy-control on' >&2; exit 2; }
             keep_selection=1
-            explicit_start=1
+            if [ "$1" = on ]; then explicit_start=1; fi
           else
+            if [ "$1" = desktop-egress ]; then
+              [ "$#" = 2 ] || exit 2
+              desktop_egress=1
+              set -- routing proxy-only "$2"
+            fi
             [ "$#" = 2 ] || { [ "$#" = 3 ] && [ "$2" = proxy-only ] && [[ "$3" =~ ^[a-f0-9]{64}$ ]]; } \
               || { echo 'Routing switch failed: expected rules or proxy-only'; exit 2; }
             case "$2" in rules|proxy-only) ;; *) echo 'Routing switch failed: invalid target'; exit 2 ;; esac
@@ -1209,8 +1243,17 @@ NFT_OFF
           mkdir -p /run/proxy-mode
           exec 8>/run/proxy-mode/operator.lock
           flock -x -w 30 8 || { echo 'Routing switch failed: another operation holds the control lock'; exit 1; }
+          desktop_session_valid || exit 1
           ${config.my.proxy.routingCommand} initialize
           initial_mode=$(cat /run/proxy-mode/status 2>/dev/null || true)
+          if [ "$desktop_egress" = 1 ]; then
+            if { [ "$initial_mode" != proxy ] && [ "$initial_mode" != blocked ]; } \
+              || [ "$(cat /run/proxy-mode/intent 2>/dev/null)" != proxy ] \
+              || [ "$(${config.my.proxy.routingCommand} requested)" != proxy-only ]; then
+              echo 'Fixed egress selection requires an existing proxy-only request.' >&2
+              exit 1
+            fi
+          fi
           if [ "$recovery" = 1 ]; then
             [ "$initial_mode" = blocked ] && [ "$(cat /run/proxy-mode/intent)" = proxy ] \
               || { echo 'Source recovery requires Mode C with proxy intent'; exit 1; }
@@ -1224,6 +1267,11 @@ NFT_OFF
             ${config.my.proxy.routingCommand} recover
             requested=$(${config.my.proxy.routingCommand} requested)
             set -- routing "$requested"
+            if [ "$original_action" = desktop-on ] && [ "$requested" = proxy-only ]; then
+              pinned=$(${config.my.proxy.routingCommand} view | jq -er '.egress_requested // empty') \
+                || { echo 'Select a fixed exit before starting proxy-only.' >&2; exit 1; }
+              set -- routing "$requested" "$pinned"
+            fi
           fi
           if [ -n "''${LF_SOURCE_GENERATION:-}" ] && [ "$(cat /run/proxy-mode/status)" != direct ]; then
             echo 'Prepared source startup requires Mode A' >&2
@@ -1235,6 +1283,15 @@ NFT_OFF
           watch_startup_recovery=0
           startup_deadline=0
           recovery_args=()
+          if [ -n "''${LF_DESKTOP_RECOVERY_REVISION:-}" ] || [ -n "''${LF_DESKTOP_RECOVERY_SOURCE:-}" ]; then
+            if [ "$recovery" != 1 ] || [ "$recovery_source" != recover ] \
+              || [[ ! "''${LF_DESKTOP_RECOVERY_REVISION:-}" =~ ^[a-f0-9]{64}$ ]] \
+              || [[ ! "''${LF_DESKTOP_RECOVERY_SOURCE:-}" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]]; then
+              echo 'Invalid authorized recovery request.' >&2
+              exit 2
+            fi
+            recovery_args=(--revision "$LF_DESKTOP_RECOVERY_REVISION")
+          fi
           egress_args=()
           if [ "$#" = 3 ]; then egress_args=("$3"); fi
           health_diagnostic() {
@@ -1257,7 +1314,7 @@ NFT_OFF
             if [ "$cache" = eligible ]; then
               echo 'Apply the compatible download with sudo proxy-control recover --cached.'
             else
-              echo 'Fetch a fresh candidate with sudo proxy-control recover, or select another registered source with sudo clash-source use SOURCE_ID --select-only before recovery.'
+              echo 'Fetch a fresh candidate with sudo proxy-control recover, or select another registered source with mihomo-source use SOURCE_ID before recovery.'
             fi
           }
           transaction_failed() {
@@ -1306,7 +1363,7 @@ NFT_OFF
               else
                 transaction_step='recovery-protection'
                 ${modeScript} --request-proxy
-                systemctl stop clash-verge.service
+                systemctl stop mihomo.service
                 ${config.my.proxy.routingCommand} stop-ip-tunnel
                 ${config.my.proxy.coreNetworkCommand} routes-off
                 transaction_step='recovery-download'
@@ -1318,11 +1375,12 @@ NFT_OFF
                 exit 1
               fi
             fi
+            desktop_session_valid || exit 1
             transaction_step=protection
             ${modeScript} --request-proxy
             if [ "$recovery" = 1 ]; then flock -u 7; fi
             transaction_step=stop
-            systemctl stop clash-verge.service
+            systemctl stop mihomo.service
             systemctl restart gost-relay.service
             transaction_step=prepare
             ${config.my.proxy.routingCommand} begin "$2" "''${egress_args[@]}"
@@ -1332,11 +1390,8 @@ NFT_OFF
             ${pkgs.systemd}/bin/resolvectl flush-caches
             transaction_step=namespace
             systemctl restart clash-core-network.service
-            transaction_step=helper
-            systemctl start clash-verge.service
             transaction_step=core
-            ${pkgs.python3}/bin/python3 ${../../../programs/clash/service/clash-verge-stage.py} start-source \
-              ${config.programs.clash-verge.package.stageSettings} ${config.programs.clash-verge.package}/bin/verge-mihomo
+            systemctl start mihomo.service
             if [ "$recovery" = 1 ] && [ "$(cat /run/proxy-mode/config-digest)" != "$LF_SOURCE_GENERATION" ]; then
               transaction_failed 'candidate rejected, see proxy-status'
               exit 1
@@ -1410,6 +1465,7 @@ NFT_OFF
           mkdir -p /run/proxy-mode
           exec 8>/run/proxy-mode/operator.lock
           flock -x -w 30 8
+          desktop_session_valid || exit 1
           if [ "$1" = on ] && [ -n "''${LF_SOURCE_GENERATION:-}" ] && [ "$(cat /run/proxy-mode/status)" != direct ]; then
             echo 'Prepared source startup requires Mode A' >&2
             exit 1
@@ -1418,24 +1474,20 @@ NFT_OFF
             exec ${modeScript} --migrate-legacy
           fi
           if [ "$1" = on ]; then
-            ${lib.optionalString config.programs.clash-verge.enable ''
-            ${pkgs.coreutils}/bin/env LF_MANAGED_PROXY_POLICY=${lib.escapeShellArg config.systemd.services.clash-verge.environment.LF_MANAGED_PROXY_POLICY} ${pkgs.python3}/bin/python3 ${../../../programs/clash/service/preflight.py} ${config.programs.clash-verge.package.stageSettings} --startup
+            ${lib.optionalString config.my.proxy.managedCoreEnabled ''
+            ${pkgs.coreutils}/bin/env LF_MANAGED_PROXY_POLICY=${lib.escapeShellArg config.systemd.services.mihomo.environment.LF_MANAGED_PROXY_POLICY} ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/preflight.py} ${config.my.proxy.stageSettings} --startup
             ''}
-            # An explicit operator action authorizes the configuration the GUI
-            # currently holds. The window is single-use: the first core start
-            # consumes it, so a later profile edit needs another clash-on.
+            # The startup window is single-use and consumed by the core service.
             ${modeScript} --request-proxy
-            systemctl stop clash-verge.service
-            ${lib.optionalString config.programs.clash-verge.enable ''
-            ${pkgs.python3}/bin/python3 ${../../../programs/clash/service/clash-verge-stage.py} clear-refresh \
-              ${config.programs.clash-verge.package.stageSettings} ${lib.optionalString config.my.proxy.controlledSources "--keep-health-pin"}
+            systemctl stop mihomo.service
+            ${lib.optionalString config.my.proxy.managedCoreEnabled ''
+            ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/clash-verge-stage.py} clear-refresh \
+              ${config.my.proxy.stageSettings} ${lib.optionalString config.my.proxy.controlledSources "--keep-health-pin"}
             ''}
             exec 9>/run/proxy-mode/authorization.lock
             flock -x -w 30 9
-            # The helper runs with ProtectProc=invisible and cannot read
-            # /proc/sys/kernel/random/boot_id. Publish the identity from this
-            # unrestricted context before any launcher can stage a profile.
-            ${pkgs.python3}/bin/python3 ${../../../programs/clash/service/clash-verge-stage.py} initialize-boot /run/proxy-mode
+            # Publish the boot identity before the sandboxed core starts.
+            ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/clash-verge-stage.py} initialize-boot /run/proxy-mode
             ${lib.optionalString config.my.proxy.controlledSources ''
             # Only an explicit start requests a fetch. The source activation
             # guard also requests proxy intent and must not enqueue an update.
@@ -1451,14 +1503,10 @@ NFT_OFF
             # compromised namespace may damage itself, never host policy.
             systemctl restart clash-core-network.service
             ''}
-            systemctl start clash-verge.service
-            ${lib.optionalString config.my.proxy.controlledSources ''
-            ${pkgs.python3}/bin/python3 ${../../../programs/clash/service/clash-verge-stage.py} start-source \
-              ${config.programs.clash-verge.package.stageSettings} ${config.programs.clash-verge.package}/bin/verge-mihomo
-            ''}
+            systemctl start mihomo.service
           else
             ${modeScript} --request-direct
-            if ! timeout 12 systemctl stop clash-verge.service && ${isClashOn}; then
+            if ! timeout 12 systemctl stop mihomo.service && ${isClashOn}; then
               echo 'Mode A requested. The managed core is still stopping. See proxy-status.' >&2
               exit 1
             fi
@@ -1468,29 +1516,13 @@ NFT_OFF
             exec 9>/run/proxy-mode/authorization.lock
             flock -x -w 30 9
             rm -f /run/proxy-mode/authorized-config /run/proxy-mode/config-digest \
-              /run/proxy-mode/authorize-window /run/proxy-mode/effective-config-sha256 /run/proxy-mode/effective-config.json ${frontSock}
+              /run/proxy-mode/authorize-window /run/proxy-mode/effective-config-sha256 /run/proxy-mode/effective-config.json
             ${lib.optionalString config.my.proxy.controlledSources ''
-            ${pkgs.python3}/bin/python3 ${../../../programs/clash/service/source_refresh.py} cancel \
-              ${config.programs.clash-verge.package.stageSettings}
+            ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/source_refresh.py} cancel \
+              ${config.my.proxy.stageSettings}
             ''}
-            ${pkgs.python3}/bin/python3 -c 'import importlib.util; s=importlib.util.spec_from_file_location("stage", "${../../../programs/clash/service/clash-verge-stage.py}"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.clear_refresh("/run/proxy-mode", "/run/clash-verge-rev", keep_health_pin=${if config.my.proxy.controlledSources then "True" else "False"})'
+            ${pkgs.python3}/bin/python3 -c 'import importlib.util; s=importlib.util.spec_from_file_location("stage", "${../../../programs/mihomo/service/clash-verge-stage.py}"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.clear_refresh("/run/proxy-mode", "/run/clash-verge-rev", keep_health_pin=${if config.my.proxy.controlledSources then "True" else "False"})'
             flock -u 9
-            if [ -f /run/clash-verge-rev/forwarder.pid ]; then
-              forwarder_pid=$(cat /run/clash-verge-rev/forwarder.pid 2>/dev/null || true)
-              if [ -n "$forwarder_pid" ]; then
-                case "$forwarder_pid" in
-                  *[!0-9]*) ;;
-                  *)
-                    if [ -r "/proc/$forwarder_pid/cmdline" ] \
-                      && tr '\0' ' ' <"/proc/$forwarder_pid/cmdline" \
-                        | grep -q "UNIX-LISTEN:.*verge-mihomo.sock"; then
-                      kill "$forwarder_pid" 2>/dev/null || true
-                    fi
-                    ;;
-                esac
-              fi
-              rm -f /run/clash-verge-rev/forwarder.pid
-            fi
             if ! ${modeScript} --finish-direct; then
               echo 'Mode A requested, but the direct policy could not be confirmed. See proxy-status.' >&2
               exit 1
@@ -1501,9 +1533,9 @@ NFT_OFF
           systemctl start --no-block proxy-net-wake.service || [ "$1" = off ]
           ;;
         preflight)
-          ${if config.programs.clash-verge.enable then ''
-          exec ${pkgs.coreutils}/bin/env LF_MANAGED_PROXY_POLICY=${lib.escapeShellArg config.systemd.services.clash-verge.environment.LF_MANAGED_PROXY_POLICY} ${pkgs.python3}/bin/python3 ${../../../programs/clash/service/preflight.py} ${config.programs.clash-verge.package.stageSettings}
-          '' else ''echo '{"ready":false,"issues":["managed GUI package is disabled"]}'; exit 1''}
+          ${if config.my.proxy.managedCoreEnabled then ''
+          exec ${pkgs.coreutils}/bin/env LF_MANAGED_PROXY_POLICY=${lib.escapeShellArg config.systemd.services.mihomo.environment.LF_MANAGED_PROXY_POLICY} ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/preflight.py} ${config.my.proxy.stageSettings}
+          '' else ''echo '{"ready":false,"issues":["managed Mihomo service is disabled"]}'; exit 1''}
           ;;
         status)
           target="''${2:-auto}"
@@ -1551,6 +1583,7 @@ in
 
   options.my.proxy.expectedRules = lib.mkOption { type = lib.types.path; internal = true; };
   options.my.proxy.rulesCheck = lib.mkOption { type = lib.types.path; internal = true; };
+  options.my.proxy.controlCommand = lib.mkOption { type = lib.types.path; internal = true; };
   options.my.proxy.modeScript = lib.mkOption { type = lib.types.path; internal = true; };
   options.my.proxy.requestVerify = lib.mkOption { type = lib.types.path; internal = true; };
   options.my.proxy.healthSettings = lib.mkOption { type = lib.types.path; internal = true; };
@@ -1571,6 +1604,7 @@ in
     my.proxy.expectedRules = expectedRules;
     my.proxy.rulesCheck = rulesCheck;
     my.proxy.modeScript = modeScript;
+    my.proxy.controlCommand = "${proxyControl}/bin/proxy-control";
     my.proxy.requestVerify = verifyRequest;
     my.proxy.healthSettings = healthSettings;
     my.proxy.activeHealthSettings = activeHealthSettings;

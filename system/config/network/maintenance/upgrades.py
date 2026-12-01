@@ -22,20 +22,20 @@ REQUIRED = {
                  'proxy-uniform-vm', 'proxy-guest-vm', 'proxy-network-vm'},
     'socks': {'proxy-core', 'proxy-target-vm', 'proxy-uniform-vm', 'proxy-network-vm'},
     'gost': {'proxy-gost', 'proxy-control-vm', 'proxy-uniform-vm', 'browser-ech-vm'},
-    'clash': {'proxy-control', 'proxy-control-config', 'proxy-gui', 'proxy-control-vm'},
+    'mihomo-service': {'proxy-control', 'proxy-control-config', 'proxy-control-vm', 'proxy-webui'},
     'dns': {'proxy-dns-config', 'proxy-dns-strict-rules', 'proxy-dns-strict-vm', 'proxy-network-vm', 'proxy-assurance-vm'},
     'firefox': {'browser-privacy', 'browser-sandbox-vm', 'browser-ech-vm', 'browser-ech-uniform-vm'},
     'tailscale': {'tailscale-transport', 'proxy-tailscale-vm', 'proxy-egress-vm'},
     'firewall': {'proxy-rules', 'proxy-egress-rules', 'proxy-firewall-vm', 'proxy-network-vm', 'proxy-assurance-vm'},
     'link-identity': {'network-identity-config', 'network-identity-vm', 'proxy-control-vm', 'proxy-network-vm'},
 }
-for component in ('controlled-source', 'mihomo', 'clash', 'dns', 'firewall'):
+for component in ('controlled-source', 'mihomo', 'mihomo-service', 'dns', 'firewall'):
     REQUIRED[component] |= {'proxy-routing', 'proxy-routing-vm'}
 SOURCE_GROUPS = {
-    'controlled-source': {'mihomo', 'helper'},
+    'controlled-source': {'mihomo', 'systemd'},
     'browser-isolation': {'firefox', 'bubblewrap', 'systemd', 'mihomo', 'dbusProxy', 'seccomp'},
     'mihomo': {'mihomo'}, 'sing-tun': {'mihomo'}, 'socks': {'mihomo'},
-    'gost': {'gost'}, 'clash': {'helper', 'gui'},
+    'gost': {'gost'}, 'mihomo-service': {'mihomo', 'systemd'},
     'dns': {'dnsmasq', 'unbound', 'chrony'},
     'firefox': {'firefox', 'bubblewrap', 'dbusProxy', 'seccomp'},
     'tailscale': {'tailscale'}, 'firewall': {'nftables', 'networkmanager', 'systemd'},

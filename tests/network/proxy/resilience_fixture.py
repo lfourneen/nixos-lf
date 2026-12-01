@@ -259,7 +259,7 @@ def resources():
                 pass
         result[unit] = {'fds': fds, 'memory_bytes': int((path / 'memory.current').read_text()),
                         'tasks': int((path / 'pids.current').read_text())}
-    result['core_log_bytes'] = sum(p.stat().st_size for p in Path('/var/lib/clash-verge-service/logs').glob('*.log'))
+    result['core_log_bytes'] = len(run('journalctl', '-u', 'mihomo.service', '--no-pager', '-o', 'cat').stdout.encode())
     stats = {}
     for line in run('conntrack', '-S').stdout.splitlines():
         for field in line.split():

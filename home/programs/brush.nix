@@ -4,7 +4,6 @@ let
   inherit (osConfig.my) proxy;
   proxyEnv = import ../../system/config/network/proxy/env.nix { inherit lib; };
   gostHttp = proxyEnv.gostHttp osConfig.my.machine.ports.gostHttp;
-  gui = "${pkgs.python3}/bin/python3 ${../../system/programs/clash/gui/clash-verge-gui.py}";
   gtk3Schema = "${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}";
   gtk4Schema = "${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}";
   gstBase = "${pkgs.gst_all_1.gst-plugins-base}/lib/gstreamer-1.0";
@@ -199,89 +198,6 @@ in
       [ "$#" -eq 0 ] || { _brush_usage proxy-off "$@"; return; }
       unset ${lib.concatStringsSep " " proxyEnv.unsetNames}
       printf '%s\n' 'Shell proxy variables cleared. The host keeps its current proxy mode.'
-    }
-
-    clash-gui-running() {
-      [ "$#" -eq 0 ] || { _brush_usage clash-gui-running "$@"; return; }
-      if ${gui} --running; then
-        printf '%s\n' true
-      else
-        printf '%s\n' false
-        return 1
-      fi
-    }
-
-    _brush_detach_clash_gui() {
-      command -v "$1" >/dev/null || {
-        printf 'Clash Verge GUI command unavailable: %s\n' "$1" >&2
-        return 127
-      }
-      # Keep GUI processes independent of the interactive shell's job table.
-      ${lib.getExe' pkgs.util-linux "setsid"} --fork -- "$@" </dev/null >/dev/null 2>&1
-    }
-
-    clash-off() {
-      [ "$#" -eq 0 ] || { _brush_usage clash-off "$@"; return; }
-      sudo proxy-control off || return
-      _brush_detach_clash_gui ${gui} --stop
-    }
-
-    clash-on() {
-      [ "$#" -eq 0 ] || { _brush_usage clash-on "$@"; return; }
-      local status
-      printf '%s\n' 'Starting the Clash Verge service and GUI...'
-      sudo proxy-control on || {
-        status=$?
-        ${lib.optionalString (!proxy.runtimeRouting) ''
-        printf '%s\n' 'Proxy startup failed. See the status below.' >&2
-        proxy-status
-        ${if proxy.controlledSources then ''
-        printf '%s\n' 'Use sudo proxy-control preflight to check the source and registration.'
-        '' else ''
-        if _brush_detach_clash_gui clash-verge; then
-          printf '%s\n' 'Run clash-on again after the GUI has written its profile.'
-        fi
-        ''}
-        ''}
-        return "$status"
-      }
-      # The launcher replaces an older GUI singleton before requesting a core.
-      _brush_detach_clash_gui clash-verge || return
-      ${lib.optionalString (!proxy.runtimeRouting) ''
-      printf '%s\n' 'Waiting for A -> C -> B...'
-      proxy-control wait proxy || {
-        status=$?
-        proxy-status
-        return "$status"
-      }
-      ''}
-      printf '%s\n' 'Mode B ready.'
-    }
-
-    clash-routing() {
-      if [ "$#" -ne 1 ] || [ "$1" = --help ]; then
-        _brush_usage 'clash-routing rules|proxy-only' "$@"
-        return
-      fi
-      sudo proxy-control routing "$@"
-    }
-
-    clash-rules() {
-      [ "$#" -eq 0 ] || { _brush_usage clash-rules "$@"; return; }
-      clash-routing rules
-    }
-
-    clash-proxy-only() {
-      [ "$#" -eq 0 ] || { _brush_usage clash-proxy-only "$@"; return; }
-      clash-routing proxy-only
-    }
-
-    clash-egress() {
-      if [ "$#" -gt 1 ] || [ "''${1:-}" = --help ]; then
-        _brush_usage 'clash-egress [list|ID]' "$@"
-        return
-      fi
-      sudo proxy-control egress "''${1:-list}"
     }
 
     egress-audit() {

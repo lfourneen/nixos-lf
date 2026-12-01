@@ -2,146 +2,72 @@
 
 English | [简体中文](CN/operations_CN.md) | [Documentation](README.md)
 
-## GUI control ownership
+## WebUI and local authorization
 
-The Clash Verge GUI uses the upstream Nixpkgs build, while its separately compiled Rust helper carries local service patches. System Proxy, TUN, and core-mode buttons stay clickable in the home page, settings, tray, and hotkeys (and may update local GUI preferences), but they are silently discarded before reaching the OS or managed core:
+Run `mihomo-ui` in a local terminal; when a graphical environment is available it opens the browser automatically. Otherwise copy the printed loopback address into a browser and enter the one-time pairing code. `mihomo-on` requests administrator authorization to start the proxy and prints the same management entry point. Use `mihomo-on --no-ui` for a terminal-only start. The HTTP listener closes when idle. Niri uses the local Noctalia authentication agent, and GNOME uses the GNOME Shell agent. Enter administrative credentials in that system dialog. The overview shows the selected node and delay of the group targeted by the last `MATCH` rule in `rules`, or the fixed exit in `proxy-only`. Closing the browser leaves the current system mode in effect.
 
-- **Launch shims.** System Proxy, PAC, and proxy-guard helper calls are replaced at launch with write-discarding shims. A private mount namespace masks absolute helper paths (with a memory GSettings backend and KDE 5 names as fallback), leaving OS proxy settings—including startup and exit cleanup—untouched.
-- **Controller policy.** `PATCH /configs` for `mode` or `tun`, and `PUT /configs` reloads, return `204` without applying; other config writes, rule disabling, upgrades, and restarts return `403`.
-- **Caller identity.** The helper checks kernel Unix peer credentials: GUI stop/restart requests cannot interrupt the managed core, and controlled-source starts belong to root.
-- **Managed parser.** Before validation, the core pins `mode` to `rule` and overwrites the entire `tun` section with the root policy, so a local preference can't change live state or break a restart.
-
-Because the GUI only reflects its local preferences, check the controller, `proxy-status`, or the managed core for actual state (missing or corrupt policy state never opens up GUI control writes). Selecting nodes inside managed groups, closing connections, delay tests, status reads, and logs all work normally. Use `clash-rules` or `clash-proxy-only` to switch routing submodes—both render core `mode: rule`, so Verge's Rule indicator only means the core is evaluating rules, not which routing submode is active (check `proxy-status` for that).
+The Settings page switches between **Valley Yellow / Wuling Cyan** accent palettes, **light / dark** appearance, and **Chinese / English** interface text. Preferences are written to `$XDG_STATE_HOME/mihomo-ui/preferences.json` (falling back to `~/.local/state/mihomo-ui/`, then the runtime directory) with mode `0600`; the defaults are Valley Yellow, light, and Chinese. The Reload interface button at the bottom of Settings reloads the page; for static interface changes the background service reads the latest assets from current system configuration, so no restart is needed. If `console.py` itself changed, the service exits after noticing the current system configuration and you can run `mihomo-ui` again; the new version also replaces a detached server that is still serving assets from an old Nix store path.
 
 ## Source registration
 
-The private source catalog lives in Sops-encrypted [system/secrets/proxy.yaml](../system/secrets/proxy.yaml) and renders at activation to root-private `/run/secrets/proxy_source` (mode `0400`). In the Sops editor, `proxy_source` is a JSON string holding a `sources` array:
-
-```yaml
-proxy_source: |-
-  {
-    "sources": [
-      {
-        "id": "primary",
-        "subscription": {"url": "https://subscription-a.example.invalid/config"},
-        "providers": {}
-      },
-      {
-        "id": "secondary",
-        "subscription": {"url": "https://subscription-b.example.invalid/config"},
-        "providers": {}
-      }
-    ]
-  }
-```
-
-Each source has one main `subscription` and optional HTTP `providers` (extra subscriptions need their own ID; providers within a source must match the names and URLs declared by that subscription). Optional endpoint fields include up to four exact HTTPS `redirects` and a `user-agent` (default `clash.meta`). Setting `"gui-profile":"REMOTE_PROFILE_UID"` maps an exact UID from Verge's local `profiles.yaml`, authorizing selection without importing the GUI's URL or YAML.
+Subscription URLs, credentials, and accepted snapshots live in the root-private `/persist/var/lib/mihomo-source` directory. On upgrade, previously registered sources are copied from the legacy local directory. Enter additional subscription URLs through the WebUI or the CLI.
 
 ### Add or switch a source
 
-Run `sops edit system/secrets/proxy.yaml`, append an entry with a unique ID to `sources` (1–256 entries supported), deploy it, and register the new source:
-
 ```sh
-sudo nixos-rebuild switch --flake .#lfour
-sudo clash-source add SOURCE_ID
+mihomo-source import SOURCE_ID
+mihomo-source list
+mihomo-source use SOURCE_ID
+mihomo-source refresh
 ```
 
-Check the printed `digest` and `previous` revision against the entry you meant to register, then type `yes` to confirm (the broker registers only that entry after rechecking that the definition and previous revision haven't changed; URLs and credentials stay private). `add` fetches via the unprivileged worker, selects the source, and waits for the verifier—in **A**, it requests proxy mode via the protected startup transaction; in **B**, it keeps the active routing policy without needing `clash-on` or `clash-rules` (explicit commands start immediately in **A** or **B**, bypassing the 90-second auto-update gate; in **C**, recover **B** or switch to **A** first).
+Import or revoke a source with system authentication. The terminal importer prompts for the URL without echo. For existing sources, selection and refresh use the same checks as the WebUI. In **A**, selection prepares the source for the next start. In **B**, the broker applies a candidate under the current routing policy after validating it. In **C**, selecting a registered source prepares a subsequent explicit recovery. The requested source and active source can differ while validation runs.
 
-The terminal prints `requested_source`, `active_source`, `result`, and `reason` (`accepted` exits 0; rejection, fallback, rollback, and verification timeout exit nonzero). Even after verification passes, the normal health observation window still runs—check `proxy-status` for `Active source` and `Dropped leaves` (on fallback, `active_source` can differ from what you requested).
-
-To fetch, select, and verify an already-registered source, run `sudo clash-source use SOURCE_ID` (add `--revision REVIEWED_DIGEST` to require an exact match; fetch failures keep the prior selection, and in `proxy-only` the configured exit must still match—accept exit changes in `rules` before picking a new exit). The lower-level `review FILE --id SOURCE_ID` and `register FILE --id SOURCE_ID --digest REVIEWED_DIGEST --previous PREVIOUS_DIGEST` commands are still available (`none` as previous revision for a new entry; `review` without `--id` lists the catalog, while `register` requires `--id` when multiple entries exist).
-
-Replacing a registration invalidates its old download and approval: a running core keeps its original source identity and the settled snapshot keeps its revision for comparisons, while a new startup or rollback needs a snapshot matching the current registration (fetch and accept the new revision before relying on offline startup; `sudo clash-source list` shows selection, active authority, revisions, settled digests, and local verification). Removing an entry from Sops leaves its local registration intact—run `sudo clash-source revoke SOURCE_ID` (optionally `--revision REVIEWED_DIGEST`) to remove it and discard queued work and snapshots (revoking the active source enters **C**, clears **B**'s lease, and stops the core; revoking an inactive source leaves the active one alone). With runtime routing in **C**, you can pick a registered replacement via `sudo clash-source use SOURCE_ID --select-only` and then run `sudo proxy-control recover`.
-
-`clash-source-select.path` watches the GUI's `profiles.yaml` and requests the matching registered source when you switch to a mapped UID (unknown profiles do nothing, and editing GUI URLs/YAML/scripts grants no authority). If the GUI selection and active source disagree, check the logs:
-
-```bash
-journalctl -u clash-source-select -u clash-source-download -u clash-source-apply
-```
-
-In **A**, a GUI selection fetches and stages the source for the next `clash-on`.
-
-`clash-source refresh` only prepares a candidate; to trigger the automatic fetch-and-apply pipeline directly, start `clash-source-refresh.service`. An explicit `clash-on` starts with the accepted snapshot when available and queues one pending update—once **B** stays healthy for 90 seconds under the same boot, snapshot, policy, and routing selection, the coordinator kicks off the downloader (leaving healthy **B** resets the timer; **C** keeps requests queued, and `clash-off` cancels pending requests). The root timer also checks whether the selected source is due starting about two minutes after boot, even with the GUI closed (up to three fetch attempts 15 seconds apart, 210-second service timeout; if an import or rollback is still settling, the candidate waits to apply by digest). At launch, the wrapper points registered profiles at the local controlled endpoint (restart an already-open Verge once to pick it up); Verge's refresh button uses that same queue and reports success once the candidate takes effect or proves equivalent to the running snapshot. Verge runs its own timer while open in **B**, and the root timer reads the profile's saved interval and auto-update toggle when Verge is closed (default 30 minutes; `0` disables scheduled refresh).
-
-If the current snapshot stays authorized and intact with fresh full health, readiness, and any required **B** lease, a rejected or unchanged candidate leaves the running core and existing connections untouched (invalid authority or failed health triggers **C** recovery instead). Applying an actual change enters **C** before swapping the core over helper IPC, reruns import checks, and waits for proxy health before returning **B**. Worker failures break down into `fetch`, `parse`, `render`, or `pin-addresses` (`Subscription download` in `proxy-status` adds fixed DNS/TLS/connection/HTTP categories, HTTP status, and pending-apply status; `Profile refresh` shows audit/health verdicts; `Dropped leaves` counts exclusions; `Leaf session sample` shows auth refusals and unavailable sessions from bounded runtime probes). After authorized TLS filtering, up to `max(1, remaining_node_count // 5)` unresolvable nodes and loopback placeholders may be dropped; non-public DNS answers or literal endpoints reject the candidate, keeping a valid fallback if one exists or holding **C** otherwise.
+If a candidate leaves forwarding unchanged and the current snapshot remains authorized and healthy, existing connections stay open. A real configuration change transitions through **C** before a restart and new health proof. Failed candidates retain a verified compatible fallback, or leave traffic blocked.
 
 ### Recover a registered source
 
-With runtime routing enabled and proxy intent active in **C**, you can apply the selected source's latest downloaded candidate:
+In blocked mode, select an existing source and use the recovery controls. Applying an eligible cached candidate retains the existing policy. Fetching while blocked requires administrator approval for a bounded recovery lease. For operator recovery, the terminal also provides:
 
 ```sh
 sudo proxy-control recover --cached
-```
-
-This checks the download before stopping the core (it must differ from the accepted snapshot and match the current registration and routing policy, with normal audit/health checks gating **B**; both the command and `proxy-status` explain why a cached candidate was rejected). If no compatible download exists, fetch a fresh one:
-
-```sh
 sudo proxy-control recover
 ```
 
-During both operations, **C** keeps ordinary app and guest internet access blocked. A dedicated resolver validates DNSSEC over configured DoT upstreams, the worker uses pinned addresses for registered HTTPS origins with TLS verification and exact redirects, and the firewall scopes recovery traffic by service identity, physical interface, source, destination, and port under a 55-second kernel lease (cut early on uplink changes or suspend). Download failure holds **C** and preserves the accepted baseline; in `proxy-only`, the download must still include the selected fixed exit (to adopt a different exit, follow the exit workflow below; on setups without runtime routing, use the manual workflow from **A**).
-
 ### Inspect subscription changes
 
-Normal node rotation is imported automatically here. If you want to inspect how the selected source's candidate differs from its accepted baseline, run:
-
-```sh
-clash-diff
-```
-
-This reads local snapshots via `sudo` without downloading, writing approvals, or changing network mode in **A**, **B**, or **C**. It prints node addresses, ports, TLS names, groups, and rules while redacting credentials and nested transport values (use `clash-diff --json` for JSON)—it's purely diagnostic, not required before updates.
-
-`proxy-status` displays `Profile refresh` (result, reason, audit categories/counts) and `Last auto approval` (categories, unique node count, timestamp). `fallback` means the rejected candidate was skipped and the old snapshot stayed active; `verifying` means an import is waiting on health acceptance. Structural blocks mean you need to fix the source content or local policy rather than approving routine rotation. Every five minutes, a desktop notification timer reads local state and surfaces only download failures, refused imports, rollbacks, and health failures through Noctalia using fixed categories (no node names, URLs, or credentials)—successful updates, recoveries, audit warnings, age, and GUI-copy differences never pop up notifications.
+Use `proxy-status --json` for sanitized fetch, validation, and rollback results. An administrator can compare a downloaded candidate with its local accepted baseline using `mihomo-diff`. This operation reads local data and omits authentication values.
 
 ### Portal login
 
-To log into a captive portal, switch explicitly to **A** (`clash-off`) and run `firefox-portal http://192.168.1.1/` with the actual literal portal IP. It opens an extension-free disposable profile behind a single-IP port-80/443 relay for up to 15 minutes (redirects to other IPs fail—review the target and open a separate session if needed), wiping its data on exit. Daily Firefox can keep using **A**; switch back to **B** before launching `firefox-identity`. Keep an offline-bootable generation and a backup of your registration key—`firefox-portal` doesn't create a recovery generation or alter DNS fallback policy.
+Run `mihomo-off` and authorize the return to **A**, then open a temporary portal session for the actual literal address, for example `firefox-portal http://192.168.1.1/`. The relay permits that address on ports 80 and 443 for up to 15 minutes.
 
 ## Switching modes
 
-Use `clash-on` and `clash-off` in Brush. With runtime routing, `clash-on` allows up to 90 seconds per core startup for DNS/TUN warmup and fresh readiness proof; if a restored snapshot repeatedly fails data-plane checks, `clash-on` can try one compatible cached update in **C** (and with `my.proxy.startupRecoveryFetch` enabled here, one scoped download in **C** if the cache isn't usable—all sharing a 210-second readiness deadline from the first core start). Closing the GUI leaves proxy intent and the core active; run `clash-off` to stop managed proxy access.
+```sh
+mihomo-on
+mihomo-routing proxy-only EXIT_ID
+mihomo-routing rules
+mihomo-off
+```
 
-`clash-rules` and `clash-proxy-only` pick a routing submode and request **B** in one step (allowing up to 90 seconds after core startup to confirm readiness), printing the result or failure stage in the terminal without opening the GUI, sending notifications, or running `proxy-status` (underlying commands: `sudo proxy-control routing rules` and `sudo proxy-control routing proxy-only`). `clash-off` preserves the choice for the current boot, `clash-on` reuses it, and rebooting resets to `rules`. `proxy-only` requires an accepted pinned source—if preparation or full health fails, **C** stays up and the selection remains ready to retry.
+The page displays both **A/B/C** and the requested and applied routing policy. The WebUI Routes page states the difference: `rules` uses the subscription's rules and permits DIRECT; `proxy-only` sends all managed application and DNS egress through one approved fixed exit and never uses DIRECT. `mihomo-on` only enters **B**; it does not choose the routing mode for you.
 
-Use `clash-egress` to list accepted-source exit IDs and `clash-egress APPROVED_NODE_ID` (full ID from the list) to select one and request strict **B** (root equivalents: `sudo proxy-control egress list` and `sudo proxy-control egress APPROVED_NODE_ID`). Switching exits goes through **C** to close old streams and associations, survives `clash-off`/`clash-on` for the current boot, and requires accepting source updates in `rules` first if the chosen node's definition changes (see [routing policy](proxy.md#routing-policy)).
+Selecting `proxy-only` requires a fixed exit from the accepted source. Use `mihomo-node list --fixed` to find its ID. The placeholder in the fixed-exit dropdown is not a submission; leave fixed exit with **Switch to routing rules** on the Routes page or:
 
-Underneath, `sudo proxy-control on` opens the single-use import window and starts the helper (using the registered candidate with controlled sources, or GUI-supplied config in compatibility mode), while `sudo proxy-control off` clears authority, stops the helper, and verifies direct firewall/routing policy (`clash-off` also closes the GUI in the background; check direct DNS health separately with `proxy-status`). Launching `clash-verge` alone in **A** never authorizes a core.
+```sh
+mihomo-routing rules
+```
 
-| Command | Purpose |
-|---|---|
-| `sudo proxy-control preflight` | Check controlled-source config and assets without changing intent |
-| `proxy-policy` | Show network permissions and policy |
-| `proxy-control status auto --check` | Check readiness for the requested mode |
-| `proxy-control status proxy` | Show proxy status |
-| `proxy-control wait proxy` | Wait up to 30 seconds for proxy readiness |
-| `proxy-control status direct` | Show direct-access status |
-| `firefox --check` | Check browser prerequisites without opening a window |
+The fixed-exit list contains only nodes from the currently selected subscription that passed review and are reachable from the catch-all; switch subscriptions on the Subscriptions page and let them verify first. Changing the fixed exit withdraws the existing **B** authorization and waits for a new health proof. Selecting `rules` or returning to **A** requires system authentication because either operation can permit direct routing.
 
-`status auto` tracks the requested mode, `--check` exits nonzero when not ready, and `wait` prints progress every 10 seconds.
-
-| Tool | Output |
-|---|---|
-| `proxy-status` | Mode, DNS, readiness, failed probe layer, refresh result, and audit counts |
-| `clash-diff` | Candidate changes against the selected source's accepted baseline |
-| `proxy-status --plain` | Plain text suitable for logs |
-| `proxy-status --json` | Structured status |
-| `proxy-inspect` | Passive service, link, queue, and resource diagnostics |
-| `proxy-application-check` | On-demand desktop DNS, desktop HTTPS and strict relay checks in ready **B** |
-| `proxy-inspect --posture` | Listener bindings, declared ingress, and local trust settings |
-| `egress-audit` | Additional active network probes |
-
-Pass `--no-color` or set `NO_COLOR` to strip colors from `proxy-status`.
-
-`proxy-policy` displays native UID/interface/CIDR grants alongside core `DIRECT` ranges, remote target grants, and subscription trust. Remember those are separate planes: a restricted native policy paired with broad core `DIRECT` ranges still lets clients hitting a local proxy inlet use those core ranges—to lock down host LAN access completely, set both `directEgress.mode="restricted"` and `localTargetCidrs=[]`, then grant only what you need. `proxy-inspect` reports command-failure categories and exit codes without leaking arbitrary service stderr.
-
-`proxy-inspect --posture` lists IPv4 and IPv6 listeners in the caller's network namespace separately from declared ingress rules for LAN, tailnet, and routed guests (a proxy-port hint flags items to review without connecting to them; `--json` adds structured results and Unix socket metadata for control, browser, and container endpoints). To inspect startup trust overrides, run `proxy-inspect --posture --pid PID` or `sudo proxy-inspect --posture --privileged` (the report shows tracked variable names and comparison status, system CA bundle digest, SSH state, and readable Tailscale settings; run from the desktop session to include its stored proxy mode). The desktop config asserts that OpenSSH stays disabled and declared host ingress omits TCP/22.
+`proxy-status --json` shows the network mode, DNS, readiness, failed probe layer, application health, and source results. `proxy-inspect` shows service and listener diagnostics, `proxy-policy` shows effective policy, and `proxy-application-check` runs desktop DNS, HTTPS, and strict relay observations in healthy **B**. Root can run `proxy-control preflight` for a read-only check of source readiness.
 
 ## Remote desktop
 
 Sunshine starts with `graphical-session.target` and exposes the session as **Desktop**. After deploying, log into the desktop, open `https://localhost:47990` locally to set credentials and approve Moonlight's pairing PIN, log both phone and computer into the same permitted tailnet, and add the computer's Tailscale IP manually in Moonlight (discovery isn't needed; `trustedLanCidrs` defaults to empty so physical LAN IPs aren't exposed).
 
-The web UI accepts local clients only, UPnP is off, and streaming uses the explicit tailnet TCP/UDP port lists in [options.nix](../system/config/network/options.nix) (emptying a protocol list closes all incoming services for it; removing a port cuts existing peer connections on that port while leaving other authorized services and outbound connections intact). Configure phone-to-computer grants separately in the Tailscale admin console. **A** and healthy **B** allow remote desktop, whereas **C** cuts the session (including live UDP flows and decrypted tailnet input)—use `clash-off` locally if you want direct **A**.
+The web UI accepts local clients only, UPnP is off, and streaming uses the explicit tailnet TCP/UDP port lists in [options.nix](../system/config/network/options.nix) (emptying a protocol list closes all incoming services for it; removing a port cuts existing peer connections on that port while leaving other authorized services and outbound connections intact). Configure phone-to-computer grants separately in the Tailscale admin console. **A** and healthy **B** allow remote desktop, whereas **C** cuts the session (including live UDP flows and decrypted tailnet input)—use `mihomo-off` locally if you want direct **A**.
 
 [sunshine.nix](../system/programs/sunshine.nix) picks the CUDA build variant, with `https://cache.nixos-cuda.org` providing binaries matching the lockfile (verify cache hits without local builds via `nix build --max-jobs 0 --no-link .#nixosConfigurations.lfour.config.services.sunshine.package`). Credentials and pairing state live in the user's Sunshine directory, while the Desktop entry and service settings are declarative—verify hardware capture/encoding and phone streaming in the live graphical session:
 
@@ -152,7 +78,7 @@ sudo tailscale netcheck
 sudo tailscale ping <phone-tailnet-name-or-IP>
 ```
 
-See [Direct egress](egress.md) for optional restricted **B** (which keeps negotiated Sunshine media), the Unbound DoT toggle, and time destination pins (**C** always cuts remote control). If Tailscale socket marking fails, **B** blocks unmarked root UDP—check service permissions and socket marks, or use `clash-off` locally for direct access (upgrade checks are in [maintenance](maintenance.md#validation); dedicated guest accounts keep their own boundary).
+See [Direct egress](egress.md) for optional restricted **B** (which keeps negotiated Sunshine media), the Unbound DoT toggle, and time destination pins (**C** always cuts remote control). If Tailscale socket marking fails, **B** blocks unmarked root UDP—check service permissions and socket marks, or use `mihomo-off` locally for direct access (upgrade checks are in [maintenance](maintenance.md#validation); dedicated guest accounts keep their own boundary).
 
 ## State and diagnosis
 
@@ -186,7 +112,7 @@ Readiness requires current-generation mode, DNS, broker, and relay observations,
 | Reason | Where to look |
 |---|---|
 | `request`, `reload` | Transition awaiting core health and verification |
-| `unauthorized-core`, `core-gone` | Operator intent, launcher/helper, and core cgroup |
+| `unauthorized-core`, `core-gone` | Operator intent, Mihomo launcher, and core cgroup |
 | `no-tun`, `tun` | Device, managed routing table/rules, real route selection, and fake-IP HTTP path |
 | `config` | Snapshot digest, managed API values, and TCP/UDP listener identity |
 | `route` | Actual logged leaf is `DIRECT`/`REJECT` or inconsistent with the selected graph |
@@ -196,7 +122,7 @@ Readiness requires current-generation mode, DNS, broker, and relay observations,
 | DNS `degraded-dot-only` | Check **A**'s authenticated DoT upstreams and DNSSEC probe result |
 
 ```sh
-journalctl -b -u proxy-mode -u dns-upstream -u gost-relay -u clash-verge
+journalctl -b -u proxy-mode -u dns-upstream -u gost-relay -u mihomo
 cat /run/proxy-mode/health.json
 cat /run/dns-upstream/state.json
 cat /var/lib/dns-upstream/history.log
@@ -227,15 +153,15 @@ Counts only cover drops with counters in those chains (`uncounted_rules` reports
 
 ### Refresh status
 
-`proxy-status` splits update info across `Auto update` (schedule), `Profile refresh`/`Update result` (latest refresh), and `Profile vs runtime` (GUI copy—display-only for controlled sources, or GUI-to-snapshot digest diff for compatibility imports), while `proxy-policy` includes `profile_refresh` and `proxy-inspect` exposes up to 20 sanitized history entries.
+`proxy-status` splits update info across `Auto update` (schedule), `Profile refresh`/`Update result` (latest refresh), and `Profile vs runtime` (legacy import digest, when configured), while `proxy-policy` includes `profile_refresh` and `proxy-inspect` exposes up to 20 sanitized history entries.
 
-`Subscription download` separates fetching/download errors from import: `deferred` means network protection postponed the attempt (not a failure, no popup), `Content audit` shows automatic content approval (not health acceptance), `restored` means startup reused an accepted snapshot, `verifying` means import is waiting for health acceptance, `fallback` means the rejected candidate was skipped in favor of the prior snapshot, and `rolled_back` means authority was restored and a core swap requested (check readiness fields to confirm core recovery). Failed latest updates are shown separately from subscription age so the prior acceptance time stays visible (controlled sources follow root records; GUI timestamps don't prove root success), and differing digests only mean differing content, not which file is newer. Subscription switches share the same root policy without expanding `subscriptionAuditAllowedHosts`; if protected routes stay indeterminate, `enforce` keeps the old snapshot so you can inspect the audit category before adjusting policy.
+`Subscription download` separates fetching/download errors from import: `deferred` means network protection postponed the attempt (not a failure, no popup), `Content audit` shows automatic content approval (not health acceptance), `restored` means startup reused an accepted snapshot, `verifying` means import is waiting for health acceptance, `fallback` means the rejected candidate was skipped in favor of the prior snapshot, and `rolled_back` means authority was restored and a core swap requested (check readiness fields to confirm core recovery). Failed latest updates are shown separately from subscription age so the prior acceptance time stays visible from the accepted source record, and differing digests only mean differing content, not which file is newer. Subscription switches share the same root policy without expanding `subscriptionAuditAllowedHosts`; if protected routes stay indeterminate, `enforce` keeps the old snapshot so you can inspect the audit category before adjusting policy.
 
-Every five minutes, the user notification timer reads local files and combines update/health failures into one message per round—deduplicating refresh failures by result and full digest, download failures by attempt time, and health failures by state transition (storing state privately in `$XDG_STATE_HOME/clash-verge/refresh-notified.json` only after delivery succeeds, and never fetching subscriptions or popping up on success, recovery, audit warnings, age, or GUI-copy diffs).
+Every five minutes, the user notification timer reads local files and combines update/health failures into one message per round—deduplicating refresh failures by result and full digest, download failures by attempt time, and health failures by state transition (storing state privately in `$XDG_STATE_HOME/mihomo/refresh-notified.json` only after delivery succeeds, and never fetching subscriptions or popping up on success, recovery, audit warnings, or subscription age).
 
 ### Subscription reachability
 
-Run `proxy-subscription --check --json` to test the current subscription directly: it reads the URL from the GUI index and reports HTTP status, transport, elapsed time, bytes, HTTPS, and redirect count (pass `--etag` for conditional GET). It tries the permitted direct path first and falls back to the configured mixed port only on transport failure (complete HTTP replies like `403` are reported straightaway without retrying over proxy), without writing profiles, importing config, or advancing timestamps. The default total deadline is 15 seconds (`--timeout` accepts 1–120 s), capped at 8 MiB and three same-origin redirects (cross-origin redirects and HTTPS downgrades are refused), and output omits URLs, bodies, and validators. `proxy-inspect --deep` adds service restart counts and a fixed journal query for privileged troubleshooting.
+Use `mihomo-source refresh` to request a refresh and `proxy-status --json` to inspect the download phase, HTTP status, and validation result.
 
 ## Coordination and firewall repair
 
@@ -248,7 +174,7 @@ sudo systemctl restart nftables.service
 sudo systemctl start nftables-verify.service
 ```
 
-Restart/reload reinstalls the owned static policy plus the safety mode atomically (proxy intent passes through **C** before health reopens **B**, and `inet lf_policy_guard` keeps proxy-intended traffic blocked if the main table vanishes—before a live rollback to a generation predating `inet lf_policy_guard`, switch to **A** with `clash-off` first to clear its per-packet checks). Stopping `nftables` leaves its policy active; `nftables-verify-repair.service` explicitly repairs and rechecks, while `nftables-recover` retries a failed `nftables` unit and resumes enabled network/time services whose boot jobs were cancelled by the firewall dependency. Never flush the global ruleset.
+Restart/reload reinstalls the owned static policy plus the safety mode atomically (proxy intent passes through **C** before health reopens **B**, and `inet lf_policy_guard` keeps proxy-intended traffic blocked if the main table vanishes—before a live rollback to a generation predating `inet lf_policy_guard`, switch to **A** with `mihomo-off` first to clear its per-packet checks). Stopping `nftables` leaves its policy active; `nftables-verify-repair.service` explicitly repairs and rechecks, while `nftables-recover` retries a failed `nftables` unit and resumes enabled network/time services whose boot jobs were cancelled by the firewall dependency. Never flush the global ruleset.
 
 ## Firewall table migration
 
@@ -273,13 +199,13 @@ This root command holds the operator and policy locks and commits all three dele
 
 On the host, the `Mihomo` interface is the managed `veth`—inspect the actual core TUN and `auto-redirect` table with `sudo ip -n lf-clash-core link` and `sudo ip netns exec lf-clash-core nft list table inet mihomo`, and use `proxy-control status proxy --check` for the full readiness contract (a host interface alone doesn't prove readiness).
 
-`clash-on` stops the old helper, rebuilds the private namespace, preserves source authorization, and drops existing core connections; physical uplink changes and resume restart the authorized core automatically. If a LAN or VPN overlaps the internal link, assign an unused private `/30` and `/64` via `my.proxy.coreLink` (adjusting each subnet and its host/core endpoints together—never disable the overlap check). Internal MACs are distinct local unicast addresses independent of physical MAC randomization. Keep a working previous generation before activating changes.
+`mihomo-on` restarts the managed core when a new runtime is required, rebuilds the private namespace, preserves source authorization, and drops existing core connections; physical uplink changes and resume restart the authorized core automatically. If a LAN or VPN overlaps the internal link, assign an unused private `/30` and `/64` via `my.proxy.coreLink` (adjusting each subnet and its host/core endpoints together—never disable the overlap check). Internal MACs are distinct local unicast addresses independent of physical MAC randomization. Keep a working previous generation before activating changes.
 
 To roll back to an older generation that uses a host-owned TUN:
 
 1. Run `sudo proxy-control off` and wait for **A**.
 2. Stop `clash-core-network.service` (its cleanup removes only its own namespace, `veth`, and route priorities, refusing to delete foreign interfaces or a legacy TUN).
-3. Activate the chosen generation and start it with `clash-on`.
+3. Activate the chosen generation and start it with `mihomo-on`.
 
 ## Configuration
 
@@ -290,7 +216,7 @@ To roll back to an older generation that uses a host-owned TUN:
 | [profile.nix](../system/config/network/proxy/profile.nix) | Root-owned managed DNS/TUN/profile contract |
 | [routing.nix](../system/config/network/proxy/routing.nix) | `runtimeRouting`, immutable rules/proxy-only policies, and `proxyOnlyDnsUpstreams` |
 | [options.nix](../system/config/network/options.nix) | Host/guest private access, per-interface guest trust/sources, dedicated socket guest accounts, host-service ports, hotspot, tailnet, and Wi-Fi MAC policy |
-| [cvr-merge.nix](../home/config/clash/cvr-merge.nix) | Matching Clash GUI Merge template and routing enhancement |
+| [source_worker.py](../system/programs/mihomo/service/source_worker.py) | Controlled source download, validation, and rendering |
 | [firefox.nix](../home/programs/firefox/firefox.nix), [options.nix](../home/programs/firefox/options.nix) | Native browser, `networkPath`, `nvidiaAcceleration`, privacy, policy, fonts, and outer sandbox |
 
 TUN defaults (`Mihomo`, table 2022, rule priority 9000, internal marks 8227/8228, fallback priority 32768, file descriptor 0) are shared across parser, template, and health checks; `tunMode=false` selects HTTP-only/`redir-host` without a TUN, and the fake-IP network is derived from `fakeIpRange` (don't edit consumers separately).
@@ -375,7 +301,7 @@ systemctl list-units 'hermes-time@*.service'
 
 ## Offline recovery
 
-If you intentionally want direct access, run `clash-off`. For portal or DNS recovery in **A** under the default `dnsEncryption="opportunistic"`, check DNS state/history and enable the bounded-renewal override only if needed:
+If you intentionally want direct access, run `mihomo-off`. For portal or DNS recovery in **A** under the default `dnsEncryption="opportunistic"`, check DNS state/history and enable the bounded-renewal override only if needed:
 
 ```sh
 sudo touch /run/dns-upstream/force-plaintext
@@ -383,7 +309,7 @@ sudo touch /run/dns-upstream/force-plaintext
 sudo rm /run/dns-upstream/force-plaintext
 ```
 
-This allows plaintext DNS while still billing the session budget, and never overrides **C**'s egress guard (see [DNS](dns.md)). Under `my.proxy.dnsEncryption="strict"`, the override is ignored and no plaintext fallback is granted (`clash-off` still selects **A** with encrypted DNS)—try a literal HTTP portal IP, switch uplinks, or fix the declared DoT upstreams (if a portal depends on broken public DNS, boot into a pre-built `opportunistic` generation, so keep one handy before travelling; private split DNS and MagicDNS still follow their normal approvals and mode rules).
+This allows plaintext DNS while still billing the session budget, and never overrides **C**'s egress guard (see [DNS](dns.md)). Under `my.proxy.dnsEncryption="strict"`, the override is ignored and no plaintext fallback is granted (`mihomo-off` still selects **A** with encrypted DNS)—try a literal HTTP portal IP, switch uplinks, or fix the declared DoT upstreams (if a portal depends on broken public DNS, boot into a pre-built `opportunistic` generation, so keep one handy before travelling; private split DNS and MagicDNS still follow their normal approvals and mode rules).
 
 If a system generation itself won't boot or is broken:
 

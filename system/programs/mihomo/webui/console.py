@@ -1,0 +1,1148 @@
+"""Serve the local Mihomo console and provide its terminal entry points."""
+
+import argparse
+import collections
+from contextlib import contextmanager
+import ctypes
+import fcntl
+import getpass
+import hmac
+import http.client
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import select
+import secrets
+import signal
+import socket
+import socketserver
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib.parse import quote, urlencode
+
+
+BROKER = "/run/mihomo-control/control.sock"
+REQUEST_LIMIT = 32768
+REPLY_LIMIT = 2 * 1024 * 1024
+ACTIVE_SECONDS = 300
+SESSION_SECONDS = 1200
+PAIR_SECONDS = 120
+BROKER_SECONDS = 565
+SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
+DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+ERROR_CODE = re.compile(r"[a-z0-9][a-z0-9-]{0,79}\Z")
+SECRET = re.compile(r"[a-zA-Z0-9_-]{32,48}\Z")
+PALETTES = ("valley", "wuling")
+APPEARANCES = ("light", "dark")
+LANGUAGES = ("zh", "en")
+DEFAULT_PREFERENCES = {"palette": "valley", "appearance": "light", "language": "zh"}
+CURRENT_SETTINGS = Path("/etc/mihomo-console/settings.json")
+
+ASSETS = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/console.css": ("console.css", "text/css; charset=utf-8"),
+    "/console.js": ("console.js", "text/javascript; charset=utf-8"),
+    "/terrain.js": ("terrain.js", "text/javascript; charset=utf-8"),
+}
+READ_ACTIONS = {
+    "/api/status": "status",
+    "/api/sources": "source.list",
+    "/api/nodes": "nodes.list",
+    "/api/egress": "egress.list",
+    "/api/rule-egress": "routing.summary",
+}
+
+
+def render_index(template, preferences):
+    marker = b'<html lang="zh-CN" data-palette="valley" data-appearance="light">'
+    if marker not in template:
+        return template
+    language = preferences.get("language", "zh")
+    tag = (f'<html lang="{"en" if language == "en" else "zh-CN"}"'
+           f' data-palette="{preferences["palette"]}"'
+           f' data-appearance="{preferences["appearance"]}"'
+           f' data-language="{language}">').encode()
+    return template.replace(marker, tag, 1)
+
+
+class RequestError(Exception):
+    def __init__(self, code, status=400):
+        self.code = code
+        self.status = status
+
+
+def json_bytes(value):
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def strict_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+def json_object(data):
+    try:
+        value = json.loads(data, object_pairs_hook=strict_object)
+    except (ValueError, RecursionError) as error:
+        raise RequestError("invalid-request") from error
+    if not isinstance(value, dict):
+        raise RequestError("invalid-request")
+    return value
+
+
+def socket_request(path, data, timeout):
+    request = json_bytes(data) + b"\n"
+    if len(request) > REQUEST_LIMIT:
+        raise RequestError("invalid-request-length", 413)
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(timeout)
+        sock.connect(path)
+        sock.sendall(request)
+        with sock.makefile("rb") as reader:
+            reply = reader.readline(REPLY_LIMIT + 1)
+        if not reply.endswith(b"\n") or len(reply) > REPLY_LIMIT:
+            raise RequestError("invalid-backend-response", 502)
+    return json_object(reply)
+
+
+def broker(action, args):
+    try:
+        response = socket_request(BROKER, {"action": action, **args}, BROKER_SECONDS)
+    except TimeoutError as error:
+        raise RequestError("backend-timeout", 504) from error
+    except OSError as error:
+        raise RequestError("broker-unavailable", 503) from error
+    if response.get("ok") is True:
+        return response.get("result")
+    error = response.get("error")
+    if not isinstance(error, str) or not ERROR_CODE.fullmatch(error):
+        raise RequestError("invalid-backend-response", 502)
+    authorization_errors = ("authorization-denied", "authorization-cancelled", "authorization-timeout",
+                            "local-session-required", "authentication-agent-unavailable")
+    raise RequestError(error, 403 if error in authorization_errors else 409)
+
+
+class ControllerConnection(http.client.HTTPConnection):
+    def __init__(self, uid):
+        super().__init__("localhost", timeout=8)
+        self.path = f"/run/user/{uid}/mihomo/controller.sock"
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+def controller(settings, method, path, body=None):
+    connection = ControllerConnection(settings["desktop_uid"])
+    try:
+        connection.request(method, path, body=json_bytes(body) if body is not None else None,
+                           headers={"Content-Type": "application/json"})
+        reply = connection.getresponse()
+        payload = reply.read(REPLY_LIMIT + 1)
+        if reply.status in (401, 403):
+            raise RequestError("controller-denied", 403)
+        if reply.status == 429:
+            raise RequestError("controller-busy", 409)
+        if reply.status >= 400:
+            raise RequestError("controller-request-failed", 409)
+        if not payload:
+            return {}
+        if len(payload) > REPLY_LIMIT:
+            raise RequestError("invalid-backend-response", 502)
+        return json_object(payload)
+    except (OSError, http.client.HTTPException) as error:
+        raise RequestError("controller-unavailable", 503) from error
+    finally:
+        connection.close()
+
+
+def node_catalog(settings):
+    proxies = controller(settings, "GET", "/proxies").get("proxies")
+    if not isinstance(proxies, dict):
+        raise RequestError("invalid-backend-response", 502)
+    return proxies
+
+
+def public_nodes(settings):
+    catalog = node_catalog(settings)
+    result = []
+    for name, record in catalog.items():
+        if not node_name(name) or not isinstance(record, dict):
+            continue
+        names = record.get("all")
+        if not isinstance(names, list) or record.get("type") != "Selector":
+            continue
+        members = []
+        for member in names:
+            node = catalog.get(member, {}) if node_name(member) else {}
+            if not isinstance(node, dict) or not node:
+                continue
+            history = node.get("history")
+            recent = history[-1] if isinstance(history, list) and history else {}
+            delay = recent.get("delay") if isinstance(recent, dict) else None
+            kind = node.get("type")
+            members.append({
+                "name": member,
+                "type": kind[:48] if isinstance(kind, str) else None,
+                "delay": delay if type(delay) is int and 0 < delay <= 60000 else None,
+            })
+        selected = record.get("now")
+        result.append({"name": name, "selected": selected if node_name(selected) else None,
+                       "members": members})
+    result.sort(key=lambda group: (group["name"] != "lf-remote", group["name"].casefold()))
+    return {"groups": result}
+
+
+def node_name(value):
+    return (isinstance(value, str) and 0 < len(value) <= 256
+            and all(ord(char) >= 32 and ord(char) != 127 for char in value))
+
+
+def node_summary(node):
+    result = {}
+    if not isinstance(node, dict):
+        return result
+    kind = node.get("type")
+    if node_name(kind):
+        result["type"] = kind[:48]
+    history = node.get("history")
+    recent = history[-1] if isinstance(history, list) and history else {}
+    delay = recent.get("delay") if isinstance(recent, dict) else None
+    if type(delay) is int and 0 < delay <= 60000:
+        result["delay"] = delay
+    return result
+
+
+def rule_egress(settings):
+    """Read the selected node of the catch-all rule without exposing the ruleset."""
+    rules = controller(settings, "GET", "/rules").get("rules")
+    if not isinstance(rules, list):
+        return {}
+    target = None
+    for rule in reversed(rules):
+        if not isinstance(rule, dict):
+            continue
+        kind = rule.get("type")
+        if isinstance(kind, str) and kind.upper() in ("MATCH", "FINAL"):
+            target = rule.get("proxy")
+            break
+    if not node_name(target):
+        return {}
+    proxies = node_catalog(settings)
+    record = proxies.get(target)
+    if isinstance(record, dict) and record.get("type") in ("Selector", "URLTest", "Fallback", "LoadBalance"):
+        selected = record.get("now")
+        if not node_name(selected):
+            return {"group": target}
+        result = {"group": target, "node": selected}
+        result.update(node_summary(proxies.get(selected)))
+        return result
+    if isinstance(record, dict):
+        result = {"group": target, "node": target}
+        result.update(node_summary(record))
+        return result
+    return {"group": target}
+
+
+def node_action(settings, action, args):
+    if action == "nodes.list":
+        return public_nodes(settings)
+
+    catalog = node_catalog(settings)
+    if action == "nodes.use":
+        group = args["group"]
+        name = args["name"]
+        record = catalog.get(group)
+        if not isinstance(record, dict) or record.get("type") != "Selector" or name not in record.get("all", ()):
+            raise RequestError("node-not-in-group")
+        controller(settings, "PUT", "/proxies/" + quote(group, safe=""), {"name": name})
+        return {"selected": name}
+
+    name = args["name"]
+    if name not in catalog:
+        raise RequestError("node-not-found")
+    query = urlencode({"timeout": 4500, "url": settings["delay_url"]})
+    value = controller(settings, "GET", f"/proxies/{quote(name, safe='')}/delay?{query}")
+    delay = value.get("delay")
+    return {"delay": delay if type(delay) is int and 0 < delay <= 60000 else None}
+
+
+def public_status(settings):
+    try:
+        process = subprocess.run([settings["status"], "--json"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RequestError("status-unavailable", 503) from error
+    if len(process.stdout) > REPLY_LIMIT:
+        raise RequestError("invalid-backend-response", 502)
+    state = json_object(process.stdout)
+    fields = (
+        "mode", "ready", "phase", "reason", "routing_applied", "routing_requested",
+        "routing_phase", "routing_epoch", "egress_requested", "verification", "alarm",
+        "dns_mode", "dns_validation", "source_recovery_cache",
+    )
+    public = {key: state[key] for key in fields
+              if key in state and (type(state[key]) in (bool, int) or state[key] is None
+                                   or isinstance(state[key], str) and ERROR_CODE.fullmatch(state[key]))}
+    for key, names in (
+        ("authorization_lease", ("active", "remaining")),
+        ("last_proxy_health", ("data_plane_ok", "tun_ok", "route_ok", "dns_ok", "managed_dns_ok")),
+        ("profile_refresh", ("result", "phase")),
+        ("source_fetch", ("result", "phase")),
+    ):
+        record = state.get(key)
+        if isinstance(record, dict):
+            public[key] = {field: record[field] for field in names if field in record
+                           and (type(record[field]) in (bool, int)
+                                or isinstance(record[field], str) and ERROR_CODE.fullmatch(record[field]))}
+    return public
+
+
+def valid_identifier(value):
+    return isinstance(value, str) and bool(SOURCE_ID.fullmatch(value))
+
+
+def valid_digest(value):
+    return isinstance(value, str) and bool(DIGEST.fullmatch(value))
+
+
+def https_url(value):
+    return isinstance(value, str) and value.startswith("https://") and len(value) <= 8192
+
+
+def validate_action(action, args):
+    if action in ("source.refresh", "proxy.on", "proxy.off", "source.list", "egress.list",
+                  "status", "nodes.list", "routing.summary"):
+        required, optional = {}, {}
+    elif action in ("source.use", "source.revoke"):
+        required, optional = {"id": valid_identifier}, {}
+    elif action == "source.import":
+        required = {"id": valid_identifier}
+        optional = {"url": https_url, "definition": lambda value: isinstance(value, dict), "revision": valid_digest}
+    elif action == "proxy.routing":
+        required, optional = {"mode": lambda value: value in ("rules", "proxy-only")}, {"egress": valid_digest}
+    elif action == "proxy.recover":
+        required, optional = {"cached": lambda value: type(value) is bool}, {}
+    elif action == "egress.use":
+        required, optional = {"id": valid_digest}, {}
+    elif action == "nodes.use":
+        required, optional = {"group": node_name, "name": node_name}, {}
+    elif action == "nodes.delay":
+        required, optional = {"name": node_name}, {}
+    else:
+        raise RequestError("unknown-action", 404)
+
+    if (not required.keys() <= args.keys() <= required.keys() | optional.keys()
+            or any(not (required | optional)[key](value) for key, value in args.items())):
+        raise RequestError("invalid-request")
+    if action == "source.import" and ("url" in args) == ("definition" in args):
+        raise RequestError("invalid-request")
+    if action == "proxy.routing" and ("egress" in args) != (args["mode"] == "proxy-only"):
+        raise RequestError("egress-required", 409)
+
+
+def perform(settings, action, args):
+    validate_action(action, args)
+    if action == "status":
+        return public_status(settings)
+    if action == "routing.summary":
+        return rule_egress(settings)
+    if action.startswith("nodes."):
+        return node_action(settings, action, args)
+    return broker(action, args)
+
+
+def sanitized_result(action, value):
+    if action in ("status", "nodes.list", "nodes.use", "nodes.delay"):
+        return value
+    if action == "source.list":
+        if not isinstance(value, dict) or not isinstance(value.get("sources"), list):
+            raise RequestError("invalid-backend-response", 502)
+        public = {}
+        for key in ("selected", "active_source", "verification"):
+            item = value.get(key)
+            public[key] = item if isinstance(item, str) and ERROR_CODE.fullmatch(item) else None
+        public["sources"] = [
+            {"id": item["id"], "revision": item["revision"],
+             "settled_digest": item.get("settled_digest")
+             if valid_digest(item.get("settled_digest")) else None}
+            for item in value["sources"] if isinstance(item, dict)
+            and valid_identifier(item.get("id")) and valid_digest(item.get("revision"))
+        ]
+        return public
+    if action == "egress.list":
+        if not isinstance(value, list):
+            raise RequestError("invalid-backend-response", 502)
+        return [{"id": item["id"],
+                 "name": item["name"] if node_name(item.get("name")) else None,
+                 "protocol": item["protocol"] if node_name(item.get("protocol")) else None}
+                for item in value if isinstance(item, dict) and valid_digest(item.get("id"))]
+    if action == "routing.summary":
+        if not isinstance(value, dict):
+            raise RequestError("invalid-backend-response", 502)
+        public = {}
+        for key in ("group", "node", "type"):
+            if node_name(value.get(key)):
+                public[key] = value[key][:256]
+        if type(value.get("delay")) is int and 0 < value["delay"] <= 60000:
+            public["delay"] = value["delay"]
+        return public
+    item = value.get("result") if isinstance(value, dict) else None
+    return {"result": item} if isinstance(item, str) and ERROR_CODE.fullmatch(item) else {}
+
+
+class Sessions:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.pair_codes = {}
+        self.tokens = {}
+        self.failures = collections.deque(maxlen=15)
+        self.last_active = time.monotonic()
+
+    def prune(self, now):
+        self.pair_codes = {key: until for key, until in self.pair_codes.items() if until > now}
+        self.tokens = {key: until for key, until in self.tokens.items() if until > now}
+        while self.failures and self.failures[0] + 60 <= now:
+            self.failures.popleft()
+
+    def live(self):
+        with self.lock:
+            now = time.monotonic()
+            self.prune(now)
+            return self.last_active + ACTIVE_SECONDS > now
+
+    def new_pair(self):
+        with self.lock:
+            now = time.monotonic()
+            self.prune(now)
+            code = secrets.token_urlsafe(24)
+            self.pair_codes = {code: now + PAIR_SECONDS}
+            self.last_active = now
+            return code
+
+    def pair(self, code):
+        with self.lock:
+            now = time.monotonic()
+            self.prune(now)
+            if len(self.failures) == self.failures.maxlen:
+                raise RequestError("pair-rate-limit", 429)
+            match = next((key for key in self.pair_codes if hmac.compare_digest(key, code)), None)
+            if match is None:
+                self.failures.append(now)
+                raise RequestError("invalid-pairing-code", 401)
+            del self.pair_codes[match]
+            self.last_active = now
+            self.tokens = {secrets.token_urlsafe(32): now + SESSION_SECONDS}
+            return next(iter(self.tokens))
+
+    def authorize(self, token):
+        with self.lock:
+            now = time.monotonic()
+            self.prune(now)
+            if not any(hmac.compare_digest(key, token) for key in self.tokens):
+                raise RequestError("session-required", 401)
+            self.last_active = now
+
+
+class LimitedThreads(socketserver.ThreadingMixIn):
+    daemon_threads = True
+
+    def __init__(self, *args, limit, **kwargs):
+        self.slots = threading.BoundedSemaphore(limit)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, request, address):
+        # Tracebacks from malformed client input could include credentials.
+        pass
+
+
+class LocalHTTP(LimitedThreads, HTTPServer):
+    allow_reuse_address = False
+    timeout = 0.5
+
+
+class PairSocket(LimitedThreads, socketserver.UnixStreamServer):
+    pass
+
+
+class PairHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(2)
+        _, uid, _ = struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != os.getuid():
+            return
+        with self.request.makefile("rb") as reader:
+            if reader.readline(6) != b"pair\n":
+                return
+        code = self.server.sessions.new_pair()
+        response = {"url": self.server.origin, "code": code}
+        assets = getattr(self.server, "assets_path", None)
+        if assets:
+            response["assets"] = assets
+        self.request.sendall(json_bytes(response) + b"\n")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(5)
+        super().setup()
+
+    def log_message(self, *args):
+        pass
+
+    def log_error(self, *args):
+        pass
+
+    def send_error(self, code, *unused):
+        self.reply(code, {"ok": False, "error": "invalid-http-request"})
+
+    def reply(self, code, body, content_type="application/json; charset=utf-8"):
+        data = json_bytes(body) if isinstance(body, dict) else body
+        self.send_response_only(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Connection", "close")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                         "img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(data)
+        self.close_connection = True
+
+    def one(self, key):
+        values = self.headers.get_all(key, ())
+        return values[0] if len(values) == 1 else None
+
+    def verify_host(self):
+        if self.one("Host") != self.server.expected_host:
+            raise RequestError("wrong-host", 421)
+
+    def verify_token(self):
+        token = self.one("Authorization")
+        if not token or not token.startswith("Bearer ") or not SECRET.fullmatch(token[7:]):
+            raise RequestError("session-required", 401)
+        self.server.sessions.authorize(token[7:])
+
+    def post_data(self):
+        if self.headers.get_all("Transfer-Encoding"):
+            raise RequestError("invalid-request")
+        if self.one("Content-Type") != "application/json":
+            raise RequestError("expected-json", 415)
+        length = self.one("Content-Length")
+        if not length or not re.fullmatch(r"[0-9]{1,5}", length) or not 0 < int(length) <= REQUEST_LIMIT:
+            raise RequestError("invalid-request-length", 413)
+        data = self.rfile.read(int(length))
+        if len(data) != int(length):
+            raise RequestError("invalid-request")
+        return json_object(data)
+
+    def asset(self, url):
+        name, content_type = ASSETS[url]
+        directory = asset_directory(self.server.settings, self.server.asset_directory)
+        try:
+            return (directory / name).read_bytes(), content_type
+        except OSError:
+            if url in self.server.assets:
+                return self.server.assets[url]
+            raise RequestError("not-found", 404)
+
+    def do_GET(self):
+        try:
+            self.verify_host()
+            if self.path == "/":
+                data, content_type = self.asset("/")
+                self.reply(200, render_index(data, self.server.preferences), content_type)
+                return
+            if self.path in ASSETS:
+                data, content_type = self.asset(self.path)
+                self.reply(200, data, content_type)
+                return
+            if self.path == "/api/preferences":
+                self.reply(200, {"ok": True, "result": self.server.preferences})
+                return
+            action = READ_ACTIONS.get(self.path)
+            if not action:
+                raise RequestError("not-found", 404)
+            self.verify_token()
+            result = sanitized_result(action, perform(self.server.settings, action, {}))
+            self.reply(200, {"ok": True, "result": result})
+        except RequestError as error:
+            self.reply(error.status, {"ok": False, "error": error.code})
+
+    def do_POST(self):
+        try:
+            self.verify_host()
+            if self.one("Origin") != self.server.origin:
+                raise RequestError("wrong-origin", 403)
+            if self.path == "/api/pair":
+                data = self.post_data()
+                code = data.get("code")
+                if data.keys() != {"code"} or not isinstance(code, str) or not SECRET.fullmatch(code):
+                    raise RequestError("invalid-pairing-code", 401)
+                self.verify_session()
+                result = {"token": self.server.sessions.pair(code)}
+            elif self.path == "/api/preferences":
+                self.verify_token()
+                data = self.post_data()
+                if (data.keys() != {"palette", "appearance", "language"}
+                        or data.get("palette") not in PALETTES
+                        or data.get("appearance") not in APPEARANCES
+                        or data.get("language") not in LANGUAGES):
+                    raise RequestError("invalid-request")
+                result = {
+                    "palette": data["palette"],
+                    "appearance": data["appearance"],
+                    "language": data["language"],
+                }
+                if self.server.preferences_path is None:
+                    raise RequestError("preferences-unavailable", 500)
+                try:
+                    save_preferences(self.server.preferences_path, result)
+                except OSError as error:
+                    raise RequestError("preferences-unavailable", 500) from error
+                self.server.preferences = result
+            elif self.path == "/api/action":
+                self.verify_token()
+                data = self.post_data()
+                action = data.pop("action", None)
+                if not isinstance(action, str) or action in READ_ACTIONS.values():
+                    raise RequestError("invalid-request")
+                self.verify_session()
+                result = sanitized_result(action, perform(self.server.settings, action, data))
+            else:
+                raise RequestError("not-found", 404)
+            self.reply(200, {"ok": True, "result": result})
+        except RequestError as error:
+            self.reply(error.status, {"ok": False, "error": error.code})
+
+    def verify_session(self):
+        if self.server.session and not local_session_active(self.server.settings, self.server.session):
+            raise RequestError("session-required", 401)
+
+
+def session_property(settings, session, key):
+    try:
+        process = subprocess.run(
+            [settings["loginctl"], "show-session", session, "--property", key, "--value"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = process.stdout.decode("ascii", errors="replace").strip()
+    return value if re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", value) else None
+
+
+def local_session_active(settings, identity):
+    try:
+        process = subprocess.run(
+            [settings["loginctl"], "show-session", identity,
+             "--property=Active,Remote,LockedHint,User,Seat"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2, check=True, text=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    fields = dict(line.split("=", 1) for line in process.stdout.splitlines() if "=" in line)
+    return (fields.get("User") == str(settings["desktop_uid"]) and bool(fields.get("Seat"))
+            and fields.get("Remote") == "no" and fields.get("Active") == "yes"
+            and fields.get("LockedHint") == "no")
+
+
+def runtime_directory(uid):
+    # A terminal can run outside logind (user-manager scope, SSH, tmux). The
+    # private socket directory does not need a login session; fall back to a
+    # checked per-UID directory under /tmp only when the runtime dir is absent.
+    candidates = [
+        Path(f"/run/user/{uid}/mihomo-console"),
+        Path(tempfile.gettempdir()) / f"mihomo-console-{uid}",
+    ]
+    for path in candidates:
+        try:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError:
+            continue
+        info = path.lstat()
+        if (stat.S_ISDIR(info.st_mode) and info.st_uid == uid
+                and stat.S_IMODE(info.st_mode) == 0o700):
+            return path
+    raise RequestError("unsafe-runtime-directory")
+
+
+def preferences_path(uid):
+    candidates = []
+    state_home = os.environ.get("XDG_STATE_HOME")
+    if state_home and os.path.isabs(state_home):
+        candidates.append(Path(state_home) / "mihomo-ui" / "preferences.json")
+    try:
+        home = Path.home()
+    except RuntimeError:
+        home = None
+    if home is not None and home.is_absolute():
+        candidates.append(home / ".local" / "state" / "mihomo-ui" / "preferences.json")
+    try:
+        candidates.append(runtime_directory(uid) / "preferences.json")
+    except RequestError:
+        pass
+    for path in candidates:
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            info = path.parent.lstat()
+        except OSError:
+            continue
+        if (stat.S_ISDIR(info.st_mode) and info.st_uid == uid
+                and stat.S_IMODE(info.st_mode) & 0o077 == 0):
+            return path
+    raise RequestError("unsafe-state-directory")
+
+
+def load_preferences(path):
+    try:
+        value = json.loads(path.read_bytes(), object_pairs_hook=strict_object)
+    except (OSError, ValueError, RecursionError):
+        return dict(DEFAULT_PREFERENCES)
+    if (not isinstance(value, dict)
+            or not {"palette", "appearance"} <= set(value) <= set(DEFAULT_PREFERENCES)
+            or value.get("palette") not in PALETTES
+            or value.get("appearance") not in APPEARANCES):
+        return dict(DEFAULT_PREFERENCES)
+    language = value.get("language", "zh")
+    return {
+        "palette": value["palette"],
+        "appearance": value["appearance"],
+        "language": language if language in LANGUAGES else "zh",
+    }
+
+
+def save_preferences(path, preferences):
+    data = json_bytes(preferences)
+    descriptor, temporary = tempfile.mkstemp(prefix=".preferences-", dir=str(path.parent))
+    try:
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
+
+def asset_directory(settings, fallback):
+    configured = settings.get("assets")
+    if not configured:
+        return fallback
+    try:
+        current = json.loads(CURRENT_SETTINGS.read_bytes())
+    except (OSError, ValueError):
+        current = None
+    if isinstance(current, dict):
+        candidate = Path(str(current.get("assets", "")))
+        if candidate.is_dir():
+            return candidate
+    return Path(configured)
+
+
+def settings_are_current(settings):
+    try:
+        current = json.loads(CURRENT_SETTINGS.read_bytes())
+    except (OSError, ValueError):
+        return True
+    if not isinstance(current, dict):
+        return True
+    console = current.get("console")
+    if isinstance(console, str) and os.path.realpath(console) != os.path.realpath(__file__):
+        return False
+    return True
+
+
+def terminate_console_server(path):
+    target = os.fsencode(str(path))
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == os.getpid():
+            continue
+        try:
+            if entry.stat().st_uid != os.getuid():
+                continue
+            arguments = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if arguments and arguments[-1] == b"":
+            arguments.pop()
+        if target not in arguments or b"_serve" not in arguments:
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            continue
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if not (entry / "cmdline").exists():
+                break
+            time.sleep(.05)
+        else:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    try:
+        info = path.lstat()
+        if stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid():
+            path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def temporary_session(settings):
+    identity = session_property(settings, "self", "Id")
+    if identity:
+        return identity if local_session_active(settings, identity) else None
+
+    # A terminal started by the user manager may be outside the login scope.
+    # Resolve that case only when this user has one unambiguous local seat.
+    try:
+        process = subprocess.run(
+            [settings["loginctl"], "list-sessions", "--json=short"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2, check=True,
+        )
+        sessions = json.loads(process.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if not isinstance(sessions, list):
+        return None
+    choices = []
+    for record in sessions:
+        if (not isinstance(record, dict) or record.get("uid") != settings["desktop_uid"]
+                or not record.get("seat")):
+            continue
+        identity = record.get("session")
+        if isinstance(identity, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", identity):
+            choices.append(identity)
+    if len(choices) != 1 or not local_session_active(settings, choices[0]):
+        return None
+    return choices[0]
+
+
+@contextmanager
+def terminal_authorization(settings, action, args):
+    admin = (action in ("source.import", "source.revoke", "proxy.on", "proxy.off")
+             or action == "proxy.routing" and args["mode"] == "rules"
+             or action == "proxy.recover" and not args["cached"])
+    if not admin:
+        yield
+        return
+    # A terminal launched from a user-manager scope can be outside logind.
+    # Keep graphical logins on their native Polkit agent, but let a sessionless
+    # tty start pkttyagent so this exact process can still be authorized.
+    if session_property(settings, "self", "Type") not in (None, "tty"):
+        yield
+        return
+    try:
+        terminal_fd = os.open("/dev/tty", os.O_RDWR | os.O_CLOEXEC)
+    except OSError:
+        yield
+        return
+    with os.fdopen(terminal_fd, "r+b", buffering=0) as terminal:
+        # Polkit requires the process start time together with its numeric PID.
+        fields = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
+        agent = None
+        read_fd, write_fd = os.pipe()
+        try:
+            try:
+                agent = subprocess.Popen(
+                    [settings["pkttyagent"], "--process", f"{os.getpid()},{fields[19]}",
+                     "--notify-fd", str(write_fd), "--fallback"],
+                    stdin=terminal, stdout=terminal, stderr=terminal, pass_fds=(write_fd,),
+                )
+            finally:
+                os.close(write_fd)
+            select.select([read_fd], [], [], 3)
+            yield
+        finally:
+            os.close(read_fd)
+            if agent is not None and agent.poll() is None:
+                agent.terminate()
+                try:
+                    agent.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    agent.kill()
+                    agent.wait()
+
+
+def perform_serve(settings, control_path, session):
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
+        raise OSError(ctypes.get_errno(), "cannot restrict service privileges")
+    os.umask(0o077)
+    with LocalHTTP(("127.0.0.1", 0), Handler, limit=12) as web:
+        assets = Path(settings["assets"])
+        web.asset_directory = assets
+        web.index_template = (assets / "index.html").read_bytes()
+        web.assets = {url: ((assets / name).read_bytes(), content_type)
+                      for url, (name, content_type) in ASSETS.items() if url != "/"}
+        web.expected_host = f"127.0.0.1:{web.server_port}"
+        web.origin = f"http://{web.expected_host}"
+        web.sessions = Sessions()
+        web.settings = settings
+        web.session = session
+        try:
+            web.preferences_path = preferences_path(settings["desktop_uid"])
+            web.preferences = load_preferences(web.preferences_path)
+        except (OSError, RequestError):
+            web.preferences_path = None
+            web.preferences = dict(DEFAULT_PREFERENCES)
+        with PairSocket(str(control_path), PairHandler, limit=2) as ipc:
+            identity = control_path.lstat()
+            try:
+                control_path.chmod(0o600)
+                ipc.origin = web.origin
+                ipc.sessions = web.sessions
+                ipc.assets_path = os.path.realpath(settings["assets"])
+                threading.Thread(target=ipc.serve_forever, daemon=True).start()
+                next_check = 0
+                next_settings = 0
+                while web.sessions.live():
+                    now = time.monotonic()
+                    if now >= next_settings:
+                        if not settings_are_current(settings):
+                            break
+                        next_settings = now + 8
+                    if session and now >= next_check:
+                        if not local_session_active(settings, session):
+                            break
+                        next_check = now + 8
+                    web.handle_request()
+            finally:
+                try:
+                    current = control_path.lstat()
+                    if (current.st_ino, current.st_dev) == (identity.st_ino, identity.st_dev):
+                        control_path.unlink()
+                except FileNotFoundError:
+                    pass
+
+
+def pair_code(path):
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(2)
+        sock.connect(str(path))
+        _, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != os.getuid():
+            raise RequestError("unsafe-runtime-directory")
+        sock.sendall(b"pair\n")
+        with sock.makefile("rb") as reader:
+            response = json_object(reader.readline(1024))
+        if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", response.get("url", "")):
+            raise RequestError("invalid-backend-response")
+        if not SECRET.fullmatch(response.get("code", "")):
+            raise RequestError("invalid-backend-response")
+        return response
+
+
+def launch(settings_file, settings):
+    uid = settings["desktop_uid"]
+    session = temporary_session(settings)
+    directory = runtime_directory(uid)
+    key = f"session-{session or 'unbound'}"
+    path = directory / f"{key}.sock"
+    lock_fd = os.open(directory / f"{key}.lock", os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(lock_fd, "rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            credentials = pair_code(path)
+        except FileNotFoundError:
+            pass
+        except ConnectionRefusedError:
+            info = path.lstat()
+            if not stat.S_ISSOCK(info.st_mode) or info.st_uid != uid:
+                raise RequestError("unsafe-runtime-directory")
+            path.unlink()
+        else:
+            if credentials.get("assets") == os.path.realpath(settings["assets"]):
+                return credentials
+            # A server left over from an older store would keep serving old
+            # CSS/JS forever. Replace it instead of handing back its code.
+            terminate_console_server(path)
+        detached = subprocess.Popen(
+            [sys.executable, "-I", __file__, settings_file, "_serve", str(path), session or ""],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if detached.poll() is not None:
+                break
+            try:
+                return pair_code(path)
+            except (FileNotFoundError, ConnectionRefusedError):
+                time.sleep(0.05)
+        raise RequestError("console-unavailable")
+
+
+def display_console(settings_file, settings):
+    credentials = launch(settings_file, settings)
+    print("Mihomo WebUI: " + credentials["url"])
+    print("Pairing code: " + credentials["code"])
+    browser = settings.get("browser")
+    if browser and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        try:
+            subprocess.Popen([browser, credentials["url"]], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        except OSError:
+            pass
+
+
+def cli_args(name):
+    parser = argparse.ArgumentParser(prog=f"mihomo-{name}")
+    if name == "source":
+        commands = parser.add_subparsers(dest="action", required=True)
+        commands.add_parser("list")
+        commands.add_parser("refresh")
+        for action in ("use", "revoke"):
+            commands.add_parser(action).add_argument("id")
+        source_import = commands.add_parser("import")
+        source_import.add_argument("id")
+        source_import.add_argument("--revision")
+        source_input = source_import.add_mutually_exclusive_group()
+        source_input.add_argument("--stdin", action="store_true")
+        source_input.add_argument("--definition-stdin", action="store_true")
+    elif name == "node":
+        commands = parser.add_subparsers(dest="action", required=True)
+        commands.add_parser("list").add_argument("--fixed", action="store_true")
+        use = commands.add_parser("use")
+        use.add_argument("group")
+        use.add_argument("name", nargs="?")
+        use.add_argument("--fixed", action="store_true")
+        commands.add_parser("delay").add_argument("name")
+    elif name == "routing":
+        parser.add_argument("mode", choices=("rules", "proxy-only"))
+        parser.add_argument("egress", nargs="?")
+    elif name == "recover":
+        parser.add_argument("--cached", action="store_true")
+    elif name == "on":
+        parser.add_argument("--no-ui", action="store_true")
+    return parser
+
+
+def cli_operation(name, parsed):
+    if name == "source":
+        action = parsed.action
+        args = {"id": parsed.id} if action in ("import", "use", "revoke") else {}
+        if action == "import":
+            if parsed.revision:
+                args["revision"] = parsed.revision
+            if parsed.definition_stdin:
+                data = sys.stdin.buffer.read(REQUEST_LIMIT + 1)
+                if len(data) > REQUEST_LIMIT:
+                    raise RequestError("invalid-request-length", 413)
+                args["definition"] = json_object(data)
+            else:
+                if parsed.stdin:
+                    args["url"] = sys.stdin.readline(8193).rstrip("\n")
+                else:
+                    try:
+                        terminal = os.open("/dev/tty", os.O_RDONLY | os.O_CLOEXEC)
+                    except OSError as error:
+                        raise RequestError("terminal-or-stdin-required") from error
+                    os.close(terminal)
+                    args["url"] = getpass.getpass("订阅 URL：")
+        return "source." + action, args
+    if name == "node":
+        if parsed.action == "list":
+            return ("egress.list" if parsed.fixed else "nodes.list"), {}
+        if parsed.action == "delay":
+            return "nodes.delay", {"name": parsed.name}
+        if parsed.fixed and parsed.name is None:
+            return "egress.use", {"id": parsed.group}
+        return "nodes.use", {"group": parsed.group, "name": parsed.name}
+    if name == "routing":
+        return "proxy.routing", {"mode": parsed.mode} | ({"egress": parsed.egress} if parsed.egress else {})
+    if name == "recover":
+        return "proxy.recover", {"cached": parsed.cached}
+    return f"proxy.{name}", {}
+
+
+def main():
+    settings_file, name, *argv = sys.argv[1:]
+    settings = json.loads(Path(settings_file).read_bytes())
+    if os.getuid() != settings["desktop_uid"] or os.getuid() != os.geteuid():
+        raise RequestError("desktop-user-required")
+    if name == "_serve":
+        path, session = argv
+        if session and not local_session_active(settings, session):
+            raise RequestError("local-session-required")
+        perform_serve(settings, Path(path), session)
+        return
+    parsed = cli_args(name).parse_args(argv)
+    if name == "ui":
+        display_console(settings_file, settings)
+        return
+    action, args = cli_operation(name, parsed)
+    validate_action(action, args)
+    with terminal_authorization(settings, action, args):
+        result = perform(settings, action, args)
+    if result is not None:
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+    if name == "on" and not parsed.no_ui:
+        try:
+            display_console(settings_file, settings)
+        except (OSError, RequestError, ValueError) as error:
+            # The proxy transaction already succeeded; a missing desktop session
+            # only means this terminal cannot host the optional WebUI.
+            message = error.code if isinstance(error, RequestError) else "console-unavailable"
+            print(f"Mihomo: proxy is active, but the WebUI is unavailable: {message}",
+                  file=sys.stderr)
+            print("Run mihomo-ui from an active local desktop session, or use mihomo-on --no-ui.",
+                  file=sys.stderr)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RequestError, ValueError, EOFError) as error:
+        message = error.code if isinstance(error, RequestError) else "console-unavailable"
+        print(f"Mihomo: {message}", file=sys.stderr)
+        if message in ("local-session-required", "authentication-agent-unavailable"):
+            command = sys.argv[2] if len(sys.argv) > 2 else ""
+            fallback = {"off": "sudo proxy-control off", "on": "sudo proxy-control on"}.get(command)
+            if fallback:
+                print(f"Fallback without a desktop agent: {fallback}", file=sys.stderr)
+            elif command == "ui":
+                print("Run mihomo-ui from an active local desktop session.", file=sys.stderr)
+        raise SystemExit(1)
