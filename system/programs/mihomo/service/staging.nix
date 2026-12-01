@@ -10,9 +10,9 @@ let
     source_root = if config.my.proxy.controlledSources then config.my.proxy.sourceRoot else null;
     renderer_settings = if config.my.proxy.controlledSources then config.my.proxy.sourceRendererSettings else null;
     desktop_uid = desktopUid;
-    core_uid = config.my.machine.uids.clashCore;
+    core_uid = config.my.machine.uids.mihomoCore;
     core_unit = config.my.proxy.coreUnit;
-    runtime = "/run/clash-verge-rev";
+    runtime = "/run/mihomo-core";
     state = "/run/proxy-mode";
     refresh_policy = config.my.proxy.profileRefreshPolicy;
     refresh_failure_grace_seconds = config.my.proxy.profileRefreshFailureGraceSeconds;
@@ -37,10 +37,10 @@ let
       protected_routes = config.my.proxy.subscriptionAuditProtectedRoutes;
     });
 
-    data = "/var/lib/clash-core";
+    data = "/var/lib/mihomo-core";
     setpriv = "${pkgs.util-linux}/bin/setpriv";
     yq = "${pkgs.yq-go}/bin/yq";
-    snapshot_tool = "${./clash-verge-stage.py}";
+    snapshot_tool = "${./mihomo-stage.py}";
     managed_core = lib.getExe config.my.proxy.managedCore;
     managed_policy = config.my.proxy.activeManagedPolicy;
   });

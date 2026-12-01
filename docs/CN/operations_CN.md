@@ -10,7 +10,7 @@
 
 ## 来源登记
 
-订阅 URL、凭据与已接受快照保存在 root 私有的 `/persist/var/lib/mihomo-source`。升级会从旧本机目录迁移已登记订阅。新订阅可以在 WebUI 粘贴，也可以用终端导入。
+订阅 URL、凭据与已接受快照保存在 root 私有的 `/persist/var/lib/mihomo-source`。新订阅可以在 WebUI 粘贴，也可以用终端导入。
 
 ### 添加与切换来源
 
@@ -197,14 +197,14 @@ sudo systemctl start nftables-verify.service
 
 ## 核心命名空间恢复
 
-宿主的 `Mihomo` 接口是受管 `veth`，看实际核心 TUN 和 `auto-redirect` 表用 `sudo ip -n lf-clash-core link` 和 `sudo ip netns exec lf-clash-core nft list table inet mihomo`，完整就绪看 `proxy-control status proxy --check`（光有宿主接口不算就绪）。
+宿主的 `Mihomo` 接口是受管 `veth`，看实际核心 TUN 和 `auto-redirect` 表用 `sudo ip -n lf-mihomo-core link` 和 `sudo ip netns exec lf-mihomo-core nft list table inet mihomo`，完整就绪看 `proxy-control status proxy --check`（光有宿主接口不算就绪）。
 
 `mihomo-on` 停掉核心后重建私有命名空间、保持来源授权流程并断开已有核心连接，物理上行变化和休眠唤醒也会自动重启已授权核心。万一 LAN/VPN 和内部地址冲突，通过 `my.proxy.coreLink` 换一组空闲私有 `/30` 和 `/64`（子网和 host/core 端点一起改，别删重叠检查）。内部 MAC 是独立的本地单播地址，与物理 MAC 随机化无关，激活前记得留好上一代系统。
 
 要退回使用宿主 TUN 的旧代次：
 
 1. 执行 `sudo proxy-control off` 并等 **A** 就绪。
-2. 停掉 `clash-core-network.service`（清理只删它自己的 namespace、`veth` 和路由优先级，拒绝删外来接口或旧 TUN）。
+2. 停掉 `mihomo-core-network.service`（清理只删它自己的 namespace、`veth` 和路由优先级，拒绝删外来接口或旧 TUN）。
 3. 激活选定代次，按正常 `mihomo-on` 流程启动。
 
 ## 配置入口

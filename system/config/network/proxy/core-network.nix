@@ -5,7 +5,7 @@ let
   m = config.my.machine;
   topology = p.coreTopology;
 
-  settings = pkgs.writeText "clash-network.json" (builtins.toJSON (topology // {
+  settings = pkgs.writeText "mihomo-network.json" (builtins.toJSON (topology // {
     interface = p.tunDev;
     table = p.routeTable;
     rule = p.tunRouting.iproute2-rule-index;
@@ -42,9 +42,9 @@ let
       ++ lib.optional (config.my.hardening.socketGuestUsers != [ ] || p.controlledSources) m.uids.unboundInfrastructure;
     coreMark = m.mihomoMark;
     tailscaleMark = config.my.hardening.tailscale.transportMark;
-    coreUid = m.uids.clashCore;
-    loopbackUid = m.uids.clashLoopback;
-    loopbackDirectory = "/run/clash-loopback";
+    coreUid = m.uids.mihomoCore;
+    loopbackUid = m.uids.mihomoLoopback;
+    loopbackDirectory = "/run/mihomo-loopback";
     loopbackReplyMark = 1279721470;
     desktopUid = config.users.users.${m.desktopUser}.uid;
 
@@ -61,12 +61,12 @@ let
     tunModule = ./tun.py;
   }));
 
-  policy = pkgs.runCommand "clash-network-policy" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+  policy = pkgs.runCommand "mihomo-network-policy" { nativeBuildInputs = [ pkgs.python3 ]; } ''
     python3 ${./core_network.py} ${settings} render "$out"
     LD_PRELOAD="${pkgs.lklWithFirewall.lib}/lib/liblkl-hijack.so" ${pkgs.nftables}/bin/nft -c -f "$out/namespace.nft"
   '';
 
-  command = pkgs.writeShellScript "clash-network" ''
+  command = pkgs.writeShellScript "mihomo-network" ''
     exec ${pkgs.python3}/bin/python3 ${./core_network.py} ${settings} "$@"
   '';
 
@@ -82,31 +82,31 @@ in
   config = {
     my.proxy.coreNetworkPolicy = policy;
     my.proxy.coreNetworkCommand = command;
-    users.groups.clash-loopback = lib.mkIf p.coreNetns { };
-    users.users.clash-loopback = lib.mkIf p.coreNetns {
+    users.groups.mihomo-loopback = lib.mkIf p.coreNetns { };
+    users.users.mihomo-loopback = lib.mkIf p.coreNetns {
       isSystemUser = true;
-      uid = m.uids.clashLoopback;
-      group = "clash-loopback";
+      uid = m.uids.mihomoLoopback;
+      group = "mihomo-loopback";
     };
 
     assertions = lib.optionals p.coreNetns [{
-      assertion = m.uids.clashLoopback > 0
-        && lib.count (u: u.uid == m.uids.clashLoopback) (lib.attrValues config.users.users) == 1;
+      assertion = m.uids.mihomoLoopback > 0
+        && lib.count (u: u.uid == m.uids.mihomoLoopback) (lib.attrValues config.users.users) == 1;
       message = "The host loopback relay requires its own fixed identity, separate from the core.";
     }];
 
     networking.networkmanager.unmanaged = lib.mkIf p.coreNetns [ "interface-name:${p.tunDev}" "interface-name:${topology.peer}" ];
-    systemd.network.links."05-clash-core" = lib.mkIf p.coreNetns {
+    systemd.network.links."05-mihomo-core" = lib.mkIf p.coreNetns {
       matchConfig = { OriginalName = "${p.tunDev} ${topology.peer}"; Driver = "veth"; };
       linkConfig.MACAddressPolicy = "none";
     };
 
-    systemd.services.clash-core-network = lib.mkIf p.coreNetns {
+    systemd.services.mihomo-core-network = lib.mkIf p.coreNetns {
       description = "Fixed network namespace and host routes for the managed core";
       wantedBy = [ "multi-user.target" ];
       requires = [ "nftables.service" ];
       after = [ "nftables.service" ];
-      before = [ "mihomo.service" "clash-network-observer.service" ];
+      before = [ "mihomo.service" "mihomo-network-observer.service" ];
       restartTriggers = [ settings policy ];
       serviceConfig = {
         Type = "oneshot";
@@ -119,7 +119,7 @@ in
       };
     };
 
-    systemd.services.clash-core-uplink-watch = lib.mkIf p.coreNetns {
+    systemd.services.mihomo-core-uplink-watch = lib.mkIf p.coreNetns {
       description = "Refresh isolated core transports after physical uplink changes";
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" "proxy-mode.service" ];
@@ -143,16 +143,16 @@ in
       };
     };
 
-    systemd.services.clash-network-observer = lib.mkIf p.coreNetns {
+    systemd.services.mihomo-network-observer = lib.mkIf p.coreNetns {
       description = "Read-only kernel observations inside the core namespace";
       wantedBy = [ "multi-user.target" ];
-      requires = [ "clash-core-network.service" ];
-      after = [ "clash-core-network.service" ];
-      bindsTo = [ "clash-core-network.service" ];
+      requires = [ "mihomo-core-network.service" ];
+      after = [ "mihomo-core-network.service" ];
+      bindsTo = [ "mihomo-core-network.service" ];
       serviceConfig = {
         ExecStart = "${command} observe";
         NetworkNamespacePath = topology.namespacePath;
-        RuntimeDirectory = "clash-network";
+        RuntimeDirectory = "mihomo-network";
         RuntimeDirectoryMode = "0755";
         UMask = "0077";
         NoNewPrivileges = true;
@@ -172,17 +172,17 @@ in
       };
     };
 
-    systemd.services.clash-core-loopback = lib.mkIf p.coreNetns {
+    systemd.services.mihomo-core-loopback = lib.mkIf p.coreNetns {
       description = "Preserve authorized host loopback targets for the isolated core";
       wantedBy = [ "multi-user.target" ];
-      requires = [ "clash-core-network.service" ];
-      after = [ "clash-core-network.service" ];
-      bindsTo = [ "clash-core-network.service" ];
+      requires = [ "mihomo-core-network.service" ];
+      after = [ "mihomo-core-network.service" ];
+      bindsTo = [ "mihomo-core-network.service" ];
       serviceConfig = {
         ExecStart = "${pkgs.python3}/bin/python3 ${./core_loopback.py} ${settings}";
-        User = "clash-loopback";
-        Group = "clash-core";
-        RuntimeDirectory = "clash-loopback";
+        User = "mihomo-loopback";
+        Group = "mihomo-core";
+        RuntimeDirectory = "mihomo-loopback";
         RuntimeDirectoryMode = "0750";
         NoNewPrivileges = true;
         CapabilityBoundingSet = "";
@@ -202,16 +202,16 @@ in
       };
     };
 
-    systemd.services.clash-core-localhost = lib.mkIf p.coreNetns {
+    systemd.services.mihomo-core-localhost = lib.mkIf p.coreNetns {
       description = "Keep localhost packets local to the core namespace";
-      requires = [ "clash-core-network.service" ];
-      after = [ "clash-core-network.service" ];
-      bindsTo = [ "clash-core-network.service" ];
+      requires = [ "mihomo-core-network.service" ];
+      after = [ "mihomo-core-network.service" ];
+      bindsTo = [ "mihomo-core-network.service" ];
       serviceConfig = {
         ExecStart = "${pkgs.python3}/bin/python3 ${./core_loopback.py} ${settings} namespace";
         NetworkNamespacePath = topology.namespacePath;
-        User = "clash-core";
-        Group = "clash-core";
+        User = "mihomo-core";
+        Group = "mihomo-core";
         NoNewPrivileges = true;
         # Transparent UDP metadata and replies are confined to this netns.
         CapabilityBoundingSet = "CAP_NET_ADMIN";

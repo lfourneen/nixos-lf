@@ -35,7 +35,7 @@ def prepare():
         # adapter refusal; health and ordinary application targets use Choice.
         profile['rules'] = ['DOMAIN,application-direct.fixture.example,DIRECT', 'MATCH,Choice']
     profile['tun']['auto-detect-interface'] = True
-    # Boot an older generated profile without relying on GUI regeneration.
+    # Boot an older generated profile without relying on desktop profile regeneration.
     for key in ('iproute2-rule-index', 'auto-redirect-input-mark',
                 'auto-redirect-output-mark', 'auto-redirect-iproute2-fallback-rule-index'):
         profile['tun'].pop(key)
@@ -48,7 +48,7 @@ def prepare():
                   'mixed.core.fixture.example': '100.67.0.1',
                   'allowed.home.arpa': '100.67.0.1'},
     }
-    for directory in ('/run/netsec-real-core', '/run/netsec-node', '/run/user/1000/clash-verge-rev'):
+    for directory in ('/run/netsec-real-core', '/run/netsec-node', '/run/user/1000/mihomo-core'):
         Path(directory).mkdir(parents=True, exist_ok=True)
     Path('/run/netsec-node.json').write_text(json.dumps(node))
     Path('/run/netsec-real-profile.json').write_text(json.dumps(profile))

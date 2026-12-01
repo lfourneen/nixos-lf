@@ -30,7 +30,8 @@ ASSETS = {
     'ASN.mmdb': ('asn.mmdb',),
     'BundleMRS.7z': ('bundlemrs.7z',),
 }
-FILES = ('clash-verge.yaml', 'source-manifest.json', 'source-data.json', *ASSETS)
+FILES = ('mihomo.yaml', 'source-manifest.json', 'source-data.json', *ASSETS)
+LEGACY_CONFIG = 'clash-verge.yaml'
 MAX_BYTES = 256 * 1024 * 1024
 
 
@@ -84,7 +85,7 @@ def config_input(settings, config, data=None):
     # field prevents a hidden second field from replacing this binding.
     text = data.decode('utf-8')
     text, count = re.subn(r'^external-controller-unix:.*$',
-                         'external-controller-unix: /run/clash-verge-rev/core/mihomo.sock', text,
+                         'external-controller-unix: /run/mihomo-core/core/mihomo.sock', text,
                          flags=re.MULTILINE)
     if count != 1:
         raise ValueError('profile must contain one external-controller-unix field')
@@ -94,7 +95,8 @@ def config_input(settings, config, data=None):
 def system_control_input(settings, data, effective):
     """Reuse the accepted snapshot when only system-owned controls differ.
 
-    The GUI keeps core mode and TUN preferences in its generated profile. A
+    An unmanaged desktop profile may keep core mode and TUN preferences in its
+    generated profile. A
     write to either is a silent no-op, so a later profile generation must not
     look like an unauthorized configuration change or fail strict validation.
     Other profile edits, including comment-only rewrites, keep the normal path.
@@ -102,7 +104,7 @@ def system_control_input(settings, data, effective):
     if effective is None:
         return data
     try:
-        accepted = (effective / 'clash-verge.yaml').read_bytes()
+        accepted = (effective / 'mihomo.yaml').read_bytes()
     except OSError:
         return data
     if len(data) > 64 * 1024 * 1024 or len(accepted) > 64 * 1024 * 1024:
@@ -141,24 +143,26 @@ def system_control_input(settings, data, effective):
     return data
 
 
-def snapshot_digest(directory, expected_files=None):
+def snapshot_digest(directory, expected_files=None, *, config_name='mihomo.yaml', config_path=None):
     directory = Path(directory)
+    config_path = config_path or config_name
     document = {}
     for name in FILES:
-        path = directory / name
+        key, filename = (config_name, config_path) if name == 'mihomo.yaml' else (name, name)
+        path = directory / filename
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
-            if name == 'clash-verge.yaml':
+            if name == 'mihomo.yaml':
                 raise ValueError('snapshot configuration is missing')
             if name == 'source-data.json':
                 continue
-            document[name] = None
+            document[key] = None
             continue
         with os.fdopen(fd, 'rb') as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ValueError('snapshot input is not a regular file')
-            document[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+            document[key] = hashlib.file_digest(stream, 'sha256').hexdigest()
     if expected_files is not None and any(document.get(name) != checksum for name, checksum in expected_files.items()):
         raise ValueError('snapshot input differs from the manifest')
     return hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()
@@ -296,6 +300,100 @@ def atomic_record(path, value, mode=0o644):
     temporary.replace(path)
 
 
+def migrate_config_name(directory):
+    """Move the pre-Mihomo snapshot filename without changing file content."""
+    directory = Path(directory)
+    current = directory / 'mihomo.yaml'
+    legacy = directory / LEGACY_CONFIG
+    try:
+        info = current.lstat()
+    except FileNotFoundError:
+        info = None
+    if info is not None and not stat.S_ISREG(info.st_mode):
+        raise ValueError('snapshot configuration is not a regular file')
+    if info is not None:
+        if legacy.exists() or legacy.is_symlink():
+            raise ValueError('snapshot configuration name conflict')
+        return
+    try:
+        legacy_info = legacy.lstat()
+    except FileNotFoundError:
+        raise ValueError('snapshot configuration is missing') from None
+    if not stat.S_ISREG(legacy_info.st_mode):
+        raise ValueError('snapshot configuration is not a regular file')
+    legacy.rename(current)
+
+
+def legacy_snapshot_digest(directory):
+    """Compute the recorded digest without changing the snapshot itself."""
+    directory = Path(directory)
+    legacy = directory / LEGACY_CONFIG
+    config = LEGACY_CONFIG if legacy.exists() or legacy.is_symlink() else 'mihomo.yaml'
+    return snapshot_digest(directory, config_name=LEGACY_CONFIG, config_path=config)
+
+
+def migrate_approved(folder):
+    """Rename an accepted snapshot and rebind its digest-bearing directory."""
+    folder = Path(folder)
+    try:
+        raw = read_input(folder, 'settled.json', os.geteuid())
+    except FileNotFoundError:
+        return
+    record = json.loads(raw)
+    if not isinstance(record, dict):
+        raise ValueError('invalid approved snapshot record')
+    identity = record.get('digest')
+    if not isinstance(identity, str) or not re.fullmatch('[a-f0-9]{64}', identity):
+        raise ValueError('invalid approved snapshot digest')
+    directory = folder / identity
+    if not directory.exists():
+        candidates = [child for child in folder.iterdir()
+                      if re.fullmatch('[a-f0-9]{64}', child.name) and child.is_dir()
+                      and not child.is_symlink()
+                      and ((child / 'mihomo.yaml').exists() or (child / LEGACY_CONFIG).exists())]
+        if len(candidates) != 1:
+            return
+        directory = candidates[0]
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError('approved snapshot is not a directory')
+    legacy = directory / LEGACY_CONFIG
+    if (directory / 'mihomo.yaml').exists() and not (legacy.exists() or legacy.is_symlink()) \
+            and directory.name == identity:
+        return
+    # Only rebind a directory when its content matches the recorded legacy
+    # digest. A tampered accepted snapshot must remain invalid.
+    if legacy_snapshot_digest(directory) != identity:
+        return
+    source_name = LEGACY_CONFIG if legacy.exists() or legacy.is_symlink() else 'mihomo.yaml'
+    migrated = snapshot_digest(directory, config_path=source_name)
+    # Rename the digest-bearing directory first so an interrupted migration is
+    # still recognizable as the old identity on the next start.
+    if migrated != directory.name:
+        destination = folder / migrated
+        if destination.exists() or destination.is_symlink():
+            raise ValueError('approved snapshot destination exists')
+        directory.rename(destination)
+        directory = destination
+    migrate_config_name(directory)
+    if record.get('digest') != migrated:
+        atomic_record(folder / 'settled.json', dict(record, digest=migrated), mode=0o600)
+
+
+def migrate_snapshot_store(root):
+    """Complete the one-time snapshot rename for a source directory."""
+    root = Path(root)
+    generations = root / 'generations'
+    if generations.is_dir() and not generations.is_symlink():
+        for directory in generations.iterdir():
+            if not directory.is_dir() or directory.is_symlink():
+                continue
+            if (directory / LEGACY_CONFIG).exists() or (directory / LEGACY_CONFIG).is_symlink():
+                migrate_config_name(directory)
+    for folder in (root / 'approved', root / 'approved' / 'rules', root / 'approved' / 'proxy-only'):
+        if folder.is_dir() and not folder.is_symlink():
+            migrate_approved(folder)
+
+
 def clean_findings(findings):
     """Only the fixed audit vocabulary and small counters may be published."""
     if not isinstance(findings, dict):
@@ -386,17 +484,17 @@ def run_audit(settings, directory, baseline):
     error = {'verdict': 'deny', 'deny': {'audit_error': 1}, 'warn': {},
              'unknown': {}}
     setpriv = settings.get('setpriv')
-    prefix = [setpriv, '--reuid=clash-validate', '--regid=clash-core', '--clear-groups',
+    prefix = [setpriv, '--reuid=mihomo-validate', '--regid=mihomo-core', '--clear-groups',
               '--bounding-set=-all', '--inh-caps=-all', '--ambient-caps=-all',
               '--no-new-privs'] if setpriv else []
     argv = prefix + [settings.get('audit_python', ''), settings.get('audit_tool', ''),
                      settings.get('audit_settings', ''),
-                     str(Path(directory) / 'clash-verge.yaml')]
+                     str(Path(directory) / 'mihomo.yaml')]
     if not all((settings.get('audit_python'), settings.get('audit_tool'),
                 settings.get('audit_settings'))):
         return error
     if baseline is not None:
-        argv += ['--baseline', str(Path(baseline) / 'clash-verge.yaml')]
+        argv += ['--baseline', str(Path(baseline) / 'mihomo.yaml')]
     timeout = min(10, settings.get('_prepare_deadline', time.monotonic() + 10) - time.monotonic())
     if timeout <= 0:
         return error
@@ -569,7 +667,7 @@ def atomic_text(path, text, mode=0o644):
 def publish_effective(runtime, state):
     """Publish the content digest of the running normalized YAML."""
     try:
-        data = (Path(runtime) / 'effective' / 'clash-verge.yaml').read_bytes()
+        data = (Path(runtime) / 'effective' / 'mihomo.yaml').read_bytes()
     except OSError:
         return
     atomic_text(Path(state) / 'effective-config-sha256', hashlib.sha256(data).hexdigest() + '\n')
@@ -702,6 +800,7 @@ def remember_settled(runtime, state, value, snapshot_at, settings=None):
 
 
 def persistent_source(settings):
+    migrate_snapshot_store(source_directory(settings))
     root = approved_root(settings)
     try:
         record = json.loads(read_input(root, 'settled.json', os.geteuid()))
@@ -897,12 +996,13 @@ def registered_generation(root, directory):
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise ValueError('source generation permissions')
+    migrate_config_name(directory)
     raw = read_input(directory, 'source-manifest.json', os.geteuid())
     manifest = json.loads(raw)
     if not matches_registration(root, manifest):
         raise SourceRevisionChanged('source revision revoked')
     if (hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest() != directory.name
-            or hashlib.sha256(read_input(directory, 'clash-verge.yaml', os.geteuid())).hexdigest() != manifest.get('yaml')):
+            or hashlib.sha256(read_input(directory, 'mihomo.yaml', os.geteuid())).hexdigest() != manifest.get('yaml')):
         raise RefreshError('snapshot mismatch')
     return directory, manifest
 
@@ -911,7 +1011,7 @@ def source_input(settings):
     directory, manifest = current_generation(source_directory(settings))
     if not matches_source_policy(settings, directory, manifest):
         raise RefreshError('snapshot mismatch')
-    return dict(settings, gui_data=str(directory), desktop_uid=0), str(directory / 'clash-verge.yaml')
+    return dict(settings, gui_data=str(directory), desktop_uid=0), str(directory / 'mihomo.yaml')
 
 
 def prepared_source(settings, expected):
@@ -937,7 +1037,7 @@ def accepted_policy(settings, directory, manifest):
     if targets.get('blocked-domains-file') != '/etc/netsec/dns-blocklist.txt':
         return False
     result = subprocess.run([settings['yq'], '-o=json',
-        '."lf-private-targets"."blocked-domains-file"', str(directory / 'clash-verge.yaml')],
+        '."lf-private-targets"."blocked-domains-file"', str(directory / 'mihomo.yaml')],
         capture_output=True, text=True, check=True, timeout=2)
     previous = json.loads(result.stdout)
     if not isinstance(previous, str) or not re.fullmatch('/nix/store/[a-z0-9]{32}-dns-blocklist.txt', previous):
@@ -983,7 +1083,7 @@ def same_forwarding_inputs(settings, baseline, candidate):
     # their complete asset manifest. Source-data also binds future local renders.
     informational = {'responses', 'dropped', 'drop_counts', 'worker', 'local_routing', 'schema', 'routing'}
     left, right = ({k: v for k, v in manifest.items() if k not in informational} for manifest in manifests)
-    return left == right and (baseline / 'clash-verge.yaml').read_bytes() == (candidate / 'clash-verge.yaml').read_bytes()
+    return left == right and (baseline / 'mihomo.yaml').read_bytes() == (candidate / 'mihomo.yaml').read_bytes()
 
 
 def audit_context(settings):
@@ -1010,6 +1110,7 @@ def restart_eligible(settings, directory, selected=False):
 def startup_input(settings):
     """Prefer an intact accepted source under the current managed policy."""
     source = source_directory(settings)
+    migrate_snapshot_store(source)
     try:
         approved = approved_root(settings, source)
         record = json.loads(read_input(approved, 'settled.json', 0))
@@ -1035,12 +1136,12 @@ def startup_input(settings):
         if (current.get('local_routing') and any(current.get(key) != manifest.get(key) for key in ('source_data', 'worker'))
                 and matches_source_policy(settings, current_dir, current)):
             return source_input(settings)
-    return dict(settings, gui_data=str(directory), desktop_uid=0, _accepted_startup=True), str(directory / 'clash-verge.yaml')
+    return dict(settings, gui_data=str(directory), desktop_uid=0, _accepted_startup=True), str(directory / 'mihomo.yaml')
 
 
 def copy_candidate_inputs(settings, candidate_config, candidate, gid):
     """Copy immutable inputs without touching live cache or snapshot authority."""
-    write_private(candidate / 'clash-verge.yaml', candidate_config, gid)
+    write_private(candidate / 'mihomo.yaml', candidate_config, gid)
     if settings.get('source_root'):
         write_private(candidate / 'source-manifest.json',
                       read_input(settings['gui_data'], 'source-manifest.json', settings['desktop_uid']), gid)
@@ -1085,9 +1186,9 @@ def validate_snapshot(settings, real, directory, log):
     with log.open('wb') as stream:
         log.chmod(0o600)
         result = subprocess.run([
-            settings['setpriv'], '--reuid=clash-validate', '--regid=clash-core', '--clear-groups',
+            settings['setpriv'], '--reuid=mihomo-validate', '--regid=mihomo-core', '--clear-groups',
             '--bounding-set=-all', '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs',
-            real, '-t', '-d', str(directory), '-f', str(directory / 'clash-verge.yaml')],
+            real, '-t', '-d', str(directory), '-f', str(directory / 'mihomo.yaml')],
             env=dict(os.environ, LF_MANAGED_PROXY_POLICY=os.environ.get(
                 'LF_MANAGED_PROXY_POLICY', settings['managed_policy'])),
             stdout=stream, stderr=stream, timeout=remaining)
@@ -1171,7 +1272,7 @@ def stage_locked(settings, config, validate):
             candidate_config = config_input(settings, config, raw)
             candidate_config = system_control_input(settings, candidate_config, previous)
             if not authorized and previous is not None:
-                if candidate_config == (effective / 'clash-verge.yaml').read_bytes() and (
+                if candidate_config == (effective / 'mihomo.yaml').read_bytes() and (
                         not settings.get('source_root') or
                         read_input(settings['gui_data'], 'source-manifest.json', 0) ==
                         (effective / 'source-manifest.json').read_bytes()) and restart_eligible(settings, previous):
@@ -1483,7 +1584,7 @@ def main():
         boot_id(state)
         return
     settings = json.loads(Path(sys.argv[2]).read_text())
-    settings['core_gid'] = grp.getgrnam('clash-core').gr_gid
+    settings['core_gid'] = grp.getgrnam('mihomo-core').gr_gid
     if sys.argv[1] == 'wait-controller':
         wait_controller(settings)
         return
@@ -1500,7 +1601,7 @@ def main():
     if sys.argv[1] != 'stage' or len(sys.argv) != 3:
         raise ValueError('invalid managed staging command')
     real = settings['managed_core']
-    config = None if settings.get('source_root') else str(Path(settings['gui_data']) / 'clash-verge.yaml')
+    config = None if settings.get('source_root') else str(Path(settings['gui_data']) / 'mihomo.yaml')
     # Bound parser time so readiness can still restore a usable snapshot.
     settings['_prepare_deadline'] = time.monotonic() + 11
     log = Path(settings['runtime']) / 'validator.log'

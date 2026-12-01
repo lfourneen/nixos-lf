@@ -189,11 +189,11 @@ in {
     # Retain the loopback-source reply allowance for the PREROUTING redirect
     # path. Reverse NAT runs after this chain, so replies still carry the
     # redirect listener's local source here.
-    add rule inet lf_filter lf_blocked_guard meta skuid { 0, ${toString m.uids.clashCore} } ip saddr 127.0.0.1 ip daddr ${fakeIpNet} accept
+    add rule inet lf_filter lf_blocked_guard meta skuid { 0, ${toString m.uids.mihomoCore} } ip saddr 127.0.0.1 ip daddr ${fakeIpNet} accept
     # The patched OUTPUT DNAT uses the TUN's local address, preserving sockets
     # bound to that interface. Permit only root TCP replies to those DNAT flows
     # so the fake-IP self-test can recover while C still refuses client egress.
-    add rule inet lf_filter lf_blocked_guard meta skuid { 0, ${toString m.uids.clashCore} } ip saddr ${tunIpv4Address} ip daddr ${fakeIpNet} meta l4proto tcp ct direction reply ct status dnat ct original ip daddr ${fakeIpNet} ct original proto-dst { 80, 443 } accept
+    add rule inet lf_filter lf_blocked_guard meta skuid { 0, ${toString m.uids.mihomoCore} } ip saddr ${tunIpv4Address} ip daddr ${fakeIpNet} meta l4proto tcp ct direction reply ct status dnat ct original ip daddr ${fakeIpNet} ct original proto-dst { 80, 443 } accept
     # Retain pinned DHCP clients, including unicast renewals. Server replies
     # are only needed for the explicitly enabled AP and its own subnet.
     add rule inet lf_filter lf_blocked_guard meta skuid { 0, ${toString m.uids.dhcpcd} } oifname { "${wired}", "${wireless}" } udp sport 68 udp dport 67 accept

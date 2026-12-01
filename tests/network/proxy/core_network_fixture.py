@@ -20,7 +20,7 @@ def run(*args, **kwargs):
 
 def attacker(fd, unrelated_port):
     import ctypes
-    assert os.getuid() == pwd.getpwnam('clash-core').pw_uid
+    assert os.getuid() == pwd.getpwnam('mihomo-core').pw_uid
     assert os.stat('/proc/self/ns/net').st_ino != os.fstat(fd).st_ino
     libc = ctypes.CDLL(None, use_errno=True)
     assert libc.setns(fd, 0x40000000) == -1 and ctypes.get_errno() == 1
@@ -63,7 +63,7 @@ def packets(chain='lf_core_egress'):
 def host_input_boundary(mode):
     state = Path('/run/proxy-mode/state.json')
     assert json.loads(state.read_text())['mode'] == mode
-    namespace = 'lf-clash-core'
+    namespace = 'lf-mihomo-core'
     nft = ('ip', 'netns', 'exec', namespace, 'nft')
     ruleset = json.loads(run(*nft, '-j', 'list', 'ruleset').stdout)['nftables']
     redirect = [chain['name'] for item in ruleset if (chain := item.get('chain'))
@@ -99,8 +99,8 @@ def host_input_boundary(mode):
                     if kind == socket.SOCK_STREAM:
                         listener.listen()
                     before = packets('lf_core_input')
-                    run('ip', 'netns', 'exec', namespace, 'setpriv', '--reuid=clash-core',
-                        '--regid=clash-core', '--clear-groups',
+                    run('ip', 'netns', 'exec', namespace, 'setpriv', '--reuid=mihomo-core',
+                        '--regid=mihomo-core', '--clear-groups',
                         sys.executable, __file__, 'host-input-probe', address,
                         str(listener.getsockname()[1]), str(int(kind)))
                     # A drop on host INPUT distinguishes refusal from merely
@@ -126,7 +126,7 @@ def host_input_probe(address, port, kind):
 
 
 def confinement():
-    assert pwd.getpwnam('clash-loopback').pw_uid != pwd.getpwnam('clash-core').pw_uid
+    assert pwd.getpwnam('mihomo-loopback').pw_uid != pwd.getpwnam('mihomo-core').pw_uid
     run('systemctl', 'stop', 'proxy-mode.service')
     before = {family: run('ip', family, '-j', 'route', 'show', 'table', 'all').stdout for family in ('-4', '-6')}
     rules = {family: run('ip', family, '-j', 'rule', 'show').stdout for family in ('-4', '-6')}
@@ -145,8 +145,8 @@ def confinement():
     assert client.recv(4096) == b'genuine'
     fd = os.open('/proc/1/ns/net', os.O_RDONLY)
     try:
-        run('ip', 'netns', 'exec', 'lf-clash-core', 'setpriv', '--reuid=clash-core',
-            '--regid=clash-core', '--clear-groups', '--bounding-set=-all,+net_admin,+net_raw',
+        run('ip', 'netns', 'exec', 'lf-mihomo-core', 'setpriv', '--reuid=mihomo-core',
+            '--regid=mihomo-core', '--clear-groups', '--bounding-set=-all,+net_admin,+net_raw',
             '--inh-caps=+net_admin,+net_raw', '--ambient-caps=+net_admin,+net_raw', '--no-new-privs',
             sys.executable, __file__, 'attacker', str(fd), str(client.getsockname()[1]), pass_fds=(fd,))
         client.settimeout(.5)
@@ -219,9 +219,9 @@ def localhost_probe():
 def broker_denials():
     # Directory/group access alone must not authorize another UID. An allowed
     # core UID also cannot select the reserved proxy/DNS endpoints.
-    for uid, ports in ((1000, (18098,)), (pwd.getpwnam('clash-core').pw_uid, (7897, 7898, 1053, 1054, 1055))):
+    for uid, ports in ((1000, (18098,)), (pwd.getpwnam('mihomo-core').pw_uid, (7897, 7898, 1053, 1054, 1055))):
         for port in ports:
-            run('setpriv', f'--reuid={uid}', '--regid=clash-core', '--clear-groups',
+            run('setpriv', f'--reuid={uid}', '--regid=mihomo-core', '--clear-groups',
                 sys.executable, __file__, 'broker-denied-client', str(port))
 
 
@@ -230,7 +230,7 @@ def broker_denied_client(port):
         for version in (4, 6):
             with socket.socket(socket.AF_UNIX, kind) as stream:
                 stream.settimeout(3)
-                stream.connect('/run/clash-loopback/' + protocol + '.sock')
+                stream.connect('/run/mihomo-loopback/' + protocol + '.sock')
                 try:
                     stream.sendall(struct.pack('!BH', version, port))
                     assert stream.recv(4096) == b''
@@ -241,8 +241,8 @@ def broker_denied_client(port):
 def lost_peer():
     # A private NET_ADMIN may delete its own veth endpoint. That is a proxy
     # outage, never permission to send the loopback inlet onto a physical LAN.
-    run('systemctl', 'stop', 'clash-core-uplink-watch.service')
-    run('ip', '-n', 'lf-clash-core', 'link', 'delete', 'lf-host')
+    run('systemctl', 'stop', 'mihomo-core-uplink-watch.service')
+    run('ip', '-n', 'lf-mihomo-core', 'link', 'delete', 'lf-host')
     try:
         run('ip', '-n', 'outside', 'addr', 'add', '10.255.253.2/32', 'dev', 'peer0')
         run('ip', 'route', 'add', '10.255.253.2/32', 'via', '100.67.0.1', 'dev', 'ens1')
@@ -264,11 +264,11 @@ def lost_peer():
         run('systemctl', 'stop', 'namespace-inlet-spy.service')
         run('ip', 'route', 'del', '10.255.253.2/32')
         run('ip', '-n', 'outside', 'addr', 'del', '10.255.253.2/32', 'dev', 'peer0')
-        run('systemctl', 'start', 'clash-core-uplink-watch.service')
+        run('systemctl', 'start', 'mihomo-core-uplink-watch.service')
 
 
 def diagnose():
-    for namespace in ([], ['ip', 'netns', 'exec', 'lf-clash-core']):
+    for namespace in ([], ['ip', 'netns', 'exec', 'lf-mihomo-core']):
         for command in (['ip', 'address'], ['ip', 'rule'], ['ip', 'route', 'show', 'table', 'all'],
                         ['ip', 'neigh'], ['ss', '-tn']):
             result = subprocess.run(namespace + command, capture_output=True, text=True)

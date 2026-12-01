@@ -37,7 +37,7 @@ class SourceRefreshTests(unittest.TestCase):
         expected = stage.snapshot_digest(self.candidate)
         _, config = stage.prepared_source(self.settings, expected)
         self.assertEqual(Path(config).parent, self.candidate)
-        (self.candidate / 'clash-verge.yaml').write_text(self.original)
+        (self.candidate / 'mihomo.yaml').write_text(self.original)
         with self.assertRaisesRegex(stage.RefreshError, 'snapshot mismatch'):
             stage.prepared_source(self.settings, expected)
 
@@ -179,10 +179,10 @@ class SourceRefreshTests(unittest.TestCase):
             path.write_text(json.dumps(value))
         seed = self.root / 'seed'
         seed.mkdir()
-        self.original = ('external-controller-unix: /run/clash-verge-rev/core/mihomo.sock\nmode: rule\n'
+        self.original = ('external-controller-unix: /run/mihomo-core/core/mihomo.sock\nmode: rule\n'
             'proxies: [{name: Fixture, type: vless, server: 1.1.1.1, lf-source-server: old-prefix.entry.example, port: 443, uuid: old-secret}]\n'
             "proxy-groups: [{name: Choice, type: select, proxies: [Fixture]}]\nrules: ['MATCH,Choice']\n")
-        (seed / 'clash-verge.yaml').write_text(self.original)
+        (seed / 'mihomo.yaml').write_text(self.original)
         manifest = dict(source_id='one', schema=1, assets={}, yaml=hashlib.sha256(self.original.encode()).hexdigest(),
                         revision=hashlib.sha256((self.source / 'registry.json').read_bytes()).hexdigest(),
                         policy=hashlib.sha256(self.policy.read_bytes()).hexdigest())
@@ -201,16 +201,16 @@ class SourceRefreshTests(unittest.TestCase):
         (self.state / 'health.json').write_text(json.dumps(health))
         self.candidate = self.source / 'generations' / ('a' * 64)
         shutil.copytree(seed, self.candidate)
-        (self.candidate / 'clash-verge.yaml').write_text(self.original + '# changed\n')
+        (self.candidate / 'mihomo.yaml').write_text(self.original + '# changed\n')
         (self.source / 'current').symlink_to(self.candidate)
         self.settings = dict(state=str(self.state), runtime=str(self.runtime), source_root=str(self.store),
             core_gid=os.getgid(), managed_policy=str(self.policy), readiness_tool=readiness,
             refresh_policy='auto', audit_policy='enforce', require_tun=True,
             systemctl='/fixed/systemctl', core_unit='mihomo.service', core_uid=os.getuid(),
-            guard_service='clash-source-guard.service')
+            guard_service='mihomo-source-guard.service')
         def inputs(settings):
             directory = (self.source / 'current').resolve()
-            return dict(settings, gui_data=str(directory), desktop_uid=os.getuid()), str(directory / 'clash-verge.yaml')
+            return dict(settings, gui_data=str(directory), desktop_uid=os.getuid()), str(directory / 'mihomo.yaml')
         for name, replacement in (
             ('source_directory', lambda *_: self.source), ('source_input', inputs),
             ('run_audit', lambda *_: copy.deepcopy(PASS)),
@@ -339,8 +339,8 @@ class SourceRefreshTests(unittest.TestCase):
                 return os.stat_result(fields)
             return info
         def findings(settings, candidate, baseline):
-            return audit.audit(audit.load(candidate / 'clash-verge.yaml'),
-                audit.load(baseline / 'clash-verge.yaml') if baseline else None, {'strict_semantics': True,
+            return audit.audit(audit.load(candidate / 'mihomo.yaml'),
+                audit.load(baseline / 'mihomo.yaml') if baseline else None, {'strict_semantics': True,
                     'protected_routes': {'account.example': 'proxy'}})
         for target, name, replacement in ((stage, 'read_input', owned_input),
                 (Path, 'lstat', owned_stat), (stage, 'run_audit', findings)):
@@ -348,7 +348,7 @@ class SourceRefreshTests(unittest.TestCase):
             context.start()
             self.addCleanup(context.stop)
         self.changed = self.original.replace('old-prefix.entry', 'new-prefix.entry')
-        (self.candidate / 'clash-verge.yaml').write_text(self.changed)
+        (self.candidate / 'mihomo.yaml').write_text(self.changed)
 
     def test_rotation_is_automatically_bound_then_consumed_by_normal_import(self):
         self.enable_automatic()
@@ -367,7 +367,7 @@ class SourceRefreshTests(unittest.TestCase):
         (data / 'cache.db').touch()
         self.settings['data'] = str(data)
         (self.source / 'approved/settled.json').write_text(json.dumps(dict(digest=self.old, snapshot_at=time.time())))
-        stage.stage(self.settings, str(self.candidate / 'clash-verge.yaml'), self.validate)
+        stage.stage(self.settings, str(self.candidate / 'mihomo.yaml'), self.validate)
         self.assertFalse(approval.exists(), 'normal import must consume the approval')
         imported = json.loads((self.state / 'profile-refresh.json').read_text())
         self.assertEqual(imported['result'], 'verifying')
@@ -379,7 +379,7 @@ class SourceRefreshTests(unittest.TestCase):
     def test_auto_approval_counts_each_changed_node_once(self):
         self.enable_automatic()
         changed = self.changed.replace('old-secret', 'new-secret').replace('port: 443', 'port: 8443, tls: true')
-        (self.candidate / 'clash-verge.yaml').write_text(changed)
+        (self.candidate / 'mihomo.yaml').write_text(changed)
         self.run_refresh()
         value = json.loads((self.source / 'approval.json').read_text())
         self.assertEqual(value['nodes'], 1)
@@ -388,7 +388,7 @@ class SourceRefreshTests(unittest.TestCase):
     def test_renamed_rotation_respects_all_auto_approval_categories(self):
         self.enable_automatic()
         renamed = self.changed.replace('Fixture', 'Renamed')
-        (self.candidate / 'clash-verge.yaml').write_text(renamed)
+        (self.candidate / 'mihomo.yaml').write_text(renamed)
         self.settings['audit_auto_approve'] = ['node_identity']
         self.run_refresh()
         self.assert_unchanged()
@@ -400,7 +400,7 @@ class SourceRefreshTests(unittest.TestCase):
         self.assertEqual(record['nodes'], 1)
         self.assertEqual(record['categories'], dict(node_identity=1, node_authentication=1, node_transport=1))
 
-    def test_first_clash_on_after_reboot_restores_accepted_then_imports_in_background(self):
+    def test_first_mihomo_on_after_reboot_restores_accepted_then_imports_in_background(self):
         self.enable_automatic()
         data = self.root / 'data'
         data.mkdir()
@@ -411,7 +411,7 @@ class SourceRefreshTests(unittest.TestCase):
             (self.state / name).unlink()
         (self.state / 'authorize-window').touch()
         self.assertFalse((self.source / 'approval.json').exists())
-        stage.stage(self.settings, str(self.candidate / 'clash-verge.yaml'), self.validate)
+        stage.stage(self.settings, str(self.candidate / 'mihomo.yaml'), self.validate)
         record = json.loads((self.state / 'profile-refresh.json').read_text())
         self.assertEqual(record['result'], 'restored')
         self.assertEqual(record['digest'], self.old)
@@ -420,7 +420,7 @@ class SourceRefreshTests(unittest.TestCase):
         self.assertFalse((self.source / 'approval.json').exists())
         # The background activation has no operator grant. It still audits
         # and observes the new candidate before accepting it.
-        stage.stage(self.settings, str(self.candidate / 'clash-verge.yaml'), self.validate)
+        stage.stage(self.settings, str(self.candidate / 'mihomo.yaml'), self.validate)
         record = json.loads((self.state / 'profile-refresh.json').read_text())
         self.assertEqual(record['result'], 'verifying')
         self.assertEqual(record['last_auto_approval']['categories'], {'node_identity': 1})
@@ -430,10 +430,10 @@ class SourceRefreshTests(unittest.TestCase):
     def test_startup_does_not_restore_corrupt_or_obsolete_policy_snapshots(self):
         self.enable_automatic()
         self.assertTrue(stage.startup_input(self.settings)[0]['_accepted_startup'])
-        (self.baseline / 'clash-verge.yaml').write_text('tampered')
+        (self.baseline / 'mihomo.yaml').write_text('tampered')
         with self.assertRaisesRegex(ValueError, 'snapshot mismatch'):
             stage.startup_input(self.settings)
-        (self.baseline / 'clash-verge.yaml').write_text(self.original)
+        (self.baseline / 'mihomo.yaml').write_text(self.original)
         self.policy.write_text('{"changed":true}')
         selected, path = stage.startup_input(self.settings)
         self.assertNotIn('_accepted_startup', selected)
@@ -488,7 +488,7 @@ class SourceRefreshTests(unittest.TestCase):
                      self.changed + 'hosts: {account.example: 1.1.1.1}\n',
                      self.changed.replace("rules: ['MATCH,Choice']", "rules: ['DOMAIN,account.example,DIRECT', 'MATCH,Choice']"),
                      self.changed + 'rules: [MATCH,DIRECT]\n'):
-            (self.candidate / 'clash-verge.yaml').write_text(text)
+            (self.candidate / 'mihomo.yaml').write_text(text)
             self.run_refresh()
             self.assert_unchanged()
             self.assertFalse((self.source / 'approval.json').exists())
@@ -548,7 +548,7 @@ class SourceRefreshTests(unittest.TestCase):
         mutations = [
             (self.source / 'registry.json', '{"id":"one","changed":true}'),
             (self.policy, '{"changed":true}'),
-            (self.candidate / 'clash-verge.yaml', self.original + '# replaced during validation\n'),
+            (self.candidate / 'mihomo.yaml', self.original + '# replaced during validation\n'),
             (self.source / 'approved/settled.json', '{"digest":"' + 'b' * 64 + '"}'),
         ]
         for path, replacement in mutations:
@@ -566,7 +566,7 @@ class SourceRefreshTests(unittest.TestCase):
         self.assert_unchanged()
         record = json.loads((self.state / 'profile-refresh.json').read_text())
         self.assertEqual((record['result'], record['reason']), ('refused', 'operator authorization required'))
-        (self.candidate / 'clash-verge.yaml').write_text(self.original)
+        (self.candidate / 'mihomo.yaml').write_text(self.original)
         self.run_refresh()
         self.assert_unchanged()
         self.assertEqual(json.loads((self.state / 'profile-refresh.json').read_text())['result'], 'accepted')
@@ -595,7 +595,7 @@ class SourceRefreshTests(unittest.TestCase):
         self.assert_unchanged()
 
     def test_new_download_with_equivalent_forwarding_keeps_serving_during_probe_loss(self):
-        (self.candidate / 'clash-verge.yaml').write_text(self.original)
+        (self.candidate / 'mihomo.yaml').write_text(self.original)
         manifest_path = self.candidate / 'source-manifest.json'
         manifest = stage.read_record(manifest_path)
         manifest.update(responses={'subscription': 'a' * 64}, dropped=1, worker='b' * 64)
@@ -611,7 +611,7 @@ class SourceRefreshTests(unittest.TestCase):
         for changed in (self.original.replace('old-secret', 'new-secret'),
                         self.original.replace('MATCH,Choice', 'MATCH,REJECT')):
             with self.subTest(changed=changed[-24:]):
-                (self.candidate / 'clash-verge.yaml').write_text(changed)
+                (self.candidate / 'mihomo.yaml').write_text(changed)
                 self.activate.reset_mock()
                 self.run_refresh()
                 self.activate.assert_called_once()
@@ -818,14 +818,14 @@ class SourceMigrationTests(unittest.TestCase):
 
     def test_probe_migration_from_original_rules_is_idempotent(self):
         old = self.seed()
-        before = self.audit.load(self.runtime / 'effective/clash-verge.yaml')
+        before = self.audit.load(self.runtime / 'effective/mihomo.yaml')
         self.assertEqual(self.audit.route(before, 'connectivity-check.ubuntu.com'), 'unknown')
         self.set_domains('connectivity-check.ubuntu.com')
         self.cold()
         self.broker.render_local(self.source_settings, self.source, 'rules', 'rules')
         new = self.launch()
         self.assertNotEqual(new, old)
-        after = self.audit.load(self.runtime / 'effective/clash-verge.yaml')
+        after = self.audit.load(self.runtime / 'effective/mihomo.yaml')
         self.assertEqual(after['rules'][:4], ['IN-NAME,lf-strict,lf-remote', 'DOMAIN,cp.cloudflare.com,lf-remote',
             'DOMAIN,connectivity-check.ubuntu.com,lf-remote', 'DOMAIN,www.baidu.com,DIRECT'])
         self.assertEqual([self.audit.route(after, host) for host in

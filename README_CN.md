@@ -10,7 +10,7 @@
 
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
-这是一套用 Nix flakes 和 Home Manager 管理的个人 NixOS 工作站配置，涵盖 Niri 桌面、日常软件、开发环境和加密存储。网络部分把 `nftables` 防火墙、基于 Mihomo（Clash）的系统级透明代理和带本地 DNSSEC 验证的加密 DNS 整合到了一起。
+这是一套用 Nix flakes 和 Home Manager 管理的个人 NixOS 工作站配置，涵盖 Niri 桌面、日常软件、开发环境和加密存储。网络部分把 `nftables` 防火墙、基于 Mihomo 的系统级透明代理和带本地 DNSSEC 验证的加密 DNS 整合到了一起。
 
 系统面向 `x86_64-linux`，基于 NixOS 26.11 分支，部分软件取自 Unstable，构建入口为 `nixosConfigurations.lfour`。
 
@@ -25,7 +25,7 @@
 | **C** · 阻断 | 阻断普通外部流量，只放行必要的链路维护和代理恢复路径 | 保留本地解析和符合条件的缓存应答 |
 
 - **透明代理与出口策略**：TUN 和 Gost 两条路径都会穿过私有 `veth` 进入 Mihomo 所在的独立网络命名空间，宿主防火墙会在边界复核核心流量。在 **B** 模式下，`rules` 子模式按订阅规则分流（直连、代理或拒绝），而 `proxy-only` 会把受支持的流量固定到单一已批准的出口上，禁止应用绕开独立出站。如果需要原生 IPv4/IPv6 `ping`，还可以配一个 WireGuard 对端来承载固定的 SOCKS5 中继和 ICMP。详见[流量路径](docs/CN/network_CN.md#流量路径)和[路由策略](docs/CN/proxy_CN.md#路由策略)。
-- **订阅信任与 GUI 权限**：订阅登记和快照授权由 root 服务把关，低权限进程只负责下载和渲染候选配置；路由策略、DNS 和代理保留端口也归系统服务管。Clash Verge 只能通过受限的 Unix socket 看状态、选允许的节点，改不了核心模式或系统代理。详见[代理核心与权限](docs/CN/proxy_CN.md)。
+- **订阅信任与本机控制**：订阅登记和快照授权由 root 服务把关，低权限进程只负责下载和渲染候选配置；路由策略、DNS 和代理保留端口也归系统服务管。本机 WebUI 只能通过受限的环回会话和 broker socket 看状态、选允许的节点，改不了核心模式或系统代理。详见[代理核心与权限](docs/CN/proxy_CN.md)。
 - **DNS 分流与过滤**：系统查询沿 `systemd-resolved → dnsmasq → Unbound / Mihomo` 流转。`nftables` 会把普通出站的 53 端口查询重定向回来，`dnsmasq` 和 Mihomo 共用同一份域名黑名单。在兼容的模式下，已批准的 Wi-Fi 分流 DNS 和 Tailscale MagicDNS 各自走受限路径。详见 [DNS 策略](docs/CN/dns_CN.md)。
 - **上行链路与本地服务**：有线由 `dhcpcd` 管理，Wi-Fi 由 NetworkManager 管理，支持按 Wi-Fi profile 独立配置 MAC、DHCP 和 IPv6 身份，也可以给 IPv4 网关做 ARP 绑定。防火墙按当前模式放行链路维护、带 NTS 认证的 Chrony 校时，以及经 Tailscale 访问的 Sunshine 等已声明服务。详见[链路身份](docs/CN/identity_CN.md)和[直连例外](docs/CN/egress_CN.md)。
 - **访客与浏览器隔离**：经宿主机路由的访客网络按网桥和源网段授权，**B** 模式下可按需开启 IPv4 TPROXY；直接创建宿主 socket 的受限容器后端则靠独立 UID 隔离。日用 Firefox 跟随宿主网络策略，身份浏览器跑在独立命名空间里、走仅在 **B** 开放的专用中继，而门户登录则在 **A** 下拉起临时浏览器。详见[访客网络](docs/CN/network_CN.md#访客与容器)和 [Firefox 网络策略](docs/CN/browser_CN.md#网络策略与身份)。

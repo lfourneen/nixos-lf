@@ -1,11 +1,11 @@
 set -eu
 umask 077
 
-runtime=/run/clash-verge-rev
+runtime=/run/mihomo-core
 state=/run/proxy-mode
 core_dir="$runtime/core"
 core_sock="$core_dir/mihomo.sock"
-data_dir=/var/lib/clash-core
+data_dir=/var/lib/mihomo-core
 
 # The coordinator grants a snapshot through its boot-scoped proxy intent. The
 # service can only use that snapshot and only in the fixed core namespace.
@@ -18,10 +18,10 @@ if [ "$(cat "$state/intent" 2>/dev/null || true)" != proxy ]; then
   exit 78
 fi
 
-install -d -m 0750 -o clash-core -g clash-core "$core_dir" "$data_dir"
+install -d -m 0750 -o mihomo-core -g mihomo-core "$core_dir" "$data_dir"
 # Handle writable cache paths as their eventual owner so that no
 # cache-controlled path is opened with the privileges used for staging.
-setpriv --reuid=clash-core --regid=clash-core --clear-groups \
+setpriv --reuid=mihomo-core --regid=mihomo-core --clear-groups \
   --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
   sh -c 'umask 077; mkdir -p "$1/proxies"; touch "$1/cache.db"' sh "$data_dir"
 
@@ -29,7 +29,7 @@ setpriv --reuid=clash-core --regid=clash-core --clear-groups \
 LF_CONTROLLER_SNAPSHOT=$(cat "$state/authorized-config")
 export LF_CONTROLLER_SNAPSHOT
 
-exec setpriv --reuid=clash-core --regid=clash-core --clear-groups \
+exec setpriv --reuid=mihomo-core --regid=mihomo-core --clear-groups \
   --inh-caps=+net_admin,+net_raw --ambient-caps=+net_admin,+net_raw \
   --bounding-set=-all,+net_admin,+net_raw --no-new-privs \
-  @core@ -d "$runtime/effective" -f "$runtime/effective/clash-verge.yaml" -ext-ctl-unix "$core_sock"
+  @core@ -d "$runtime/effective" -f "$runtime/effective/mihomo.yaml" -ext-ctl-unix "$core_sock"

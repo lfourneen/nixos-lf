@@ -230,7 +230,7 @@ in
 
       ExecStart = "${pkgs.writeShellScript "dns-upstream-loop" ''
         PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.systemd pkgs.jq pkgs.dnsutils pkgs.iproute2 pkgs.gnugrep pkgs.networkmanager ]}
-        CLASH_ON=${config.my.proxy.isClashOn}
+        MIHOMO_ON=${config.my.proxy.isMihomoOn}
         runtime=/run/dns-upstream
         allow_plaintext=${if config.my.proxy.dnsEncryption == "strict" then "0" else "1"}
         current=pending
@@ -334,7 +334,7 @@ in
           [ "$((now - last_dot_recovery))" -ge 60 ] || return 0
           jq -e --argjson version "$policy_version" '.mode == "direct" and (.policy_version // .version) == $version' \
             /run/proxy-mode/state.json >/dev/null || return 0
-          if $CLASH_ON; then return 0; fi
+          if $MIHOMO_ON; then return 0; fi
           # Authenticated transport works independently of this validator.
           # Restart once per outage to discard stale connections and backoff.
           dot_recovery_attempted=1
@@ -442,7 +442,7 @@ in
           # Re-check after slow probes: a concurrent on request must never
           # publish a plaintext resolver list after A has ended.
           if [[ "$target" == *plaintext ]] \
-             && { [ "$(jq -r '.mode // "unknown"' /run/proxy-mode/state.json 2>/dev/null)" != direct ] || $CLASH_ON; }; then
+             && { [ "$(jq -r '.mode // "unknown"' /run/proxy-mode/state.json 2>/dev/null)" != direct ] || $MIHOMO_ON; }; then
             target=blocked; until=0
             state_reason='proxy transition: encrypted resolver only'
             split='{"entries":[],"context":null}'
@@ -528,7 +528,7 @@ in
           dot_result='{"status":"not-probed","rcode":null,"ede":[],"detail":"not-probed"}'
           if ! ${config.my.proxy.listenerCheck} dns >/dev/null 2>&1; then
             new_status=resolver-error; state_reason='local DNS listener identity mismatch'
-          elif [ "$mode" = proxy ] && { ! $CLASH_ON || ! dns_listener_up; }; then
+          elif [ "$mode" = proxy ] && { ! $MIHOMO_ON || ! dns_listener_up; }; then
             new_status=resolver-error; state_reason='mihomo DNS listener identity mismatch'
             hits=0; misses=0
           elif [ "$mode" = proxy ]; then
@@ -542,7 +542,7 @@ in
             else
               new_status=proxy-priming; state_reason='mode-b: awaiting managed DNS confirmation'
             fi
-          elif [ "$mode" = direct ] && ! $CLASH_ON; then
+          elif [ "$mode" = direct ] && ! $MIHOMO_ON; then
             hits=0; misses=0
             # Hand DNS back to the local encrypted resolver before probing it.
             # The eventual verdict still controls readiness and fallback.

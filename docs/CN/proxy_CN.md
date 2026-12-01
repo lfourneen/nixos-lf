@@ -44,7 +44,7 @@
 
 可复用模块里的 `my.proxy.subscriptionAuditAutoApprove` 默认为 `[]`（关闭自动批准）。要开启它，必须同时启用受控来源、`profileRefreshPolicy="auto"`、`subscriptionAudit="enforce"` 且已有接受基线：所有 deny 类别都得落在配置列表里，且不能有未确定的审计结果。审计会跨节点名称比对权限——只是改名而权限没变的节点沿用原判定，没有等价基线的新节点则必须同时满足三类自动批准条件；至于私网/元数据地址、跳过证书验证、明文凭据、未经许可的 `hosts` 覆盖、受保护路由变化、敏感路由双向变化以及格式错误，照样一律阻断导入。自动批准记录有效期五分钟，绑定候选、基线、来源版本、受管策略、验证器策略和审计策略；实际导入时还会再跑一遍解析、批准校验和阻断审计，之后才进入健康接受或回滚。把选项改回 `[]` 就能关掉自动批准，旧记录的校验要求不会松动（见[来源登记](operations_CN.md#来源登记)）。
 
-来源下载和节点地址固定走 `127.0.0.1:1056` 上的过滤真实地址解析器，不受 **B** 的 fake-IP 影响（只有 `clash-fetch` 和 root 能直连这个端口）。worker 仍会拒绝非公网答案并校验 HTTPS 证书；订阅下载、固定节点端点和 **C** 下恢复都要求原生地址，拒绝 `nat64Prefixes` 下的合成地址，不过一个地址族不通时可以改用另一族的有效答案。下载前会先校验整组地址，再在同一截止时间内重试公网地址并保留主机名和证书校验。受控来源还能为 TCP 节点保留最多两个备用公网地址：首次拨号失败或超过 250 ms 就试下一个（同一次拨号最多并发两个），TLS 保留原节点身份和证书策略，固定出口在显式选中包含这些地址的节点身份后也能用上（既有单地址授权、WireGuard relay 和原生 UDP/QUIC 继续用固定端点）。网站 TCP 拨号也按这套节奏试经本地策略验证的地址，只往最终赢出的连接发应用数据。如果没有可用答案，刷新直接失败而不回退系统 DNS。`rules` 下的新查询走基础设施 Unbound 的 DoT 路径（`unboundDotInProxy=false` 时只返回符合条件的缓存或本地答案），运行时 `proxy-only` 则走核心应用验证器（见[解析路径](dns_CN.md#受限-socket-访客-dns)）。
+来源下载和节点地址固定走 `127.0.0.1:1056` 上的过滤真实地址解析器，不受 **B** 的 fake-IP 影响（只有 `mihomo-fetch` 和 root 能直连这个端口）。worker 仍会拒绝非公网答案并校验 HTTPS 证书；订阅下载、固定节点端点和 **C** 下恢复都要求原生地址，拒绝 `nat64Prefixes` 下的合成地址，不过一个地址族不通时可以改用另一族的有效答案。下载前会先校验整组地址，再在同一截止时间内重试公网地址并保留主机名和证书校验。受控来源还能为 TCP 节点保留最多两个备用公网地址：首次拨号失败或超过 250 ms 就试下一个（同一次拨号最多并发两个），TLS 保留原节点身份和证书策略，固定出口在显式选中包含这些地址的节点身份后也能用上（既有单地址授权、WireGuard relay 和原生 UDP/QUIC 继续用固定端点）。网站 TCP 拨号也按这套节奏试经本地策略验证的地址，只往最终赢出的连接发应用数据。如果没有可用答案，刷新直接失败而不回退系统 DNS。`rules` 下的新查询走基础设施 Unbound 的 DoT 路径（`unboundDotInProxy=false` 时只返回符合条件的缓存或本地答案），运行时 `proxy-only` 则走核心应用验证器（见[解析路径](dns_CN.md#受限-socket-访客-dns)）。
 
 ## 可见信息与信任
 
@@ -65,7 +65,7 @@
 | 组件 | 身份与权限 |
 |---|---|
 | `mihomo.service` | 在固定私有网络命名空间完成快照准备，以固定核心 UID 和 `CAP_NET_ADMIN`、`CAP_NET_RAW` 运行 Mihomo |
-| `clash-validate` | 无网络 capability 的候选解析身份 |
+| `mihomo-validate` | 无网络 capability 的候选解析身份 |
 | 桌面控制口转发器 | 使用桌面 UID，转发受保护 Unix socket |
 | 来源 broker 和下载 worker | 系统 broker 核验请求身份，受限 worker 验证并下载来源 |
 | 本机 WebUI | 桌面 UID 按需启动，认证后提交有限操作 |
@@ -78,7 +78,7 @@
 
 ### 刷新策略
 
-`my.proxy.profileRefreshPolicy` 默认为 `strict`（GUI YAML 变了就得重新开 `mihomo-on` 窗口），本机设成了 `auto`，只要代理意图还在，改过的 YAML 过完输入、解析、内容审计和摘要检查就能自动导入。YAML 没变就走普通重启并复用已授权 geodata；GUI 单独更新数据库不会触发导入，受管 geodata 下载也始终关闭（缺失或损坏的数据库不能自己替换），`mihomo-off` 会撤销授权并阻止直连意图下的 GUI 更新重启核心。
+`my.proxy.profileRefreshPolicy` 默认为 `strict`（desktop profile YAML 变了就得重新开 `mihomo-on` 窗口），本机设成了 `auto`，只要代理意图还在，改过的 YAML 过完输入、解析、内容审计和摘要检查就能自动导入。YAML 没变就走普通重启并复用已授权 geodata；桌面配置单独更新不会触发导入，受管 geodata 下载也始终关闭（缺失或损坏的数据库不能自己替换），`mihomo-off` 会撤销授权并阻止直连意图下的 桌面配置更新重启核心。
 
 通过校验的候选进入 `verifying`，由 `profile-refresh-verify.timer` 每 10 秒查一次，至少观察 60 秒后才接受对应摘要的新鲜健康结果（`accepted` 建立 settled 基线，观察期内连续导入保留该基线）。失败则恢复基线及授权、重启 `mihomo.service` 并记为 `rolled_back`。启动导入始终走满 60 秒观察期不提前回滚；后续导入如果有 settled 回退快照，在同一候选和策略的完整健康检查连续至少两次新鲜失败时，可在 `my.proxy.profileRefreshFailureGraceSeconds`（默认 20 秒，范围 20–60 秒）后于下一轮 verifier 提前回滚。首次导入遇到 DNS 或控制器观测失败时候选留在验证期等恢复，明确拒绝且无回退基线时则清掉生效快照指针和授权。服务是否恢复请看 `proxy-status`（就绪取决于新鲜的 mixed-port 和 TUN 探测，**C** 会阻止桌面发起测速）。
 
@@ -86,7 +86,7 @@
 
 ### 内容审计
 
-`my.proxy.subscriptionAudit` 支持 `off`、`warn`（模块默认）和 `enforce`（本机启用），由无 capabilities 的 `clash-validate` worker 在 `-t` 与快照提交之间离线执行（`off` 只关这层附加检查，受管解析器和摘要检查始终生效）。
+`my.proxy.subscriptionAudit` 支持 `off`、`warn`（模块默认）和 `enforce`（本机启用），由无 capabilities 的 `mihomo-validate` worker 在 `-t` 与快照提交之间离线执行（`off` 只关这层附加检查，受管解析器和摘要检查始终生效）。
 
 审计检查节点 server 地址、`skip-cert-verify`、空组、无效组引用、YAML 键结构、`hosts` 映射和 provider 配置变化，历史比对基准是最近 settled 的 YAML（`subscriptionAuditProtectedRoutes` 声明精确域名的预期路由，首次导入也查；`sensitiveDomains` 对照已接受配置比对后缀路由；可变 provider 沿用下面的独立信任模型）。Sops 加密的 `insecure_sources` 白名单（见 [Sops 白名单](../../system/secrets/whitelist.yaml)）决定是否在解析节点地址前提前删掉启用 `skip-cert-verify` 的节点——解析失败与回环 IP 占位节点合计最多丢掉 `floor(剩余节点数 / 5)` 个（至少 1 个）。白名单每行写一个已登记来源 ID（空行和重复 ID 没关系，但文件缺失/不可读、UTF-8 无效或任一 ID 格式不对会让所有来源的清洗授权失效，把节点留给后续检查）。有意使用非公网节点端点必须声明 `my.proxy.subscriptionAuditServerCidrs`（只放行审计，不授应用访问权，组播端点始终拒绝）。
 
@@ -117,7 +117,7 @@ Nix 定义监听、mark、DNS、TUN 和目标守卫。受管核心在启动时�
 | `PUT` / `DELETE /proxies/<name>` | `rules` 中选择或释放代理选择；运行时 `proxy-only` 返回 `403`，出口由 root 控制 |
 | `DELETE /connections` 或 `/connections/<id>` | 关闭连接 |
 | `PATCH /configs` | 空补丁、`mode` 或 `tun` 返回 `204` 且不应用；含其它字段返回 `403` |
-| `PUT /configs` | 返回 `204` 但不应用（GUI 重载路径不能替换系统渲染配置） |
+| `PUT /configs` | 返回 `204` 但不应用（桌面配置重载路径不能替换系统渲染配置） |
 | 其它写操作 | 默认拒绝 |
 
 禁用规则、provider/geodata/storage 更新、重启和升级 API 全部拒绝。核心模式固定为 `rule`，两个控制器 socket 共用同一套写入策略（直接 Unix socket 靠对端凭据认出 root 恢复探针），核心升级新增写端点时必须显式拍板权限。
@@ -129,7 +129,7 @@ Nix 定义监听、mark、DNS、TUN 和目标守卫。受管核心在启动时�
 
 `my.proxy.subscriptionTrust="source"` 把 proxy provider 当作可信的可更新来源，`"fixed"` 则禁用 provider 让内联节点全部进授权 YAML 快照。预检会统计内联节点数、provider 数、来源主机和证书校验选项而不暴露订阅 URL 和凭据（启用受控来源时跑 `sudo proxy-control preflight` 读取 root 所有的来源状态）。
 
-受控来源之外的兼容导入由全局 merge 脚本过滤掉启用 `skip-cert-verify` 的内联节点及分组引用（没了 provider 成员的空组直接终止生成），核心在跑完 per-profile 扩展和 provider override 后也会拒绝绕过证书校验——保持 `my.proxy.insecureProxyExceptions` 为空、给节点配好可信证书或 CA 即可（可变 provider 配 `remoteTargetGrants` 还要开 `allowDynamicRemoteGrants=true`）。预检核对配置、资源和受管解析器，provider 内容则由核心在加载和刷新时校验，快照里的 `proxies/` 链接指向可写的 `/var/lib/clash-core/proxies/`（HTTP provider 先读缓存、被拒再拉远端，刷新被拒就留住上次节点和缓存，初始化失败保留 fallback payload，正间隔自动重试）。快照快速检查会比对文件身份、权限、大小和 `ctime`/`mtime`，授权变化、元数据变化、每 60 秒间隔、启动/导入以及看不到启动身份的沙箱都会触发完整 SHA-256 校验，快照文件和验证记录只有 root 能写。
+受控来源之外的兼容导入由全局 merge 脚本过滤掉启用 `skip-cert-verify` 的内联节点及分组引用（没了 provider 成员的空组直接终止生成），核心在跑完 per-profile 扩展和 provider override 后也会拒绝绕过证书校验——保持 `my.proxy.insecureProxyExceptions` 为空、给节点配好可信证书或 CA 即可（可变 provider 配 `remoteTargetGrants` 还要开 `allowDynamicRemoteGrants=true`）。预检核对配置、资源和受管解析器，provider 内容则由核心在加载和刷新时校验，快照里的 `proxies/` 链接指向可写的 `/var/lib/mihomo-core/proxies/`（HTTP provider 先读缓存、被拒再拉远端，刷新被拒就留住上次节点和缓存，初始化失败保留 fallback payload，正间隔自动重试）。快照快速检查会比对文件身份、权限、大小和 `ctime`/`mtime`，授权变化、元数据变化、每 60 秒间隔、启动/导入以及看不到启动身份的沙箱都会触发完整 SHA-256 校验，快照文件和验证记录只有 root 能写。
 
 ## 路由策略
 
@@ -140,7 +140,7 @@ mihomo-routing rules
 mihomo-routing proxy-only APPROVED_NODE_ID
 ```
 
-两条命令都会请求代理访问（在 **A** 或 **C** 里也能直接跑），只在终端打印成功模式或失败原因，不弹 GUI、不发桌面通知、也不打印概览；**B** 和 **C** 中可用 `proxy-status` 看路由选择、事务 epoch、观测核心模式和协议覆盖（底层入口是 `sudo proxy-control routing rules` 和 `sudo proxy-control routing proxy-only`）。两者渲染的核心设置都是 `mode: rule`——意思是让 Mihomo 去跑规则表，并不是选 `rules` 还是 `proxy-only`。
+两条命令都会请求代理访问（在 **A** 或 **C** 里也能直接跑），只在终端打印成功模式或失败原因，不启动 WebUI、不发桌面通知、也不打印概览；**B** 和 **C** 中可用 `proxy-status` 看路由选择、事务 epoch、观测核心模式和协议覆盖（底层入口是 `sudo proxy-control routing rules` 和 `sudo proxy-control routing proxy-only`）。两者渲染的核心设置都是 `mode: rule`——意思是让 Mihomo 去跑规则表，并不是选 `rules` 还是 `proxy-only`。
 
 `rules` 保留订阅分流（国内 `DIRECT`、profile `REJECT` 和受管探针规则），而运行时 `proxy-only` 会把所有受支持的应用流量——原生 TCP/UDP、显式代理、严格 Firefox 和两个 DNS 验证器传输——全部绑死到已接受来源远程兜底组里的唯一一个固定叶节点（自动测速、fallback 和规则分组选择都换不掉它，最终适配器仍拒 `DIRECT`/`COMPATIBLE`，原规则、分组和所有固定节点另行保存以便切回 `rules` 时恢复）。
 
@@ -181,13 +181,13 @@ my.proxy.ipTunnel = {
 
 ## 域名目标
 
-受管核心在 `Rule` 和统一代理模式下都关闭嗅探：域名路由看的是显式目标和 fake-IP 映射（ECH 掩护 SNI 不能替代拨号目标），字面 IP 走 IP 规则，parser 对缓存的 GUI 配置也照此规范（见[浏览器 ECH 发现](browser_CN.md#ech-发现与代理兼容)）。
+受管核心在 `Rule` 和统一代理模式下都关闭嗅探：域名路由看的是显式目标和 fake-IP 映射（ECH 掩护 SNI 不能替代拨号目标），字面 IP 走 IP 规则，parser 对缓存的 桌面配置也照此规范（见[浏览器 ECH 发现](browser_CN.md#ech-发现与代理兼容)）。
 
 [target_guard.go](../../system/programs/mihomo/mihomo/guard/target_guard.go) 在 TCP/UDP 出站前校验应用目标。公网域名必须在核心本地解析出非空、全部为公网的答案（解析报错可重试一次）。TCP 会在选中的叶节点交错试最多 8 个已验证 IPv4/IPv6 候选（单次上限 2 秒、总截止 6 秒），每个候选都得过该叶子的出站授权——节点只收固定 IP、自己不解析域名，UDP 则为整个 association 固定单一目标。`privateTargetDomains` 里的内部后缀和已认证 MagicDNS 后缀允许拿私网答案，但照样得走本地解析、固定地址和出口授权（后缀本身既不建解析路由也不绕过共享过滤）。拨号报错就试下一候选，直到连上交付连接（乐观确认或单向代理协议以隧道建立为成功点，回退到此结束）。
 
 ### 本地与远程授权
 
-授权在实际选中的叶节点执行（覆盖嵌套、fallback 和负载均衡组）。就算把远程适配器起名叫 `DIRECT`，也不会拿到直连权限；受管解析器把核心钉在 `rule`（GUI 开不了 Global 或 Direct），`proxyOnly` 也会独立拒绝应用 `DIRECT`。
+授权在实际选中的叶节点执行（覆盖嵌套、fallback 和负载均衡组）。就算把远程适配器起名叫 `DIRECT`，也不会拿到直连权限；受管解析器把核心钉在 `rule`（WebUI 开不了 Global 或 Direct），`proxyOnly` 也会独立拒绝应用 `DIRECT`。
 
 | 到达核心的目标 | 本地 DIRECT | 远程代理 |
 |---|---|---|

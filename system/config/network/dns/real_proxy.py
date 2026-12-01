@@ -64,7 +64,7 @@ def query(settings, packet, backend=False, deadline=None, *, infrastructure=Fals
     if strict:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
             stream.settimeout(remaining)
-            stream.connect('/run/clash-real-dns/validator.sock')
+            stream.connect('/run/mihomo-real-dns/validator.sock')
             _, uid, _ = struct.unpack('3i', stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             if uid != 0:
                 raise ValueError('untrusted validator bridge')
@@ -116,7 +116,7 @@ def serve(settings, backend=False):
     listeners = []
     if backend:
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        path = Path('/run/clash-real-dns/validator.sock')
+        path = Path('/run/mihomo-real-dns/validator.sock')
         path.unlink(missing_ok=True)
         listener.bind(str(path))
         path.chmod(0o660)

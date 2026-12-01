@@ -66,10 +66,10 @@ def inspect_unlocked(settings):
         if settings.get('source_root'):
             settings, _ = (snapshot.startup_input(settings) if settings.get('_startup') and settings.get('refresh_policy') == 'auto'
                            else snapshot.source_input(settings))
-        data = snapshot.config_input(settings, str(Path(settings['gui_data']) / 'clash-verge.yaml'))
+        data = snapshot.config_input(settings, str(Path(settings['gui_data']) / 'mihomo.yaml'))
         parse = [settings['yq'], '-o=json', '-I=0', '.', '-']
         if os.geteuid() == 0:
-            parse = [settings['setpriv'], '--reuid=clash-validate', '--regid=clash-core', '--clear-groups',
+            parse = [settings['setpriv'], '--reuid=mihomo-validate', '--regid=mihomo-core', '--clear-groups',
                      '--bounding-set=-all', '--no-new-privs', *parse]
         result = subprocess.run(parse, input=data,
                                 capture_output=True, timeout=8, check=False)
@@ -101,11 +101,11 @@ def inspect_unlocked(settings):
     phase = 'prepare-assets' if issues else 'prepared'
     if not issues and settings.get('managed_core'):
         try:
-            gid = grp.getgrnam('clash-core').gr_gid if os.geteuid() == 0 else os.getegid()
+            gid = grp.getgrnam('mihomo-core').gr_gid if os.geteuid() == 0 else os.getegid()
             with tempfile.TemporaryDirectory(prefix='proxy-preflight-') as directory:
                 candidate = Path(directory)
                 snapshot.private_dir(candidate, gid)
-                snapshot.write_private(candidate / 'clash-verge.yaml', data, gid)
+                snapshot.write_private(candidate / 'mihomo.yaml', data, gid)
                 for asset, aliases in snapshot.ASSETS.items():
                     for name in names:
                         if name in aliases:
@@ -113,9 +113,9 @@ def inspect_unlocked(settings):
                             source = next(p for p in Path(settings['gui_data']).iterdir() if p.name.lower() == name)
                             snapshot.write_private(candidate / asset, snapshot.read_input(
                                 settings['gui_data'], source.name, settings['desktop_uid']), gid)
-                args = [settings['managed_core'], '-t', '-d', directory, '-f', str(candidate / 'clash-verge.yaml')]
+                args = [settings['managed_core'], '-t', '-d', directory, '-f', str(candidate / 'mihomo.yaml')]
                 if os.geteuid() == 0:
-                    args = [settings['setpriv'], '--reuid=clash-validate', '--regid=clash-core', '--clear-groups',
+                    args = [settings['setpriv'], '--reuid=mihomo-validate', '--regid=mihomo-core', '--clear-groups',
                             '--bounding-set=-all', '--no-new-privs', *args]
                 env = dict(os.environ, LF_MANAGED_PROXY_POLICY=os.environ.get('LF_MANAGED_PROXY_POLICY', settings['managed_policy']))
                 parsed = subprocess.run(args, env=env, capture_output=True, timeout=60, check=False)
@@ -165,7 +165,7 @@ def inspect(settings):
                                                 for p in sources.iterdir()):
                         return {'ready': False, 'phase': 'prepare-profile',
                                 'issues': ['No registered source is selected'],
-                                'next_action': 'Select a source listed by sudo clash-source list.'}
+                                'next_action': 'Select a source listed by sudo mihomo-source list.'}
                     return {'ready': False, 'phase': 'prepare-source-registration',
                             'issues': ['Controlled source has not been registered'],
                             'next_action': 'Register and refresh the controlled source.'}

@@ -43,8 +43,8 @@ in
 
     systemd.services."mihomo-control@" = {
       description = "Dispatch one authorized desktop request for managed Mihomo";
-      after = [ "mihomo-source-migration.service" "proxy-mode.service" "polkit.service" ];
-      requires = [ "mihomo-source-migration.service" "proxy-mode.service" ];
+      after = [ "proxy-mode.service" "polkit.service" ];
+      requires = [ "proxy-mode.service" ];
       environment.LF_MANAGED_PROXY_POLICY = p.activeManagedPolicy;
       serviceConfig = {
         Type = "exec";
@@ -59,7 +59,7 @@ in
         ProtectControlGroups = true;
         PrivateTmp = true;
         NoNewPrivileges = true;
-        ReadWritePaths = [ p.sourceRoot "/run/proxy-mode" "/run/netsec" "-/run/clash-verge-rev" "-/run/dns-upstream" ];
+        ReadWritePaths = [ p.sourceRoot "/run/proxy-mode" "/run/netsec" "-/run/mihomo-core" "-/run/dns-upstream" ];
         CapabilityBoundingSet = [
           "CAP_NET_ADMIN" "CAP_DAC_OVERRIDE" "CAP_DAC_READ_SEARCH" "CAP_CHOWN"
           "CAP_SETUID" "CAP_SETGID" "CAP_SETPCAP"

@@ -201,7 +201,7 @@ PCR 7 记录 Secure Boot 策略，在 NixOS 升级后保持稳定，但 Secure B
 
 ## verify-network.py
 
-对选中的网络组件运行其检查列表，并归档准确的输入与结果。组件来自 `system/config/network/maintenance/sources.json`：`browser-isolation`、`clash`、`controlled-source`、`dns`、`firefox`、`firewall`、`gost`、`link-identity`、`mihomo`、`sing-tun`、`socks` 和 `tailscale`。
+对选中的网络组件运行其检查列表，并归档准确的输入与结果。组件来自 `system/config/network/maintenance/sources.json`：`browser-isolation`、`mihomo-service`、`controlled-source`、`dns`、`firefox`、`firewall`、`gost`、`link-identity`、`mihomo`、`sing-tun`、`socks` 和 `tailscale`。
 
 ```sh
 ./scripts/verify-network.py --plan --component dns
@@ -232,7 +232,7 @@ PCR 7 记录 Secure Boot 策略，在 NixOS 升级后保持稳定，但 Secure B
 ./scripts/network-benchmark.py serve --bind 127.0.0.1 --port 18094
 ./scripts/network-benchmark.py measure --url http://127.0.0.1:18094 --samples 20
 ./scripts/network-benchmark.py layers --name origin.example.test --address 192.0.2.10 --samples 20
-./scripts/network-benchmark.py snapshot --tool system/programs/mihomo/service/clash-verge-stage.py
+./scripts/network-benchmark.py snapshot --tool system/programs/mihomo/service/mihomo-stage.py
 ```
 
 `serve` 启动回环 HTTP 夹具。`measure` 对原生或显式代理路径输出 P50 和 P95 的首字节时间与总时间、每秒连接数、批量吞吐，以及客户端 CPU 和 RSS。

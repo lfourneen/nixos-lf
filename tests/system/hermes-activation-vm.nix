@@ -42,7 +42,7 @@ let
     listeners = [
         listen(socket.AF_UNIX, path) for path in (
             "/run/user/1000/bus", "/run/hermes-containers/docker.sock",
-            "/run/clash-verge-rev/core/mihomo.sock", "\0hermes-time-fixture",
+            "/run/mihomo-core/core/mihomo.sock", "\0hermes-time-fixture",
         )
     ] + [listen(socket.AF_INET, ("127.0.0.1", 9222)), listen(socket.AF_INET6, ("::1", 9222))]
     proxy = listen(socket.AF_INET, ("127.0.0.1", int(sys.argv[1])))

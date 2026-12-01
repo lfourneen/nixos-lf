@@ -88,14 +88,14 @@ def stamp(at):
 def auto_update_text(value):
     state = value.get('state')
     if state == 'controlled':
-        return 'root · startup and scheduled · mapped GUI preferences · default 30m'
+        return 'root · startup and scheduled · managed profile preferences · default 30m'
     if state == 'ok':
         return (f"every {value['interval']}m · last fetch {stamp(value['updated'])}"
                 f" · next ~{stamp(value['next_due'])}")
     if state == 'timer-off':
         return 'disabled · ' + value.get('reason', 'no schedule')
-    if state == 'gui-closed':
-        return (f"GUI not running · last fetch {stamp(value['updated'])}"
+    if state == 'profile-closed':
+        return (f"profile not active · last fetch {stamp(value['updated'])}"
                 f" · next ~{stamp(value['next_due'])}")
     if state == 'overdue':
         return (f"overdue · last fetch {stamp(value['updated'])}"
@@ -117,9 +117,9 @@ def update_result_text(value):
 
 def runtime_text(value):
     state = value.get('state')
-    return {'display-only': 'GUI is display-only · controlled source is authoritative',
+    return {'display-only': 'desktop profile is display-only · controlled source is authoritative',
             'in sync': 'in sync',
-            'differs': 'differs · GUI and authorized snapshot contain different YAML'}.get(
+            'differs': 'differs · desktop profile and authorized snapshot contain different YAML'}.get(
                 state, 'unknown')
 
 
@@ -292,7 +292,7 @@ def rows(state):
         yield 'Last proxy probe', value + f" · duration {health.get('duration_ms', '?')} ms"
         if health.get('delay_primary_ok') is False:
             dns = {True: 'resolved', False: 'failed'}.get(health.get('delay_primary_dns_ok'), 'not sampled')
-            fallback = ' · GUI fallback verified' if health.get('ok') and health.get('delay_fallback') else ''
+            fallback = ' · profile fallback verified' if health.get('ok') and health.get('delay_fallback') else ''
             yield 'Delay test target', f'Primary HTTP failed · primary DNS {dns}' + fallback
         if not health.get('ok') and len(stages := health.get('failure_stages', [])) > 1:
             yield 'Probe failure sequence', ' → '.join(HEALTH_STAGES.get(stage, clean(stage)) for stage in stages)

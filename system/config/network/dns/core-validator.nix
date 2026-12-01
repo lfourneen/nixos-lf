@@ -18,18 +18,18 @@ let
     };
   };
 
-  settings = role: value: pkgs.writeText "clash-dns-${role}.conf" ''
+  settings = role: value: pkgs.writeText "mihomo-dns-${role}.conf" ''
     server:
       interface: 127.0.0.1@${toString value.port}
       username: ""
       chroot: ""
-      directory: /var/lib/clash-dns-${role}
+      directory: /var/lib/mihomo-dns-${role}
       pidfile: ""
       do-daemonize: no
       use-syslog: no
       logfile: ""
       module-config: "validator iterator"
-      auto-trust-anchor-file: /var/lib/clash-dns-${role}/root.key
+      auto-trust-anchor-file: /var/lib/mihomo-dns-${role}/root.key
       tls-cert-bundle: /etc/ssl/certs/ca-certificates.crt
       val-permissive-mode: no
       ignore-cd-flag: yes
@@ -73,15 +73,15 @@ in
   config = lib.mkIf p.localDnssec {
     my.proxy.coreValidatorConfigs = lib.mapAttrs settings roles;
     systemd.services = lib.mapAttrs' (role: value:
-      lib.nameValuePair "clash-dns-${role}" {
+      lib.nameValuePair "mihomo-dns-${role}" {
         description = "Local DNSSEC validator for core ${role} queries";
-        requires = [ "clash-core-network.service" ];
-        after = [ "clash-core-network.service" ];
-        bindsTo = [ "clash-core-network.service" ];
+        requires = [ "mihomo-core-network.service" ];
+        after = [ "mihomo-core-network.service" ];
+        bindsTo = [ "mihomo-core-network.service" ];
 
         preStart = ''
-          if [ ! -s /var/lib/clash-dns-${role}/root.key ]; then
-            ${pkgs.coreutils}/bin/install -m 0600 ${pkgs.dns-root-data}/root.key /var/lib/clash-dns-${role}/root.key
+          if [ ! -s /var/lib/mihomo-dns-${role}/root.key ]; then
+            ${pkgs.coreutils}/bin/install -m 0600 ${pkgs.dns-root-data}/root.key /var/lib/mihomo-dns-${role}/root.key
           fi
           ${config.services.unbound.package}/bin/unbound-checkconf ${settings role value}
         '';
@@ -91,7 +91,7 @@ in
           NetworkNamespacePath = p.coreTopology.namespacePath;
           User = "unbound";
           Group = "unbound";
-          StateDirectory = "clash-dns-${role}";
+          StateDirectory = "mihomo-dns-${role}";
           StateDirectoryMode = "0700";
           CapabilityBoundingSet = "";
           NoNewPrivileges = true;
@@ -112,8 +112,8 @@ in
         };
       }) roles // {
         mihomo = {
-          requires = [ "clash-dns-application.service" "clash-dns-infrastructure.service" ];
-          after = [ "clash-dns-application.service" "clash-dns-infrastructure.service" ];
+          requires = [ "mihomo-dns-application.service" "mihomo-dns-infrastructure.service" ];
+          after = [ "mihomo-dns-application.service" "mihomo-dns-infrastructure.service" ];
         };
       };
   };

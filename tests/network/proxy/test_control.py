@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 source = Path(sys.argv.pop(1)) if len(sys.argv) > 1 else (
-    Path(__file__).resolve().parents[3] / 'system/programs/mihomo/service/clash-verge-stage.py')
+    Path(__file__).resolve().parents[3] / 'system/programs/mihomo/service/mihomo-stage.py')
 health_source = Path(sys.argv.pop(1)) if len(sys.argv) > 1 else Path(__file__).resolve().parents[3] / 'system/config/network/proxy/health.py'
 preflight_source = Path(sys.argv.pop(1)) if len(sys.argv) > 1 else source.with_name('preflight.py')
 spec = importlib.util.spec_from_file_location('stage', source)
@@ -128,7 +128,7 @@ class SnapshotTests(unittest.TestCase):
         self.settings = dict(gui_data=str(self.gui), runtime=str(self.runtime), state=str(self.state),
                              data=str(self.data), desktop_uid=os.getuid(), core_gid=os.getgid())
         (self.state / 'intent').write_text('proxy\n')
-        self.config = self.gui / 'clash-verge.yaml'
+        self.config = self.gui / 'mihomo.yaml'
         self.config.write_text('external-controller-unix: /old.sock\nmode: rule\nrules: [MATCH,Proxy]\n')
         (self.gui / 'geosite.dat').write_bytes(b'authorized fixture database')
         (self.data / 'cache.db').touch()
@@ -136,7 +136,7 @@ class SnapshotTests(unittest.TestCase):
 
     def validate(self, directory):
         self.validated.append(directory)
-        self.assertTrue((directory / 'clash-verge.yaml').is_file())
+        self.assertTrue((directory / 'mihomo.yaml').is_file())
 
     def authorize(self, validate=None):
         for name in ('authorized-config', 'config-digest'):
@@ -157,14 +157,14 @@ class SnapshotTests(unittest.TestCase):
         self.settings['yq'] = yq
         accepted = self.runtime / 'effective'
         accepted.mkdir()
-        (accepted / 'clash-verge.yaml').write_text(
+        (accepted / 'mihomo.yaml').write_text(
             'external-controller-unix: /old.sock\nmode: rule\ntun:\n  enable: false\n'
             'rules: [MATCH,Proxy]\n')
         control_only = (
             'external-controller-unix: /old.sock\nmode: global\ntun:\n  enable: true\n'
             'rules: [MATCH,Proxy]\n').encode()
         self.assertEqual(stage.system_control_input(self.settings, control_only, accepted),
-                         (accepted / 'clash-verge.yaml').read_bytes())
+                         (accepted / 'mihomo.yaml').read_bytes())
         changed_rule = (
             'external-controller-unix: /old.sock\nmode: global\ntun:\n  enable: true\n'
             'rules: [MATCH,DIRECT]\n').encode()
@@ -244,7 +244,7 @@ class SnapshotTests(unittest.TestCase):
         effective = self.runtime / 'effective'
         for path in (effective, self.runtime / 'snapshots'):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o750)
-        for path in (effective / 'clash-verge.yaml', effective / 'GeoSite.dat'):
+        for path in (effective / 'mihomo.yaml', effective / 'GeoSite.dat'):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
         self.assertEqual(stat.S_IMODE((self.state / 'authorized-config').stat().st_mode), 0o600)
         digest = self.verify()
@@ -414,7 +414,7 @@ class SnapshotTests(unittest.TestCase):
             def reject(directory):
                 if kind == 'timeout':
                     raise subprocess.TimeoutExpired('secret command', 60)
-                (directory / 'clash-verge.yaml').write_text('mutated')
+                (directory / 'mihomo.yaml').write_text('mutated')
             if kind == 'unreadable':
                 self.config.unlink()
             if kind == 'malformed':
@@ -433,7 +433,7 @@ class SnapshotTests(unittest.TestCase):
             stage.stage(self.settings, str(self.config), reject)
         self.assertEqual(self.record()['result'], 'refused')
         self.auto_baseline()
-        (self.runtime / 'effective/clash-verge.yaml').write_text('tampered')
+        (self.runtime / 'effective/mihomo.yaml').write_text('tampered')
         self.config.write_text(self.config.read_text() + '# changed\n')
         with self.assertRaisesRegex(ValueError, 'digest mismatch'):
             self.restart()

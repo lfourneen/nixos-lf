@@ -56,12 +56,12 @@ let
 
   settings = pkgs.writeText "proxy-routing.json" (builtins.toJSON (if p.runtimeRouting then {
     state = "/run/proxy-mode";
-    runtime = "/run/clash-verge-rev";
+    runtime = "/run/mihomo-core";
     inherit policies artifacts;
     enabled = p.runtimeRouting;
     stage_settings = config.my.proxy.stageSettings;
     source_settings = p.sourceSettings;
-    stage_tool = ../../../programs/mihomo/service/clash-verge-stage.py;
+    stage_tool = ../../../programs/mihomo/service/mihomo-stage.py;
     authorization_tool = ./authorization.py;
     source_tool = ../../../programs/mihomo/service/source_broker.py;
     rules_tool = ../firewall/rules.py;
@@ -72,7 +72,7 @@ let
     uplinks = [ m.wired.name m.wireless.name ];
     guests = map (name: { interface = name; sources = config.my.hardening.guestNetworks.${name}.sourceCidrs; }) p.transparentGuestInterfaces;
     guest_interfaces = p.guestInterfaces;
-    source_uid = m.uids.clashFetch;
+    source_uid = m.uids.mihomoFetch;
     dhcp_uid = m.uids.dhcpcd;
     dnsmasq_uid = config.users.users.dnsmasq.uid;
     real_dns_port = m.ports.coreRealDns;
@@ -157,16 +157,16 @@ in
       };
     };
 
-    systemd.services.clash-real-dns = lib.mkIf p.runtimeRouting {
+    systemd.services.mihomo-real-dns = lib.mkIf p.runtimeRouting {
       description = "Fixed local DNSSEC validator bridge in the core namespace";
-      requires = [ "clash-core-network.service" ];
-      after = [ "clash-core-network.service" ];
-      bindsTo = [ "clash-core-network.service" ];
+      requires = [ "mihomo-core-network.service" ];
+      after = [ "mihomo-core-network.service" ];
+      bindsTo = [ "mihomo-core-network.service" ];
       serviceConfig = {
         ExecStart = "${pkgs.python3}/bin/python3 -I ${../dns/real_proxy.py} ${settings} --backend";
         NetworkNamespacePath = p.coreTopology.namespacePath;
         Group = "socket-guest-dns";
-        RuntimeDirectory = "clash-real-dns";
+        RuntimeDirectory = "mihomo-real-dns";
         RuntimeDirectoryMode = "0750";
         NoNewPrivileges = true;
         CapabilityBoundingSet = "";
@@ -182,7 +182,7 @@ in
       };
     };
 
-    systemd.services.mihomo.requires = lib.mkIf p.runtimeRouting [ "clash-real-dns.service" ];
-    systemd.services.mihomo.after = lib.mkIf p.runtimeRouting [ "clash-real-dns.service" ];
+    systemd.services.mihomo.requires = lib.mkIf p.runtimeRouting [ "mihomo-real-dns.service" ];
+    systemd.services.mihomo.after = lib.mkIf p.runtimeRouting [ "mihomo-real-dns.service" ];
   };
 }

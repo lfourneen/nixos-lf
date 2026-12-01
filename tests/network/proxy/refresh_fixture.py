@@ -9,7 +9,7 @@ import time
 import yaml
 GUI = runpy.run_path('/etc/netsec_desktop.py')['GUI']
 
-CONFIG = GUI / 'clash-verge.yaml'
+CONFIG = GUI / 'mihomo.yaml'
 STATE = Path('/run/proxy-mode')
 UNIT = 'mihomo.service'
 
@@ -98,15 +98,15 @@ def auto():
         restart_root()
         assert record()['result'] == 'fallback' and digest() == settled
         assert record()['reason'] == ('configuration invalid' if kind == 'invalid' else 'blocked by audit')
-        validator = Path('/run/clash-verge-rev/validator.log').stat().st_mtime_ns
+        validator = Path('/run/mihomo-core/validator.log').stat().st_mtime_ns
         summary = record()
         restart_root()
         assert digest() == settled and record() == summary
-        assert Path('/run/clash-verge-rev/validator.log').stat().st_mtime_ns == validator
+        assert Path('/run/mihomo-core/validator.log').stat().st_mtime_ns == validator
         subprocess.run(['systemctl', 'restart', 'mihomo.service'], check=True)
         wait(ready)
         assert digest() == settled and record() == summary
-        assert Path('/run/clash-verge-rev/validator.log').stat().st_mtime_ns == validator
+        assert Path('/run/mihomo-core/validator.log').stat().st_mtime_ns == validator
         print('auto: ' + kind + ' candidate rejected; repeated restart reused pin', flush=True)
     for port in (18081, 18082):
         candidate = yaml.safe_load(original)

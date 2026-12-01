@@ -73,7 +73,7 @@ def prerequisites(settings):
         try:
             info = path.lstat()
         except FileNotFoundError:
-            raise ValueError("strict proxy socket is unavailable; check clash-strict.socket and Mode B") from None
+            raise ValueError("strict proxy socket is unavailable; check mihomo-strict.socket and Mode B") from None
         parent = path.parent.lstat()
         if (not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or
                 not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022):

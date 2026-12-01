@@ -12,7 +12,7 @@ from urllib.parse import quote
 DESKTOP = runpy.run_path('/etc/netsec_desktop.py')
 GUI, HOME, RUNTIME, SOCKET, USER = (DESKTOP[key] for key in ('GUI', 'HOME', 'RUNTIME', 'SOCKET', 'USER'))
 
-CONFIG = GUI / 'clash-verge.yaml'
+CONFIG = GUI / 'mihomo.yaml'
 SENTINEL = Path('/run/proxy-mode/desktop-controller-sentinel')
 
 
@@ -62,12 +62,12 @@ def service_pid(unit):
 
 
 def check():
-    core_uid = pwd.getpwnam('clash-core').pw_uid
+    core_uid = pwd.getpwnam('mihomo-core').pw_uid
     pid = service_pid('mihomo.service')
     members = Path('/sys/fs/cgroup/system.slice/mihomo.service/cgroup.procs').read_text().split()
     assert str(pid) in members, members
     assert Path(f'/proc/{pid}/exe').resolve().name == 'mihomo'
-    namespace = Path('/run/netns/lf-clash-core').stat().st_ino
+    namespace = Path('/run/netns/lf-mihomo-core').stat().st_ino
     assert Path(f'/proc/{pid}/ns/net').stat().st_ino == namespace
     assert namespace != Path('/proc/1/ns/net').stat().st_ino
     forwarder = service_pid('mihomo-controller.service')
@@ -80,15 +80,15 @@ def check():
         result = subprocess.check_output(['dig', '+short', '+time=2', '+tries=1', option,
                                           '@127.0.0.1', '-p', '1053', 'tun.fixture.example', 'A'], text=True)
         assert '198.18.' in result, result
-    effective = Path('/run/clash-verge-rev/effective')
-    assert Path('/run/clash-verge-rev').stat().st_mode & 0o777 == 0o755
+    effective = Path('/run/mihomo-core/effective')
+    assert Path('/run/mihomo-core').stat().st_mode & 0o777 == 0o755
     assert subprocess.run(['setpriv', f'--reuid={USER.pw_uid}', '--clear-groups', 'test', '-w',
-                           '/run/clash-verge-rev']).returncode != 0
+                           '/run/mihomo-core']).returncode != 0
     assert effective.stat().st_uid == 0 and effective.stat().st_mode & 0o777 == 0o750
-    assert (effective / 'clash-verge.yaml').stat().st_mode & 0o777 == 0o640
+    assert (effective / 'mihomo.yaml').stat().st_mode & 0o777 == 0o640
     # The core must not be able to replace the snapshot it was authorized with.
-    assert subprocess.run(['setpriv', '--reuid=clash-core', '--regid=clash-core', '--clear-groups',
-                           'test', '-w', str(effective / 'clash-verge.yaml')]).returncode != 0
+    assert subprocess.run(['setpriv', '--reuid=mihomo-core', '--regid=mihomo-core', '--clear-groups',
+                           'test', '-w', str(effective / 'mihomo.yaml')]).returncode != 0
     sock = SOCKET
     assert request(sock, 'PATCH', '/rules/disable', {'0': True})[0] == 403
     assert request(sock, 'PUT', '/configs', {})[0] == 204
@@ -117,7 +117,7 @@ def gui_controls():
     for patch in ({'tcp-concurrent': False}, {'interface-name': 'Mihomo'}):
         status, body = request(sock, 'PATCH', '/configs', patch)
         assert status == 403, (patch, status, body)
-    files = [GUI / 'verge.yaml', GUI / 'clash-verge.yaml',
+    files = [GUI / 'mihomo.yaml',
              Path('/run/proxy-mode/routing.json')]
     original = {path: path.read_bytes() if path.exists() else None for path in files}
     for patch in ([{'mode': mode} for mode in ('rule', 'global', 'direct')]
@@ -137,7 +137,7 @@ def gui_controls():
         assert command.returncode != 0, action
     with socket.socket(socket.AF_UNIX) as private:
         try:
-            private.connect('/run/clash-verge-rev/core/mihomo.sock')
+            private.connect('/run/mihomo-core/core/mihomo.sock')
         except PermissionError:
             pass
         else:
@@ -200,7 +200,7 @@ def provider_setup():
     sentinel.mkdir(mode=0o700)
     # Model a compromised core replacing a child of its writable state.
     # The root launcher must never chown/chmod through this link.
-    Path('/var/lib/clash-core/proxies').symlink_to(sentinel)
+    Path('/var/lib/mihomo-core/proxies').symlink_to(sentinel)
     provider_contents(False)
 
 
@@ -214,11 +214,11 @@ def provider_contents(insecure):
 
 
 def provider_check():
-    status, content = request('/run/clash-verge-rev/core/mihomo.sock', 'GET', '/providers/proxies/ProviderSource')
+    status, content = request('/run/mihomo-core/core/mihomo.sock', 'GET', '/providers/proxies/ProviderSource')
     assert status == 200, status
     assert [p['name'] for p in json.loads(content)['proxies']] == ['ProviderFixture']
-    cached = Path('/var/lib/clash-core/proxies/fixture.yaml')
-    assert cached.stat().st_uid == pwd.getpwnam('clash-core').pw_uid
+    cached = Path('/var/lib/mihomo-core/proxies/fixture.yaml')
+    assert cached.stat().st_uid == pwd.getpwnam('mihomo-core').pw_uid
     assert json.loads(cached.read_text())['proxies'][0]['skip-cert-verify'] is False
 
 
@@ -227,10 +227,10 @@ def provider_cache_boundary():
     assert sentinel.stat().st_uid == 0
     assert sentinel.stat().st_mode & 0o777 == 0o700
     assert not list(sentinel.iterdir()), 'core wrote through a root-only directory'
-    cache = Path('/var/lib/clash-core/proxies')
+    cache = Path('/var/lib/mihomo-core/proxies')
     cache.unlink()
     cache.mkdir(mode=0o700)
-    account = pwd.getpwnam('clash-core')
+    account = pwd.getpwnam('mihomo-core')
     os.chown(cache, account.pw_uid, account.pw_gid)
 
 
@@ -240,7 +240,7 @@ def provider_reject_refresh():
     connection = http.client.HTTPConnection('localhost', timeout=12)
     connection.sock = socket.socket(socket.AF_UNIX)
     connection.sock.settimeout(12)
-    connection.sock.connect('/run/clash-verge-rev/core/mihomo.sock')
+    connection.sock.connect('/run/mihomo-core/core/mihomo.sock')
     try:
         connection.request('GET', '/logs?level=error')
         provider_contents(True)

@@ -56,9 +56,9 @@
 
 保持 `my.firefox.dailyRequireProxy=false` 时，日常 Firefox 在 **A** 下直连，在 **B** 下按订阅 `Rule` 分流（里面可能包含 `DIRECT`）。如果设为 `true`，日常浏览器也会走跟身份浏览器一样的严格入口（旧选项 `my.firefox.requireProxy` 作为日常设置的兼容别名保留）。
 
-严格入口需要开启 `my.proxy.strictBrowser=true`。浏览器里只有 loopback 网络，通过 `/run/clash-strict/proxy.sock` 访问宿主；宿主 relay 只在健康 **B** 下接流量，核对已连接核心 socket 的 UID，一旦失去就绪状态就立刻掐断连接（在监督器检测之外每 100 ms 轮询一次已发布状态），同时 `nftables` 在 **A** 和 **C** 下也会直接封死这个入口。
+严格入口需要开启 `my.proxy.strictBrowser=true`。浏览器里只有 loopback 网络，通过 `/run/mihomo-strict/proxy.sock` 访问宿主；宿主 relay 只在健康 **B** 下接流量，核对已连接核心 socket 的 UID，一旦失去就绪状态就立刻掐断连接（在监督器检测之外每 100 ms 轮询一次已发布状态），同时 `nftables` 在 **A** 和 **C** 下也会直接封死这个入口。
 
-核心侧的固定入口 `lf-strict` 走 `lf-remote`，拒绝 `DIRECT`、`COMPATIBLE` 和私网目标。`rules` 模式下这个组可以单独选节点；到了运行时 `proxy-only` 下，它会被绑死到和普通应用、DNS 相同的固定叶子，只有 root 出口事务才能换。GUI 选组或 Global 模式都放宽不了这些规则，浏览器也没法直接碰宿主 TCP、LAN、本机 DNS 或公网。当然，已经排进队列或发出去的字节没法撤回，同桌面 UID 下其他未隔离的程序也依然受信任。
+核心侧的固定入口 `lf-strict` 走 `lf-remote`，拒绝 `DIRECT`、`COMPATIBLE` 和私网目标。`rules` 模式下这个组可以单独选节点；到了运行时 `proxy-only` 下，它会被绑死到和普通应用、DNS 相同的固定叶子，只有 root 出口事务才能换。WebUI 选组或 Global 模式都放宽不了这些规则，浏览器也没法直接碰宿主 TCP、LAN、本机 DNS 或公网。当然，已经排进队列或发出去的字节没法撤回，同桌面 UID 下其他未隔离的程序也依然受信任。
 
 日常和身份 profile 都锁定了 HTTPS-only 以及反钓鱼、恶意软件和下载保护，禁止绕过证书警告（不过 Safe Browsing 可能会披露查询或下载元信息，具体见 [Mozilla 说明](https://support.mozilla.org/en-US/kb/how-does-phishing-and-malware-protection-work)）。要用门户登录时，先用 `mihomo-off` 显式切到 **A**，再启动临时门户会话：启动器会核对已生效的防火墙策略，保证公网 DNS 离线时也能连上指定的字面 IP；relay 绑定这次直连授权并在结束时断开连接，随后启动器关闭浏览器并清理临时 profile、缓存和下载。
 
@@ -112,7 +112,7 @@ NSS 负责选配置、构造 `ClientHelloInner`/`Outer`、验证证书以及处�
 
 ### 路由与失败行为
 
-受管核心在 `Rule` 和统一代理模式下都关闭了嗅探。ECH 外层 SNI 只是掩护名，不能拿来替代实际目标；域名规则需要的名字由显式代理目标和 fake-IP 映射提供，字面 IP 则按 IP 规则处理（root parser 对缓存的 GUI profile 也会套用这套策略）。
+受管核心在 `Rule` 和统一代理模式下都关闭了嗅探。ECH 外层 SNI 只是掩护名，不能拿来替代实际目标；域名规则需要的名字由显式代理目标和 fake-IP 映射提供，字面 IP 则按 IP 规则处理（root parser 对缓存的 desktop profile 也会套用这套策略）。
 
 如果拿不到可用的 HTTPS/ECH 记录，正常验证证书的普通 TLS 依然能连，支持 ECH 的站点则会按配置启用。`network.dns.echconfig.fallback_to_origin_when_all_failed=false` 关掉了该偏好控制的 origin 回退，但不会禁止 NSS 独立的“认证后不带 ECH 重试”：当受信任服务器拒绝 ECH 且没给可用重试密钥时，NSS 仍可能发起带站点 SNI 的普通 TLS 新连接。已认证密钥的重试是允许的，而不可信拒绝或无效证书则不会授权重试——所以记录缺失/被剥离、DNS 故障和已认证拒绝的结果各不相同。另外，`dnsEncryption="strict"` 只约束 DNS 传输，不要求所有站点都支持 ECH。
 

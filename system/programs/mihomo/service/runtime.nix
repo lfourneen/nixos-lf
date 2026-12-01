@@ -6,15 +6,15 @@ let
   desktopRuntime = "/run/user/${toString desktop.uid}";
   desktopRuntimeUnit = "user-runtime-dir@${toString desktop.uid}.service";
   frontDir = "${desktopRuntime}/mihomo";
-  coreSocket = "/run/clash-verge-rev/core/mihomo.sock";
+  coreSocket = "/run/mihomo-core/core/mihomo.sock";
 
   topologyServices = [
-    "clash-core-network.service" "clash-network-observer.service"
-    "clash-core-loopback.service" "clash-core-localhost.service"
+    "mihomo-core-network.service" "mihomo-network-observer.service"
+    "mihomo-core-loopback.service" "mihomo-core-localhost.service"
   ];
 
-  prerequisites = topologyServices ++ lib.optional p.controlledSources "mihomo-source-migration.service";
-  stage = "${pkgs.python3}/bin/python3 ${./clash-verge-stage.py}";
+  prerequisites = topologyServices;
+  stage = "${pkgs.python3}/bin/python3 ${./mihomo-stage.py}";
 
   coreStart = pkgs.writeShellScript "managed-mihomo-start" ''
     export PATH=${lib.makeBinPath [ pkgs.bash pkgs.coreutils pkgs.util-linux ]}:$PATH
@@ -22,7 +22,7 @@ let
       [ "@python@" "@namespacePath@" "@stageTool@" "@stageSettings@" "@core@" ]
       (map lib.escapeShellArg [
         "${pkgs.python3}/bin/python3" p.coreTopology.namespacePath
-        (toString ./clash-verge-stage.py) (toString p.stageSettings) (toString p.coreLauncher)
+        (toString ./mihomo-stage.py) (toString p.stageSettings) (toString p.coreLauncher)
       ])
       (builtins.readFile ./core-start.sh)}
   '';
@@ -39,7 +39,7 @@ in
     description = "Managed Mihomo proxy";
     requires = prerequisites;
     after = [ "proxy-mode.service" ] ++ prerequisites;
-    bindsTo = [ "clash-core-network.service" ];
+    bindsTo = [ "mihomo-core-network.service" ];
 
     # The coordinator starts the unit after installing Mode C and granting a
     # snapshot. It must remain stopped during ordinary Mode A boot.
@@ -80,7 +80,7 @@ in
       RestrictSUIDSGID = true;
       RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" "AF_PACKET" ];
       RestrictNamespaces = true;
-      ReadWritePaths = [ "/var/lib/clash-core" "/run/clash-verge-rev" "/run/proxy-mode" ]
+      ReadWritePaths = [ "/var/lib/mihomo-core" "/run/mihomo-core" "/run/proxy-mode" ]
         ++ lib.optional p.controlledSources p.sourceRoot;
 
       # Staging needs file ownership and privilege transition operations. The
@@ -97,10 +97,10 @@ in
 
   # Keep the top-level runtime group for rollback. Avoid RuntimeDirectory
   # recursively changing the ownership of published core-group snapshots.
-  users.groups.clash-verge-control = { };
+  users.groups.mihomo-core-control = { };
   systemd.tmpfiles.rules = [
-    "d /var/lib/clash-core 0750 clash-core clash-core -"
-    "d /run/clash-verge-rev 0755 root clash-verge-control -"
+    "d /var/lib/mihomo-core 0750 mihomo-core mihomo-core -"
+    "d /run/mihomo-core 0755 root mihomo-core-control -"
   ];
 
   systemd.services.mihomo-controller = {
@@ -115,7 +115,7 @@ in
     serviceConfig = {
       Type = "exec";
       User = desktop.name;
-      Group = "clash-core";
+      Group = "mihomo-core";
       Slice = "untrusted.slice";
       UMask = "0077";
       ExecStartPre = "${pkgs.coreutils}/bin/mkdir -m 0700 -p -- ${frontDir}";
@@ -153,7 +153,7 @@ in
       ProtectKernelTunables = true;
       ProtectKernelModules = true;
       ProtectControlGroups = true;
-      ReadWritePaths = [ "/run/proxy-mode" "-/run/clash-verge-rev" ]
+      ReadWritePaths = [ "/run/proxy-mode" "-/run/mihomo-core" ]
         ++ lib.optional p.controlledSources p.sourceRoot;
       RestrictAddressFamilies = [ "AF_UNIX" ];
       TimeoutStartSec = "105s";

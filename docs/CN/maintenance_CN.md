@@ -2,11 +2,11 @@
 
 [English](../maintenance.md) | 简体中文 | [文档目录](README_CN.md)
 
-这套网络栈对 Mihomo、`sing-tun`、Gost、Clash Verge 和 `dnsmasq` 打了本地补丁，外加一层受管 Firefox 包装。下面列出这些定制的源码入口，以及升级依赖前要核对的兼容性要点。
+这套网络栈对 Mihomo、`sing-tun`、Gost 和 `dnsmasq` 打了本地补丁，外加一层受管 Firefox 包装。下面列出这些定制的源码入口，以及升级依赖前要核对的兼容性要点。
 
 ## 构建接入
 
-[flake.lock](../../flake.lock) 固定了上游源码：稳定版 Nixpkgs 提供 Gost、`dnsmasq`、Unbound 和 Firefox，Unstable 提供 Mihomo、Clash Verge GUI 和独立打包的 helper（三者版本各自独立）。
+[flake.lock](../../flake.lock) 固定了上游源码：稳定版 Nixpkgs 提供 Gost、`dnsmasq`、Unbound 和 Firefox，Unstable 提供 Mihomo 核心。本机 WebUI 和来源 broker 属于仓库代码，不再是独立打包的 图形界面依赖。
 
 [managed-core.nix](../../system/programs/mihomo/managed-core.nix) 构建受管核心，[package.nix](../../system/programs/gost/package.nix) 构建 relay。Go 补丁在各自构建阶段运行，新增补丁和测试需要纳入相应 fileset。
 
@@ -27,7 +27,7 @@
 | 链路身份 | [link-identity.nix](../../system/config/network/identity/link-identity.nix)、[wired.nix](../../system/config/network/identity/wired.nix)、[link_identity.py](../../system/config/network/identity/link_identity.py)、[partition.nix](../../system/hardware/partition.nix) | 协调 profile 身份、私有迁移/恢复、原生有线生命周期与 DHCPv6 共存（无上游源码 patch） |
 | 防火墙生命周期 | [network.nix](../../system/config/network/network.nix)、[coordinator.nix](../../system/config/network/proxy/coordinator.nix)、[bootstrap.nix](../../system/config/network/firewall/bootstrap.nix) | 精确表归属、持锁原子替换、失败保留和显式表迁移 |
 | Tailscale 传输 | [transport.nix](../../system/config/network/tailscale/transport.nix)、[tailscale_contract.py](../../system/config/network/tailscale/tailscale_contract.py) | 正常系统构建强制检查上游 socket mark 约定；升级时检查 mark/后备/socket 变化并跑真实 CLI VM（无 Tailscale 源码补丁） |
-| 直连例外 | [options.nix](../../system/config/network/options.nix)、[network.nix](../../system/config/network/network.nix)、[egress_policy.py](../../system/config/network/firewall/egress_policy.py) | 主体/socket 身份、NAT 前授权、规范 CIDR 校验、时间/DoT 范围及 root/GUI 共享私网排除（比较兼容和受限模式） |
+| 直连例外 | [options.nix](../../system/config/network/options.nix)、[network.nix](../../system/config/network/network.nix)、[egress_policy.py](../../system/config/network/firewall/egress_policy.py) | 主体/socket 身份、NAT 前授权、规范 CIDR 校验、时间/DoT 范围及 root/desktop 共享私网排除（比较兼容和受限模式） |
 | 访客信任 | [policy.nix](../../system/config/network/guests/policy.nix)、[guest_policy.py](../../system/config/network/guests/guest_policy.py)、[socket-guest.nix](../../system/config/network/dns/socket-guest.nix)、[docker.nix](../../system/programs/virtualisation/docker.nix) | 接口/源角色、规范授权、主/委派 UID 归属、NAT 前真实地址 DNS、双向撤销及 rootless 启动器 |
 | Sunshine | [sunshine.nix](../../system/programs/sunshine.nix) | 随图形会话提供 Desktop，管理仅本机、关闭 UPnP；保留 CUDA，以禁止本地编译的方式验证所配置 CUDA 缓存中的精确包 |
 
@@ -106,7 +106,7 @@ Firefox 定制在打包层加不可变 policy、AutoConfig、字体、preflight 
 python3 scripts/check-maintenance.py --plan-pins
 ```
 
-生成详细网络组件计划（命令末尾可加 `mihomo sing-tun socks`、`gost`、`clash`、`dns`、`firefox`、`tailscale`、`firewall` 或 `link-identity` 手动选组件）：
+生成详细网络组件计划（命令末尾可加 `mihomo sing-tun socks`、`gost`、`mihomo-service`、`dns`、`firefox`、`tailscale`、`firewall` 或 `link-identity` 手动选组件）：
 
 ```sh
 nix eval --json .#nixosConfigurations.lfour.config.my.proxy.upgradeSources \
@@ -130,7 +130,7 @@ jq -r '.checks[] | ".#checks.x86_64-linux." + .' /tmp/network-upgrade-plan.json 
 1. 先留一个可用的系统 generation，再更新目标 flake input。
 2. 比对 lock、Nixpkgs 打包表达式、上游源码和 vendored 依赖变化。
 3. 调整受影响的补丁入口，文件挪动了就同步改 fileset 和构建阶段，上游已修的补丁可在保留回归检查的前提下撤掉。
-4. 配置约定有变时，同步调整 root policy、GUI Merge、健康检查、控制 API 和监听身份。
+4. 配置约定有变时，同步调整 root policy、managed profile renderer、健康检查、控制 API 和监听身份。
 5. 按下表跑受影响组件检查（涉及刷新、内容审计或启动默认值的加上对应控制/刷新 VM），再构建候选系统。
 6. 部署后重启旧浏览器，跑 `mihomo-off` 和 `mihomo-on` 检查就绪状态和实际流量（`auto` 模式下顺便验一下接受和坏候选回退）。
 7. 把源码基线、自定义清单和相关手册同步更新到最终状态。

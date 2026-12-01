@@ -10,38 +10,34 @@ let
 in
 assert c.my.proxy.controlledSources && c.my.proxy.strictBrowser;
 assert builtins.length entries == 2;
-assert c.systemd.sockets.clash-strict.socketConfig.ListenStream == "/run/clash-strict/proxy.sock";
-assert builtins.elem "sockets.target" c.systemd.sockets.clash-strict.wantedBy;
+assert c.systemd.sockets.mihomo-strict.socketConfig.ListenStream == "/run/mihomo-strict/proxy.sock";
+assert builtins.elem "sockets.target" c.systemd.sockets.mihomo-strict.wantedBy;
 assert !h.my.firefox.dailyRequireProxy;
-assert !(c.systemd.paths ? clash-source-select);
 assert builtins.elem c.my.proxy.sourceRoot c.systemd.services.mihomo.serviceConfig.ReadWritePaths;
 assert builtins.elem c.my.proxy.sourceRoot c.systemd.services.profile-refresh-verify.serviceConfig.ReadWritePaths;
 assert c.my.proxy.dnsEncryption == "strict";
-assert c.users.users.clash-fetch.uid == c.my.machine.uids.clashFetch;
+assert c.users.users.mihomo-fetch.uid == c.my.machine.uids.mihomoFetch;
 assert c.systemd.services.socket-guest-dns.enable;
 assert c.systemd.services.socket-guest-dns.serviceConfig.User == "socket-guest-dns";
 assert c.systemd.services.unbound-infrastructure.serviceConfig.User == "unbound-infrastructure";
-assert builtins.elem "socket-guest-dns.service" c.systemd.services.clash-source-refresh.after;
-assert builtins.elem "clash-core" c.systemd.services.clash-source-refresh.serviceConfig.SupplementaryGroups;
-assert !(builtins.elem "CAP_NET_ADMIN" c.systemd.services.clash-source-refresh.serviceConfig.CapabilityBoundingSet);
+assert builtins.elem "socket-guest-dns.service" c.systemd.services.mihomo-source-refresh.after;
+assert builtins.elem "mihomo-core" c.systemd.services.mihomo-source-refresh.serviceConfig.SupplementaryGroups;
+assert !(builtins.elem "CAP_NET_ADMIN" c.systemd.services.mihomo-source-refresh.serviceConfig.CapabilityBoundingSet);
 assert c.systemd.services.profile-refresh-verify.environment.LF_MANAGED_PROXY_POLICY == c.my.proxy.activeManagedPolicy;
-assert c.systemd.timers.clash-source-refresh.timerConfig.Unit == "clash-source-refresh-due.service";
-assert c.systemd.timers.clash-source-refresh.timerConfig.OnUnitActiveSec == "1min";
+assert c.systemd.timers.mihomo-source-refresh.timerConfig.Unit == "mihomo-source-refresh-due.service";
+assert c.systemd.timers.mihomo-source-refresh.timerConfig.OnUnitActiveSec == "1min";
 assert c.systemd.sockets.mihomo-control.socketConfig.ListenStream == "/run/mihomo-control/control.sock";
 assert c.systemd.sockets.mihomo-control.socketConfig.SocketUser == c.my.machine.desktopUser;
 assert c.systemd.sockets.mihomo-control.socketConfig.SocketMode == "0600";
 assert c.systemd.sockets.mihomo-control.socketConfig.Accept;
-assert !(c.systemd.sockets ? clash-source-gui-http);
-assert c.systemd.paths.clash-source-download.pathConfig.PathExists == "/run/proxy-mode/source-refresh-ready";
-assert c.systemd.paths.clash-source-apply.pathConfig.PathExists == "/run/proxy-mode/source-apply.json";
-assert c.systemd.services.clash-source-guard.serviceConfig.CapabilityBoundingSet == [ "CAP_NET_ADMIN" ];
-assert c.systemd.services.clash-source-guard.serviceConfig.NoNewPrivileges;
+assert c.systemd.paths.mihomo-source-download.pathConfig.PathExists == "/run/proxy-mode/source-refresh-ready";
+assert c.systemd.paths.mihomo-source-apply.pathConfig.PathExists == "/run/proxy-mode/source-apply.json";
+assert c.systemd.services.mihomo-source-guard.serviceConfig.CapabilityBoundingSet == [ "CAP_NET_ADMIN" ];
+assert c.systemd.services.mihomo-source-guard.serviceConfig.NoNewPrivileges;
 assert applicationProbe.User == c.my.machine.desktopUser;
 assert applicationProbe.Slice == "untrusted.slice" && applicationProbe.IPAddressDeny == "any";
 assert applicationProbe.NoNewPrivileges && applicationProbe.CapabilityBoundingSet == "";
 assert builtins.length diagnosticCommands == 1;
-assert !(builtins.any (p: (p.pname or (p.name or "")) == "clash-apply") c.environment.systemPackages);
-assert !(pkgs.lib.hasInfix "clash-apply" h.home.file.".brushrc".text);
 
 pkgs.runCommand "source-and-browser-config" { nativeBuildInputs = [ pkgs.python3 ]; } ''
   test -x ${c.my.proxy.sourceCommand}

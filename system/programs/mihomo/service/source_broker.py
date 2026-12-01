@@ -57,13 +57,10 @@ def atomic(path, data, mode=0o600):
 
 def canonical(data):
     value = json.loads(data)
-    if not isinstance(value, dict) or set(value) - {'id', 'subscription', 'providers', 'gui-profile'}:
+    if not isinstance(value, dict) or set(value) - {'id', 'subscription', 'providers'}:
         raise ValueError('registry fields')
     if not isinstance(value.get('id'), str) or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', value['id']):
         raise ValueError('source id')
-    if 'gui-profile' in value and (not isinstance(value['gui-profile'], str) or
-            not re.fullmatch('[A-Za-z0-9_-]{1,128}', value['gui-profile'])):
-        raise ValueError('GUI profile uid')
     if not isinstance(value.get('providers', {}), dict):
         raise ValueError('providers')
     specs = [value['subscription'], *value.get('providers', {}).values()]
@@ -97,17 +94,12 @@ def definitions(data, identity=None):
     entries = value['sources'] if isinstance(value, dict) and set(value) == {'sources'} else [value]
     if not isinstance(entries, list) or not 1 <= len(entries) <= 256:
         raise DefinitionError('source catalog requires 1 to 256 definitions')
-    result, mappings = {}, set()
+    result = {}
     for entry in entries:
         raw = canonical(json.dumps(entry))
         source_id = entry['id']
         if source_id in result:
             raise DefinitionError('duplicate source id in source catalog')
-        mapping = entry.get('gui-profile')
-        if mapping and mapping in mappings:
-            raise DefinitionError('duplicate GUI mapping in source catalog')
-        if mapping:
-            mappings.add(mapping)
         result[source_id] = raw
     if identity is not None:
         if identity not in result:
@@ -217,96 +209,6 @@ def migrate(root):
     atomic(migrated, b'1\n')
 
 
-def copy_source_state(source, destination, root):
-    info = source.lstat()
-    if info.st_uid != os.geteuid() or (not stat.S_ISLNK(info.st_mode) and info.st_mode & 0o022):
-        raise ValueError('invalid legacy source ownership')
-    if stat.S_ISLNK(info.st_mode):
-        target = Path(os.readlink(source))
-        allowed = ('sources' if source.name == 'selected' and source.parent == root else
-                   'generations' if source.name == 'current' else None)
-        if allowed is None or target.parent not in (Path(allowed), source.parent / allowed):
-            raise ValueError('invalid legacy source link')
-        checked = source.resolve(strict=True)
-        if checked.parent != source.parent / allowed or not checked.is_dir():
-            raise ValueError('invalid legacy source link target')
-        pattern = r'[a-z0-9][a-z0-9-]{0,63}' if allowed == 'sources' else r'[0-9a-f]{64}'
-        if not re.fullmatch(pattern, target.name):
-            raise ValueError('invalid legacy source link identity')
-        destination.symlink_to(Path(allowed) / target.name)
-    elif stat.S_ISDIR(info.st_mode):
-        destination.mkdir(mode=0o700)
-        for item in source.iterdir():
-            if not item.name.startswith(('.new-', '.pending-', '.migrate-')):
-                copy_source_state(item, destination / item.name, root)
-        sync_directory(destination)
-    elif stat.S_ISREG(info.st_mode):
-        with source.open('rb') as stream, destination.open('xb') as output:
-            os.fchmod(output.fileno(), 0o600)
-            shutil.copyfileobj(stream, output)
-            output.flush()
-            os.fsync(output.fileno())
-    else:
-        raise ValueError('invalid legacy source state type')
-
-
-def migrate_store(root, legacy):
-    """Publish a private, restartable copy without changing the rollback registry."""
-    marker = root / '.store-imported'
-    staged = root / '.store-import'
-    entries = ('sources', 'registry.json', 'registry-migrated', 'generations', 'approved',
-               'approval.json', 'status.json', 'current', 'revoking.json', 'selected')
-    state_root(root)
-    with (root / 'source.lock').open('a') as lock:
-        acquire(lock)
-        if marker.exists():
-            return
-        if legacy == root:
-            atomic(marker, b'1\n')
-            return
-        if not staged.exists():
-            if any(os.path.lexists(root / name) for name in entries):
-                raise ValueError('new source store already initialized')
-            if not legacy.exists():
-                atomic(marker, b'1\n')
-                return
-            info = legacy.lstat()
-            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-                raise ValueError('legacy source directory is not private')
-            old_lock = legacy / 'source.lock'
-            try:
-                fd = os.open(old_lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            except FileNotFoundError:
-                fd = None
-            with (os.fdopen(fd, 'r') if fd is not None else nullcontext()) as previous:
-                if previous is not None:
-                    old_info = os.fstat(previous.fileno())
-                    if not stat.S_ISREG(old_info.st_mode) or old_info.st_uid != os.geteuid() or old_info.st_mode & 0o022:
-                        raise ValueError('legacy source lock is not trusted')
-                    acquire(previous, fcntl.LOCK_SH)
-                with tempfile.TemporaryDirectory(prefix='.store-copy-', dir=root) as directory:
-                    pending = Path(directory)
-                    for name in entries:
-                        old = legacy / name
-                        if os.path.lexists(old):
-                            copy_source_state(old, pending / name, legacy)
-                    sync_directory(pending)
-                    pending.rename(staged)
-                    sync_directory(root)
-        state_root(staged)
-        for name in entries:
-            pending = staged / name
-            if os.path.lexists(pending):
-                if os.path.lexists(root / name):
-                    raise ValueError('source store import conflicts with existing state')
-                pending.rename(root / name)
-                sync_directory(root)
-                sync_directory(staged)
-        atomic(marker, b'1\n')
-        staged.rmdir()
-        sync_directory(root)
-
-
 def register(root, data, expected, previous):
     identity = json.loads(data)['id']
     if pending_revocation(root).get('source_id') == identity:
@@ -317,11 +219,6 @@ def register(root, data, expected, previous):
     current = digest(read_private(path / 'registry.json')) if (path / 'registry.json').exists() else 'none'
     if expected != digest(data) or previous != current:
         raise ValueError('source approval does not match current revision and reviewed candidate')
-    mapping = json.loads(data).get('gui-profile')
-    for other in (root / 'sources').iterdir():
-        if other != path and not other.is_symlink() and re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', other.name):
-            if mapping and json.loads(read_private(other / 'registry.json')).get('gui-profile') == mapping:
-                raise ValueError('GUI mapping already registered')
     state_root(path)
     atomic(path / 'registry.json', data)
     # A crash after registration cannot authorize the old download: stage also
@@ -446,6 +343,7 @@ class CacheUnavailable(DefinitionError):
 
 def cached_generation(root, stage, stage_settings, *, apply=True):
     """Check the actual downloaded generation independently of the current symlink."""
+    stage.migrate_snapshot_store(root)
     try:
         status = json.loads(stage.read_input(root, 'status.json', 0))
     except FileNotFoundError:
@@ -540,7 +438,7 @@ def refresh_generation(settings, root):
                               resolver=settings.get('resolver'),
                               sanitize_insecure=registry['id'] in authorized_sources(settings),
                               **renderer_settings(settings))
-    argv = [settings['setpriv'], '--reuid=clash-fetch', '--regid=clash-fetch', '--clear-groups',
+    argv = [settings['setpriv'], '--reuid=mihomo-fetch', '--regid=mihomo-fetch', '--clear-groups',
             '--bounding-set=-all', '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs',
             settings['python'], '-I', settings['worker']]
     def limits():
@@ -607,7 +505,7 @@ def refresh_generation(settings, root):
     # Bound retained downloaded data. Stage takes source.lock while copying.
     candidate = Path(tempfile.mkdtemp(prefix='.pending-', dir=generations))
     try:
-        atomic(candidate / 'clash-verge.yaml', config)
+        atomic(candidate / 'mihomo.yaml', config)
         if 'source_data' in result:
             source_data = result['source_data'].encode()
             if len(source_data) > 32 * 1024 * 1024:
@@ -649,6 +547,7 @@ def local_source(settings, root, target):
     spec = importlib.util.spec_from_file_location('source_stage', stage_settings['snapshot_tool'])
     stage = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(stage)
+    stage.migrate_snapshot_store(root)
     worker_spec = importlib.util.spec_from_file_location('local_source_worker', settings['worker'])
     worker = importlib.util.module_from_spec(worker_spec)
     worker_spec.loader.exec_module(worker)
@@ -694,7 +593,7 @@ def local_source(settings, root, target):
         base = json.loads(source_data)
     else:
         # Recover original rules only when the injected prefix is unambiguous.
-        document = worker.load(read_private(source / 'clash-verge.yaml', 32 * 1024 * 1024))
+        document = worker.load(read_private(source / 'mihomo.yaml', 32 * 1024 * 1024))
         render = renderer_settings(settings)
         if (document.get('lf-private-targets', {}).get('proxy-only') or render['remote_only_catchall']
                 or old_manifest.get('renderer_settings') != digest(json.dumps(render, sort_keys=True).encode())):
@@ -735,7 +634,7 @@ def render_local(settings, root, target, previous):
     generations.mkdir(mode=0o700, exist_ok=True)
     candidate = Path(tempfile.mkdtemp(prefix='.routing-', dir=generations))
     try:
-        atomic(candidate / 'clash-verge.yaml', config)
+        atomic(candidate / 'mihomo.yaml', config)
         atomic(candidate / 'source-data.json', source_data)
         for name in settings['assets']:
             data = read_private(source / name, 256 * 1024 * 1024)
@@ -806,7 +705,7 @@ def file_stamp(path):
 
 def prepare_manual(settings, root, lock, identity, revision, *, protect_network=False):
     manual, stage, stage_settings = refresh_context(settings)
-    stage_settings.update(launcher=settings['launcher'], guard_service='clash-source-guard.service')
+    stage_settings.update(launcher=settings['launcher'], guard_service='mihomo-source-guard.service')
     state = Path(stage_settings['state'])
     network = manual.network_mode(stage_settings, stage)
     mode, intent, _ = network
@@ -1006,7 +905,7 @@ def revoke_locked(settings, root, manual, stage, stage_settings, authority, iden
         boot_id=stage.boot_id(state) if stop else None)).encode())
     if stop:
         # A restarted core cannot stage a source while protection is active.
-        subprocess.run([settings['systemctl'], 'start', 'clash-source-revoke.service'], check=True, timeout=25)
+        subprocess.run([settings['systemctl'], 'start', 'mihomo-source-revoke.service'], check=True, timeout=25)
         fcntl.flock(authority, fcntl.LOCK_UN)
         subprocess.run([settings['systemctl'], 'stop', stage_settings['core_unit']], check=True, timeout=45)
         acquire(authority)
@@ -1165,7 +1064,6 @@ def main():
     choose.add_argument('id')
     choose.add_argument('--revision')
     choose.add_argument('--select-only', action='store_true', help='select a registered source without starting a core')
-    sub.add_parser('migrate-store').add_argument('legacy')
     sub.add_parser('list')
     sub.add_parser('refresh-due')
     revoke = sub.add_parser('revoke')
@@ -1177,14 +1075,11 @@ def main():
     settings = json.loads(Path(args.settings).read_text())
     root = Path(settings['root'])
     state_root(root)
-    if args.action == 'migrate-store':
-        migrate_store(root, Path(args.legacy))
-        return
     if args.action == 'revoke':
         try:
             outcome = revoke_source(settings, root, args.id, args.revision)
         except subprocess.SubprocessError:
-            raise DefinitionError('source revocation did not finish; check clash-source-revoke.service and retry') from None
+            raise DefinitionError('source revocation did not finish; check mihomo-source-revoke.service and retry') from None
         print(json.dumps(outcome))
         return
     review = review_module(settings) if args.action == 'diff' else None

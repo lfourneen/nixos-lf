@@ -157,7 +157,7 @@ pkgs.testers.runNixOSTest {
       ''"source-node-updated.fixture.example. 60 IN A 1.1.1.1"''
     ];
 
-    systemd.timers.clash-source-refresh.wantedBy = lib.mkIf managedSources (lib.mkForce [ ]);
+    systemd.timers.mihomo-source-refresh.wantedBy = lib.mkIf managedSources (lib.mkForce [ ]);
     my.proxy.proxyOnly = uniformProxy;
     my.proxy.blockedDomains = [ "ads.fixture.example" "blocked.fixture.test" "metrics.home.arpa" ];
     my.proxy.blockedDomainExceptions = [ "ok.blocked.fixture.test" ];
@@ -220,7 +220,7 @@ pkgs.testers.runNixOSTest {
     };
 
     environment.etc."netsec-managed.json" = lib.mkIf managedSources {
-      text = builtins.toJSON { tls = sourceTls; inherit routing ipTunnel; egress = egressBrowser != null; stage = ../../../system/programs/mihomo/service/clash-verge-stage.py;
+      text = builtins.toJSON { tls = sourceTls; inherit routing ipTunnel; egress = egressBrowser != null; stage = ../../../system/programs/mihomo/service/mihomo-stage.py;
         stageSettings = config.my.proxy.stageSettings; launcher = config.my.proxy.coreLauncher; };
     };
 
@@ -304,7 +304,7 @@ pkgs.testers.runNixOSTest {
         except Exception:
             print(machine.execute("proxy-control status proxy; cat /run/netsec/state.json /run/gost-relay/state.json /run/dns-policy/state.json; journalctl -u nftables-verify --no-pager -n 30"))
             print(machine.execute("python3 /etc/netsec-core-network.py diagnose"))
-            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/health.json; journalctl -u mihomo -u proxy-mode --no-pager -n 40; cat /run/clash-verge-rev/validator.log; true"))
+            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/health.json; journalctl -u mihomo -u proxy-mode --no-pager -n 40; cat /run/mihomo-core/validator.log; true"))
             raise
 
     ${if routing then "machine.start(allow_reboot=True)" else "start_all()"}
@@ -363,7 +363,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds("ip netns exec outside ss -lnt | grep -q :18080")
     machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = direct")
     ${pkgs.lib.optionalString (managedSources && !routing) ''
-    machine.wait_for_unit("clash-core-network.service")
+    machine.wait_for_unit("mihomo-core-network.service")
     print(machine.succeed("python3 /etc/netsec-core-network.py host-input-boundary direct"))
     ''}
     ${pkgs.lib.optionalString arpProtection ''
@@ -467,9 +467,9 @@ pkgs.testers.runNixOSTest {
         machine.succeed("jq -e '.mode == \"direct\"' /run/proxy-mode/state.json")
     with subtest("read-only preflight and controlled direct baseline"):
         machine.succeed("python3 /etc/netsec-control.py preflight-rejection")
-        machine.succeed("mv ${pkgs.lib.escapeShellArg "${desktop.guiData}/clash-verge.yaml"} /tmp/preflight-profile.yaml")
+        machine.succeed("mv ${pkgs.lib.escapeShellArg "${desktop.guiData}/mihomo.yaml"} /tmp/preflight-profile.yaml")
         machine.fail("proxy-control preflight")
-        machine.succeed("test $(jq -r .mode /run/proxy-mode/state.json) = direct; mv /tmp/preflight-profile.yaml ${pkgs.lib.escapeShellArg "${desktop.guiData}/clash-verge.yaml"}")
+        machine.succeed("test $(jq -r .mode /run/proxy-mode/state.json) = direct; mv /tmp/preflight-profile.yaml ${pkgs.lib.escapeShellArg "${desktop.guiData}/mihomo.yaml"}")
         machine.succeed("proxy-control preflight | jq -e .ready; systemd-run --unit=benchmark-origin ip netns exec outside ${pkgs.python3}/bin/python3 /etc/network-benchmark.py serve --bind 0.0.0.0")
         machine.wait_until_succeeds("ip netns exec outside ss -lnt | grep -q :18094")
         machine.succeed("setpriv --reuid=${toString desktop.uid} --clear-groups python3 /etc/network-benchmark.py measure --url http://203.0.113.10:18094 --samples 10 >/tmp/baseline-direct.json")
@@ -486,9 +486,9 @@ pkgs.testers.runNixOSTest {
     try:
         machine.succeed("proxy-control on")
     except Exception:
-        print(machine.execute("journalctl -u mihomo -u proxy-mode --no-pager -n 60; cat /run/proxy-mode/preflight.log /run/clash-verge-rev/validator.log 2>/dev/null"))
+        print(machine.execute("journalctl -u mihomo -u proxy-mode --no-pager -n 60; cat /run/proxy-mode/preflight.log /run/mihomo-core/validator.log 2>/dev/null"))
         raise
-    machine.wait_for_file("/run/clash-verge-rev/core/mihomo.sock")
+    machine.wait_for_file("/run/mihomo-core/core/mihomo.sock")
     machine.succeed("python3 /etc/netsec-control.py start")
     ${pkgs.lib.optionalString (assurance && !routing) ''
     with subtest("DNS handoff prevents the old A resolver from sending or answering in B"):
@@ -510,14 +510,14 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemd-run --unit=namespace-localhost python3 /etc/netsec-core-network.py localhost-server")
         machine.wait_until_succeeds("ss -4uln | grep -q :18100; ss -6uln | grep -q :18100")
         try:
-            machine.succeed("ip netns exec lf-clash-core python3 /etc/netsec-core-network.py localhost-probe")
+            machine.succeed("ip netns exec lf-mihomo-core python3 /etc/netsec-core-network.py localhost-probe")
             machine.succeed("python3 /etc/netsec-core-network.py broker-denials", timeout=60)
         except Exception:
-            print(machine.execute("journalctl -u clash-core-loopback -u clash-core-localhost --no-pager -n 40; nft list chain inet lf_filter lf_core_input; nft list chain ip lf_nat lf_core_loopback; ip netns exec lf-clash-core nft list table ip lf_core_inlets; ip netns exec lf-clash-core nft list table ip6 lf_core_inlets"))
-            print(machine.execute("nft add table inet localtrace; nft 'add chain inet localtrace pre { type filter hook prerouting priority -311; policy accept; }'; nft 'add rule inet localtrace pre iifname Mihomo meta nftrace set 1'; timeout 5 nft monitor trace >/tmp/localtrace & ip netns exec lf-clash-core python3 /etc/netsec-core-network.py localhost-probe; sleep 2; cat /tmp/localtrace"))
+            print(machine.execute("journalctl -u mihomo-core-loopback -u mihomo-core-localhost --no-pager -n 40; nft list chain inet lf_filter lf_core_input; nft list chain ip lf_nat lf_core_loopback; ip netns exec lf-mihomo-core nft list table ip lf_core_inlets; ip netns exec lf-mihomo-core nft list table ip6 lf_core_inlets"))
+            print(machine.execute("nft add table inet localtrace; nft 'add chain inet localtrace pre { type filter hook prerouting priority -311; policy accept; }'; nft 'add rule inet localtrace pre iifname Mihomo meta nftrace set 1'; timeout 5 nft monitor trace >/tmp/localtrace & ip netns exec lf-mihomo-core python3 /etc/netsec-core-network.py localhost-probe; sleep 2; cat /tmp/localtrace"))
             raise
         machine.succeed("systemctl stop proxy-mode.service; nft -f /etc/netsec-blocked.nft")
-        machine.succeed("ip netns exec lf-clash-core python3 /etc/netsec-core-network.py localhost-probe")
+        machine.succeed("ip netns exec lf-mihomo-core python3 /etc/netsec-core-network.py localhost-probe")
         machine.fail("setpriv --reuid=${toString desktop.uid} --clear-groups curl --noproxy \"\" -x http://127.0.0.1:33332 --max-time 2 -fsS http://127.0.0.1:18098/")
         machine.succeed("systemctl start proxy-mode.service")
         wait_proxy()
@@ -529,20 +529,20 @@ pkgs.testers.runNixOSTest {
             machine.succeed(f"ip -{family} route del {prefix} dev ens1")
             wait_proxy()
     with subtest("physical address renewal refreshes namespace transports without a new import grant"):
-        previous_core = machine.succeed("pgrep -u clash-core -f '/bin/mihomo'").strip()
+        previous_core = machine.succeed("pgrep -u mihomo-core -f '/bin/mihomo'").strip()
         # Removing the last address also removes the gateway route. Model the
         # complete DHCP renewal, including its replacement default route.
         machine.succeed("ip addr del 100.67.0.2/24 dev ens1; ip addr add 100.67.0.3/24 dev ens1; ip route replace default via 100.67.0.1 dev ens1 metric 1")
-        machine.wait_until_succeeds(f"test $(pgrep -u clash-core -f '/bin/mihomo') != {previous_core}", timeout=35)
+        machine.wait_until_succeeds(f"test $(pgrep -u mihomo-core -f '/bin/mihomo') != {previous_core}", timeout=35)
         wait_proxy()
-        changed_core = machine.succeed("pgrep -u clash-core -f '/bin/mihomo'").strip()
+        changed_core = machine.succeed("pgrep -u mihomo-core -f '/bin/mihomo'").strip()
         machine.succeed("ip addr del 100.67.0.3/24 dev ens1; ip addr add 100.67.0.2/24 dev ens1; ip route replace default via 100.67.0.1 dev ens1 metric 1")
-        machine.wait_until_succeeds(f"test $(pgrep -u clash-core -f '/bin/mihomo') != {changed_core}", timeout=35)
+        machine.wait_until_succeeds(f"test $(pgrep -u mihomo-core -f '/bin/mihomo') != {changed_core}", timeout=35)
         wait_proxy()
     with subtest("missing physical default routes cannot reflect core transports back into the namespace"):
         # Isolate the routing/fallback contract from the separately tested
         # uplink restart hook while deliberately withdrawing a default route.
-        machine.succeed("systemctl stop clash-core-uplink-watch.service")
+        machine.succeed("systemctl stop mihomo-core-uplink-watch.service")
         for family, address, source, gateway, metric in (
             (4, "203.0.113.10", "10.255.253.2", "100.67.0.1", 1),
             (6, "2001:db8:ffff::10", "fd46:6c66:636f::2", "2001:db8:dead::1", 1024),
@@ -558,25 +558,25 @@ pkgs.testers.runNixOSTest {
             machine.succeed(f"ip -{family} route replace default via {gateway} dev ens1 metric {metric}")
             selected = json.loads(machine.succeed(f"ip -j -{family} route get {address} from {source} iif Mihomo"))
             assert selected[0]["dev"] == "ens1", selected
-        machine.succeed("systemctl start clash-core-uplink-watch.service")
+        machine.succeed("systemctl start mihomo-core-uplink-watch.service")
         wait_proxy()
     with subtest("private endpoint loss cannot move the core inlet onto a LAN"):
         # nsfs may reuse an inode after the last reference is released. A
         # private object must disappear on reconstruction regardless of reuse.
-        machine.succeed("ip netns exec lf-clash-core nft add table inet namespace_sentinel")
+        machine.succeed("ip netns exec lf-mihomo-core nft add table inet namespace_sentinel")
         machine.succeed("python3 /etc/netsec-core-network.py lost-peer", timeout=40)
         machine.wait_until_succeeds("jq -e '.mode == \"blocked\"' /run/proxy-mode/state.json", timeout=45)
         machine.succeed("proxy-control on")
-        machine.wait_for_file("/run/clash-verge-rev/core/mihomo.sock")
+        machine.wait_for_file("/run/mihomo-core/core/mihomo.sock")
         machine.succeed("python3 /etc/netsec-control.py start")
         wait_proxy()
-        machine.fail("ip netns exec lf-clash-core nft list table inet namespace_sentinel")
+        machine.fail("ip netns exec lf-mihomo-core nft list table inet namespace_sentinel")
     with subtest("the real resume hook renews core transports without importing a new profile"):
-        before_sleep = machine.succeed("pgrep -u clash-core -f '/bin/mihomo'").strip()
+        before_sleep = machine.succeed("pgrep -u mihomo-core -f '/bin/mihomo'").strip()
         machine.succeed("systemctl start namespace-sleep-hold.service; test -e /run/dns-policy/sleeping")
         machine.succeed("systemctl stop namespace-sleep-hold.service")
         machine.wait_until_succeeds("test ! -e /run/dns-policy/sleeping")
-        machine.wait_until_succeeds(f"test $(pgrep -u clash-core -f '/bin/mihomo') != {before_sleep}", timeout=35)
+        machine.wait_until_succeeds(f"test $(pgrep -u mihomo-core -f '/bin/mihomo') != {before_sleep}", timeout=35)
         wait_proxy()
     ''}
     machine.succeed("setpriv --reuid=${toString desktop.uid} --clear-groups proxy-status --json | jq -e '(.ready | type) == \"boolean\" and .mode == \"proxy\"'")
@@ -594,7 +594,7 @@ pkgs.testers.runNixOSTest {
             print(machine.succeed("python3 -u /etc/netsec-managed.py switch", timeout=240))
             wait_proxy()
         except Exception:
-            print(machine.execute("journalctl -u clash-strict -u clash-source-download -u clash-source-apply -u clash-source-refresh --no-pager -n 60"))
+            print(machine.execute("journalctl -u mihomo-strict -u mihomo-source-download -u mihomo-source-apply -u mihomo-source-refresh --no-pager -n 60"))
             raise
     with subtest("source revocation uses effective authority and a checked C transaction"):
         try:
@@ -603,7 +603,7 @@ pkgs.testers.runNixOSTest {
             machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = direct", timeout=45)
             print(machine.succeed("python3 -u /etc/netsec-managed.py revoke-direct", timeout=35))
         except Exception:
-            print(machine.execute("journalctl -u clash-source-revoke -u clash-source-apply -u mihomo -u proxy-mode --no-pager -n 100"))
+            print(machine.execute("journalctl -u mihomo-source-revoke -u mihomo-source-apply -u mihomo -u proxy-mode --no-pager -n 100"))
             raise
     ''}
     ${pkgs.lib.optionalString hermesContainers ''
@@ -612,7 +612,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = blocked", timeout=45)
     machine.succeed("python3 /etc/hermes-container.py C", timeout=90)
     machine.succeed("systemctl start mihomo.service")
-    machine.wait_for_file("/run/clash-verge-rev/core/mihomo.sock")
+    machine.wait_for_file("/run/mihomo-core/core/mihomo.sock")
     machine.succeed("python3 /etc/netsec-control.py start")
     wait_proxy()
     machine.succeed("python3 /etc/hermes-container.py B", timeout=90)
@@ -623,11 +623,11 @@ pkgs.testers.runNixOSTest {
             print(machine.succeed("python3 -u /etc/netsec-assurance.py dns-degrade", timeout=60))
             print(machine.succeed("python3 -u /etc/netsec-assurance.py health", timeout=90))
             print(machine.succeed("python3 -u /etc/netsec-assurance.py dns", timeout=90))
-            print(machine.succeed("ip netns exec lf-clash-core python3 -u /etc/netsec-assurance.py pressure", timeout=60))
+            print(machine.succeed("ip netns exec lf-mihomo-core python3 -u /etc/netsec-assurance.py pressure", timeout=60))
             wait_proxy()
             print(machine.succeed("python3 -u /etc/netsec-assurance.py lease", timeout=240))
         except Exception:
-            print(machine.execute("journalctl -u clash-dns-application -u clash-dns-infrastructure -u netsec-assurance-dns -u proxy-mode --no-pager -n 50; cat /run/proxy-mode/health.json /run/proxy-mode/authorization.json; nft list set inet lf_filter b_authorization"))
+            print(machine.execute("journalctl -u mihomo-dns-application -u mihomo-dns-infrastructure -u netsec-assurance-dns -u proxy-mode --no-pager -n 50; cat /run/proxy-mode/health.json /run/proxy-mode/authorization.json; nft list set inet lf_filter b_authorization"))
             raise
         wait_proxy()
         machine.succeed("proxy-control off")
@@ -638,7 +638,7 @@ pkgs.testers.runNixOSTest {
         try:
             print(machine.succeed("python3 -u /etc/netsec-ip-tunnel.py check", timeout=420))
         except Exception:
-            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/health.json /run/clash-verge-rev/validator.log 2>/dev/null || true; ip rule; ip -6 rule; wg show; nft list table inet lf_routing; journalctl -u proxy-mode -u mihomo -u nftables-verify -n 60"))
+            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/health.json /run/mihomo-core/validator.log 2>/dev/null || true; ip rule; ip -6 rule; wg show; nft list table inet lf_routing; journalctl -u proxy-mode -u mihomo -u nftables-verify -n 60"))
             print(machine.execute("ip -4 route get 9.9.9.99 ipproto icmp; ip -6 route get 2606:4700:1111::99 ipproto ipv6-icmp; ping -4 -c 1 -w 2 -m 1279655953 -I 172.31.77.2 9.9.9.99 || true; ping -6 -c 1 -w 2 -m 1279655953 -I fd42:77::2 2606:4700:1111::99 || true"))
             print(machine.execute("for location in uplink peer target; do tcpdump -nn -r /tmp/ip-tunnel-evidence/$location.pcap 'icmp or icmp6' 2>/dev/null | tail -16; done"))
             raise
@@ -657,7 +657,7 @@ pkgs.testers.runNixOSTest {
         try:
             print(machine.succeed("python3 -u /etc/netsec-egress.py check", timeout=900))
         except Exception:
-            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/health.json /run/proxy-mode/routing.json; ip -4 rule; ip -4 route show table main; ip -6 route show table main; ip netns exec lf-clash-core ip -4 route show table all; python3 /etc/netsec-core-network.py diagnose"))
+            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/health.json /run/proxy-mode/routing.json; ip -4 rule; ip -4 route show table main; ip -6 route show table main; ip netns exec lf-mihomo-core ip -4 route show table all; python3 /etc/netsec-core-network.py diagnose"))
             raise
         finally:
             machine.execute("systemctl stop egress-capture-host.service egress-capture-core.service egress-capture-remote.service")
@@ -668,7 +668,7 @@ pkgs.testers.runNixOSTest {
         try:
             print(machine.succeed("python3 -u /etc/netsec-routing.py check", timeout=1200))
         except Exception:
-            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/routing.json /run/proxy-mode/health.json /run/proxy-mode/routing-firewall.json 2>/dev/null || true; journalctl -u proxy-mode -u mihomo -u proxy-real-dns -u clash-real-dns --no-pager -n 70; nft -j list table inet lf_routing"))
+            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/routing.json /run/proxy-mode/health.json /run/proxy-mode/routing-firewall.json 2>/dev/null || true; journalctl -u proxy-mode -u mihomo -u proxy-real-dns -u mihomo-real-dns --no-pager -n 70; nft -j list table inet lf_routing"))
             raise
     ''}
     ${pkgs.lib.optionalString recoveryOnly ''
@@ -734,7 +734,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("setpriv --reuid=${toString desktop.uid} --clear-groups python3 /etc/network-benchmark.py measure --url http://203.0.113.10:18094 --proxy http://127.0.0.1:33332 --samples 10 >/tmp/baseline-http-proxy.json")
         machine.copy_from_vm("/tmp/baseline-tun.json")
         machine.copy_from_vm("/tmp/baseline-http-proxy.json")
-        machine.succeed("python3 /etc/network-benchmark.py snapshot --tool ${../../../system/programs/mihomo/service/clash-verge-stage.py} >/tmp/baseline-snapshot.json")
+        machine.succeed("python3 /etc/network-benchmark.py snapshot --tool ${../../../system/programs/mihomo/service/mihomo-stage.py} >/tmp/baseline-snapshot.json")
         machine.copy_from_vm("/tmp/baseline-snapshot.json")
         machine.succeed("proxy-inspect --sample-seconds 5 >/tmp/baseline-services.json")
         machine.copy_from_vm("/tmp/baseline-services.json")
@@ -926,7 +926,7 @@ pkgs.testers.runNixOSTest {
         # Keep the real core and its TUN FD alive. Hiding the configured name
         # isolates missing-interface handling from the existing core-gone case.
         # SIGSTOP prevents the core racing our deliberate link manipulation.
-        core_pid = machine.succeed("pgrep -u clash-core -f '/bin/mihomo'").strip()
+        core_pid = machine.succeed("pgrep -u mihomo-core -f '/bin/mihomo'").strip()
         assert core_pid.isdigit(), core_pid
         machine.succeed("systemd-run --unit=tun-loss-http6 ip netns exec outside ${pkgs.python3}/bin/python3 /etc/netsec-integration.py http6")
         try:
@@ -945,21 +945,21 @@ pkgs.testers.runNixOSTest {
         # Every denied probe must first reach a live origin in healthy B.
         for command in requests:
             machine.succeed(command + " >/dev/null")
-        machine.succeed(f"kill -STOP {core_pid}; ip -n lf-clash-core link set dev Mihomo down; ip -n lf-clash-core link set dev Mihomo name lost-tun")
+        machine.succeed(f"kill -STOP {core_pid}; ip -n lf-mihomo-core link set dev Mihomo down; ip -n lf-mihomo-core link set dev Mihomo name lost-tun")
         try:
-            machine.fail("ip -n lf-clash-core link show dev Mihomo")
+            machine.fail("ip -n lf-mihomo-core link show dev Mihomo")
             machine.wait_until_succeeds("jq -e '.mode == \"blocked\" and .reason == \"no-tun\"' /run/proxy-mode/state.json", timeout=45)
             machine.succeed(f"kill -0 {core_pid}; grep -qx proxy /run/proxy-mode/intent")
             for command in requests:
                 machine.fail(command)
         finally:
-            machine.succeed(f"ip -n lf-clash-core link set dev lost-tun name Mihomo; ip -n lf-clash-core link set dev Mihomo up; kill -CONT {core_pid}")
+            machine.succeed(f"ip -n lf-mihomo-core link set dev lost-tun name Mihomo; ip -n lf-mihomo-core link set dev Mihomo up; kill -CONT {core_pid}")
         # Link-down removes kernel routes. Renaming/up alone is insufficient;
         # retain C until the production helper rebuilds the core's TUN/routes.
         machine.succeed("jq -e '.mode == \"blocked\"' /run/proxy-mode/state.json; systemctl restart mihomo.service", timeout=45)
         wait_proxy()
         machine.succeed("grep -qx proxy /run/proxy-mode/intent")
-        assert machine.succeed("pgrep -u clash-core -f '/bin/mihomo'").strip() != core_pid
+        assert machine.succeed("pgrep -u mihomo-core -f '/bin/mihomo'").strip() != core_pid
         # A restarted core may allocate a fresh fake-IP for the same domain.
         for command in tun_loss_requests():
             machine.succeed(command + " >/dev/null")
@@ -973,8 +973,8 @@ pkgs.testers.runNixOSTest {
     # Migration starts supervision again. Hold its guarded C policy explicitly
     # while observing counters; normal health may otherwise reopen B midway
     # through the diagnostic assertions. The core and its TUN stay alive.
-    machine.succeed("systemctl stop proxy-mode.service; ip netns exec lf-clash-core nft -s -j list table inet mihomo >/tmp/mihomo-before.json; nft add table inet filter; nft add table ip proxymode_nat; nft add table ip6 proxymode_nat; proxy-control migrate-firewall; systemctl stop proxy-mode.service${pkgs.lib.optionalString (dataplane || guests) "; ${maskSupervisor}"}")
-    machine.succeed("jq -e '.mode == \"blocked\"' /run/proxy-mode/state.json; nft list chain inet lf_filter lf_blocked_guard | grep -q drop; ip netns exec lf-clash-core nft -s -j list table inet mihomo >/tmp/mihomo-after.json; cmp /tmp/mihomo-before.json /tmp/mihomo-after.json; python3 /etc/netsec-control.py check")
+    machine.succeed("systemctl stop proxy-mode.service; ip netns exec lf-mihomo-core nft -s -j list table inet mihomo >/tmp/mihomo-before.json; nft add table inet filter; nft add table ip proxymode_nat; nft add table ip6 proxymode_nat; proxy-control migrate-firewall; systemctl stop proxy-mode.service${pkgs.lib.optionalString (dataplane || guests) "; ${maskSupervisor}"}")
+    machine.succeed("jq -e '.mode == \"blocked\"' /run/proxy-mode/state.json; nft list chain inet lf_filter lf_blocked_guard | grep -q drop; ip netns exec lf-mihomo-core nft -s -j list table inet mihomo >/tmp/mihomo-after.json; cmp /tmp/mihomo-before.json /tmp/mihomo-after.json; python3 /etc/netsec-control.py check")
 
     for family, name in [("inet", "filter"), ("ip", "proxymode_nat"), ("ip6", "proxymode_nat")]:
         machine.fail(f"nft list table {family} {name}")
@@ -1018,17 +1018,17 @@ pkgs.testers.runNixOSTest {
     machine.succeed("python3 /etc/netsec-control.py refuse")
     ${pkgs.lib.optionalString dataplane ''
     with subtest("stopping the namespace releases owned objects and preserves a legacy TUN"):
-        machine.succeed("systemctl stop clash-core-network.service; test ! -e /run/netns/lf-clash-core; test ! -e /run/clash-network-owner")
+        machine.succeed("systemctl stop mihomo-core-network.service; test ! -e /run/netns/lf-mihomo-core; test ! -e /run/mihomo-network-owner")
         machine.fail("ip link show dev Mihomo")
         for family in (4, 6):
             rules = json.loads(machine.succeed(f"ip -j -{family} rule show"))
             assert not any(9000 <= rule.get("priority", -1) < 9010 for rule in rules), rules
         # A stale ownership marker cannot authorize deleting an old-generation
         # TUN. All objects and sentinels here belong only to this disposable VM.
-        machine.succeed("ip tuntap add dev Mihomo mode tun; touch /run/clash-network-owner")
-        machine.fail("systemctl start clash-core-network.service")
-        machine.succeed("ip link show dev Mihomo; ip link delete dev Mihomo; rm /run/clash-network-owner; systemctl reset-failed clash-core-network.service; systemctl start clash-core-network.service")
-        machine.succeed("test -e /run/netns/lf-clash-core; ip -d link show dev Mihomo | grep -q veth")
+        machine.succeed("ip tuntap add dev Mihomo mode tun; touch /run/mihomo-network-owner")
+        machine.fail("systemctl start mihomo-core-network.service")
+        machine.succeed("ip link show dev Mihomo; ip link delete dev Mihomo; rm /run/mihomo-network-owner; systemctl reset-failed mihomo-core-network.service; systemctl start mihomo-core-network.service")
+        machine.succeed("test -e /run/netns/lf-mihomo-core; ip -d link show dev Mihomo | grep -q veth")
     ''}
     ${pkgs.lib.optionalString (ech != null) ''
     machine.succeed("setpriv --reuid=${desktop.name} --regid=users --init-groups env HOME=${pkgs.lib.escapeShellArg desktop.home} XDG_RUNTIME_DIR=${desktopRuntime} python3 /etc/netsec-ech.py portal")

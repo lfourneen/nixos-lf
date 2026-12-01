@@ -104,7 +104,7 @@ let
   # unmarked root traffic is subject to the same drop/redirect as anything else.
   proxyKillSwitch = true;
 
-  # The core's mark (also pinned in the Clash merge template) and the one uid
+  # The core's mark (also pinned in the Mihomo merge template) and the one uid
   # kept out of the TCP redirect: gost dials only loopback, but a passthrough
   # relay must not dial itself. nft prints a mark as zero-padded lowercase hex
   # (6666 -> 0x00001a0a), so the fragment emits that form and the live rules
@@ -128,7 +128,7 @@ let
   tailscalePort = config.my.hardening.tailscale.ingressPort;
   reservedSocketBinds = reservedListenerPorts
     ++ lib.optional (tailscalePort != null) "udp:${toString tailscalePort}";
-  coreSocket = "meta skuid { 0, ${toString m.uids.clashCore} } socket mark ${coreMark} meta mark ${coreMark}";
+  coreSocket = "meta skuid { 0, ${toString m.uids.mihomoCore} } socket mark ${coreMark} meta mark ${coreMark}";
 
   # Tailscale's LinuxBypassMarkNum (tsconst/linuxfw.go), also used by its
   # netns.Listener for IPv4/IPv6 magicsock and standalone STUN sockets. Match
@@ -145,7 +145,7 @@ let
 
   # DNS/DoT/NTP/NTS channels are pinned per-process instead of opened to any
   # destination: unbound needs DoT (tcp/853) to its configured upstreams -- the
-  # only resolver left when Clash is down -- and chrony uses authenticated NTP (udp/123)
+  # only resolver left when Mihomo is down -- and chrony uses authenticated NTP (udp/123)
   # with NTS key exchange (tcp/4460).
   #
   # A literal uid cannot be checked by the evaluator and would silently stop
@@ -233,7 +233,7 @@ let
   ) guestPolicy.networks;
 
   # Exemptions stay static so DNS/NTP keep working in direct mode; the drops and
-  # the redirect are loaded only while Clash runs (see proxy/coordinator.nix).
+  # the redirect are loaded only while Mihomo runs (see proxy/coordinator.nix).
   killSwitchAccepts = lib.optionalString proxyKillSwitch (lib.concatMapStringsSep "\n" (rule:
     lib.removeSuffix "accept" rule + policyGuard.acceptBeforeProxy) processDirectRules);
 
@@ -286,7 +286,7 @@ let
     ++ lib.optional config.my.proxy.coreNetns
       ''iifname "${tunDev}" tcp sport ${toString port.mihomoStrict} counter drop'');
 
-  # Fragment proxy-mode.service applies while Clash runs: LAN/multicast stay
+  # Fragment proxy-mode.service applies while Mihomo runs: LAN/multicast stay
   # link-local, and the tail also covers interfaces not pinned in network.links.
   fragments = import ./firewall/mode-fragments.nix {
     inherit lib config proxyKillSwitch policyGuard hostDirectGuard guestGuard vmTproxy
@@ -508,7 +508,7 @@ in
               up|down|connectivity-change|dhcp4-change|dhcp6-change)
                 ${lib.optionalString config.my.proxy.runtimeRouting ''
                 if [ "$1" = "${wireless}" ] && [ -e /run/proxy-mode/source-recovery ]; then
-                  ${pkgs.systemd}/bin/systemctl start --no-block clash-source-recovery-revoke.service
+                  ${pkgs.systemd}/bin/systemctl start --no-block mihomo-source-recovery-revoke.service
                 fi
                 ''}
                 ${pkgs.systemd}/bin/systemctl start --no-block proxy-net-wake.service 2>/dev/null || true
@@ -535,7 +535,7 @@ in
           BOUND|RENEW|REBIND|REBOOT|EXPIRE|FAIL|NAK|NOCARRIER|CARRIER|STOP|BOUND6|RENEW6|REBIND6|EXPIRE6|ROUTERADVERT)
             ${lib.optionalString config.my.proxy.runtimeRouting ''
             if [ -e /run/proxy-mode/source-recovery ]; then
-              ${pkgs.systemd}/bin/systemctl --no-ask-password start --no-block clash-source-recovery-revoke.service
+              ${pkgs.systemd}/bin/systemctl --no-ask-password start --no-block mihomo-source-recovery-revoke.service
             fi
             ''}
             ${pkgs.systemd}/bin/systemctl --no-ask-password start --no-block proxy-net-wake.service 2>/dev/null || true
@@ -555,7 +555,7 @@ in
     polkit.addRule(function(action, subject) {
       if (subject.user == "dhcpcd" && action.id == "org.freedesktop.systemd1.manage-units"
           && (action.lookup("unit") == "proxy-net-wake.service"
-              ${lib.optionalString config.my.proxy.runtimeRouting ''|| action.lookup("unit") == "clash-source-recovery-revoke.service"''})
+              ${lib.optionalString config.my.proxy.runtimeRouting ''|| action.lookup("unit") == "mihomo-source-recovery-revoke.service"''})
           && action.lookup("verb") == "start") {
         return polkit.Result.YES;
       }
@@ -569,7 +569,7 @@ in
   systemd.slices.user.sliceConfig.SocketBindDeny = reservedSocketBinds;
 
   # Hermes runs local tools, MCP servers and a browser, so it receives the same
-  # bind4/bind6 restriction as desktop sessions. clash, gost, unbound, dnsmasq
+  # bind4/bind6 restriction as desktop sessions. Mihomo, gost, unbound, dnsmasq
   # and tailscaled keep system.slice and their listeners.
   systemd.slices.hermes.sliceConfig.SocketBindDeny = reservedSocketBinds;
 
@@ -694,7 +694,7 @@ in
     MemoryDenyWriteExecute = true;
   };
 
-  # Encrypted resolver (DoT via the configured 360 endpoints) while clash is down.
+  # Encrypted resolver (DoT via the configured 360 endpoints) while Mihomo is down.
   # dns-upstream uses this for direct mode, with separately leased portal fallback.
   # Keep `unbound-with-systemd`: the unit uses Type=notify, a plain build lacks
   # --enable-systemd.
@@ -853,8 +853,8 @@ in
         chain lf_source_recovery_output {
           type filter hook output priority -199; policy accept;
           meta mark 0x4c460003 meta mark set 0
-          ct direction original meta skuid . tcp dport { ${toString m.uids.clashFetch} . 443, ${toString m.uids.clashRecoveryDns} . ${toString port.dot} } jump lf_source_recovery_grant
-          meta skuid ${toString m.uids.clashRecoveryDns} oifname != "lo" counter drop
+          ct direction original meta skuid . tcp dport { ${toString m.uids.mihomoFetch} . 443, ${toString m.uids.mihomoRecoveryDns} . ${toString port.dot} } jump lf_source_recovery_grant
+          meta skuid ${toString m.uids.mihomoRecoveryDns} oifname != "lo" counter drop
           ct mark 0x4c460003 counter drop
         }
         chain lf_source_recovery_grant {
@@ -893,22 +893,22 @@ in
           meta skuid ${toString dnsmasqUid} oifname != "lo" meta l4proto { tcp, udp } th dport 53 jump dns_egress
           ${lib.optionalString (config.my.proxy.dnsEncryption == "strict") ''
           ${lib.optionalString config.my.hardening.tailscale.magicDns ''${coreSocket} oifname "${config.services.tailscale.interfaceName}" ip daddr ${m.magicDns} meta l4proto { tcp, udp } th dport 53 accept''}
-          meta skuid ${toString m.uids.clashCore} oifname != "lo" meta l4proto { tcp, udp } th dport 53 counter drop
+          meta skuid ${toString m.uids.mihomoCore} oifname != "lo" meta l4proto { tcp, udp } th dport 53 counter drop
           ${coreSocket} oifname != "lo" meta l4proto { tcp, udp } th dport 53 counter drop
           ''}
         }
         chain lf_local_dns_guard {
           type filter hook output priority -198; policy accept;
           ${lib.optionalString config.my.proxy.runtimeRouting ''
-          oifname "lo" meta l4proto { tcp, udp } th dport ${toString port.sourceRecoveryDns} meta skuid != { 0, ${toString m.uids.clashFetch} } counter drop
-          oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.sourceRecoveryDns} meta skuid != ${toString m.uids.clashRecoveryDns} counter drop
+          oifname "lo" meta l4proto { tcp, udp } th dport ${toString port.sourceRecoveryDns} meta skuid != { 0, ${toString m.uids.mihomoFetch} } counter drop
+          oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.sourceRecoveryDns} meta skuid != ${toString m.uids.mihomoRecoveryDns} counter drop
           oifname "lo" meta l4proto { tcp, udp } th dport ${toString port.coreRealDns} meta skuid != { 0, ${toString dnsmasqUid} } counter drop
           oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.coreRealDns} meta skuid != ${toString socketDnsUid} counter drop
           oifname "lo" meta l4proto { tcp, udp } th dport ${toString port.coreInfrastructureDns} meta skuid != { 0, ${toString socketDnsUid} } counter drop
           oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.coreInfrastructureDns} meta skuid != ${toString socketDnsUid} counter drop
           ''}
           ${lib.optionalString socketDns ''
-          oifname "lo" meta l4proto { tcp, udp } th dport ${toString port.socketGuestDns} meta skuid != { 0${lib.optionalString config.my.proxy.controlledSources ", ${toString m.uids.clashFetch}"} } counter drop
+          oifname "lo" meta l4proto { tcp, udp } th dport ${toString port.socketGuestDns} meta skuid != { 0${lib.optionalString config.my.proxy.controlledSources ", ${toString m.uids.mihomoFetch}"} } counter drop
           oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.socketGuestDns} meta skuid != ${toString socketDnsUid} counter drop
           oifname "lo" meta l4proto { tcp, udp } th dport ${toString port.unboundInfrastructure} meta skuid != { 0, ${toString socketDnsUid} } counter drop
           oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.unboundInfrastructure} meta skuid != ${toString infrastructureUid} counter drop
@@ -917,7 +917,7 @@ in
           # Leave 1054 open: uplink :53 is redirected there with the caller UID.
           oifname "lo" meta l4proto { tcp, udp } th dport { ${toString port.mihomoDns}, ${toString port.unbound} } meta skuid != { 0, ${toString dnsmasqUid} } counter drop
           # A port occupier must not answer allowed clients between checks.
-          oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.mihomoDns} meta skuid != { 0, ${toString m.uids.clashCore} } counter drop
+          oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.mihomoDns} meta skuid != { 0, ${toString m.uids.mihomoCore} } counter drop
           oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.dnsmasq} meta skuid != { 0, ${toString dnsmasqUid} } counter drop
           oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.unbound} meta skuid != { 0, ${toString unboundUid} } counter drop
         }
@@ -927,7 +927,7 @@ in
         chain lf_local_proxy_guard {
           type filter hook output priority -198; policy accept;
           oifname "lo" meta l4proto { tcp, udp } th sport { ${toString port.gostHttp}, ${toString port.gostRedirect} } meta skuid != { 0, ${toString m.uids.gost} } counter drop
-          oifname "lo" meta l4proto { tcp, udp } th sport { ${toString port.mihomoMixed}, ${toString port.mihomoStrict}, ${toString port.mihomoTproxy} } meta skuid != { 0, ${toString m.uids.clashCore} } counter drop
+          oifname "lo" meta l4proto { tcp, udp } th sport { ${toString port.mihomoMixed}, ${toString port.mihomoStrict}, ${toString port.mihomoTproxy} } meta skuid != { 0, ${toString m.uids.mihomoCore} } counter drop
         }
         ${lib.optionalString transparentApplications ''
         chain lf_proxy_inlet_guard {
@@ -944,7 +944,7 @@ in
         chain lf_app_track {
           # After conntrack and guest identity assignment, before any DNAT.
           type filter hook output priority -198; policy accept;
-          meta skuid != { 0, ${toString m.uids.clashCore}, ${toString m.uids.gost} } ct direction original ct mark 0 ${lib.optionalString (config.my.proxy.ipTunnel != null) "meta mark != ${config.my.proxy.ipTunnelPolicy.outerMark} "}meta l4proto { tcp, udp } ct mark set ${appConnmark}
+          meta skuid != { 0, ${toString m.uids.mihomoCore}, ${toString m.uids.gost} } ct direction original ct mark 0 ${lib.optionalString (config.my.proxy.ipTunnel != null) "meta mark != ${config.my.proxy.ipTunnelPolicy.outerMark} "}meta l4proto { tcp, udp } ct mark set ${appConnmark}
         }
         # Guest source, host and routed-reply checks precede generic accepts.
         ${guestPolicy.nft}
@@ -983,7 +983,7 @@ in
           ct direction original meta l4proto { tcp, udp } iifname ${nftIfaces tailnetIfaces} jump lf_tailnet_services
           ct direction original meta l4proto { tcp, udp } iifname != ${nftIfaces tailnetIfaces} ct mark ${tailnetServiceConnmark} counter drop
           ${lib.optionalString config.my.proxy.coreNetns ''iifname "${tunDev}" jump lf_core_input''}
-          # Clash Verge TUN device: replies only. The core writes arbitrary
+          # Mihomo TUN device: replies only. The core writes arbitrary
           # bytes into this device, and every host-service accept below is
           # scoped to a real ingress interface, so a blanket `iifname accept`
           # was the one way a TUN packet could skip the ingress policy and
@@ -1028,7 +1028,7 @@ in
           ${policyGuard.stamp [ "primary" ]}
           ip daddr ${m.magicDns} meta l4proto { tcp, udp } th dport 53 jump magic_dns_guard
 
-          # Guest policy, filled by proxy-mode while Clash runs and empty otherwise.
+          # Guest policy, filled by proxy-mode while Mihomo runs and empty otherwise.
           # Before the conntrack accept so an established guest flow cannot leak.
           jump proxymode_forward
 
@@ -1050,7 +1050,7 @@ in
           counter drop
         }
 
-        # Filled by proxy-mode.service while Clash runs; empty means no enforcement.
+        # Filled by proxy-mode.service while Mihomo runs; empty means no enforcement.
         # Declared before the jumps because a target must exist when the rule loads.
         chain proxymode_forward { }
         chain proxymode_drops { }
@@ -1160,13 +1160,13 @@ in
           # auto-redirect. A drop here would only ever match the redirected
           # destination, never the original :853.
 
-          # Enforcement is loaded only while Clash runs; empty chain = no-op.
+          # Enforcement is loaded only while Mihomo runs; empty chain = no-op.
           jump proxymode_drops
 
           # No unscoped accept for the mixed port: loopback is accepted above, and
           # an unscoped accept would let a flow on an unexpected egress interface
           # skip the chain-tail default-deny below.
-          # Chain-tail reverse default-deny, loaded only while Clash runs.
+          # Chain-tail reverse default-deny, loaded only while Mihomo runs.
           jump proxymode_tail
         }
       }
@@ -1267,13 +1267,13 @@ in
   # Deliver marked bridge packets locally to mihomo's tproxy socket.
   systemd.services.vm-transparent-proxy = lib.mkIf vmTproxy {
     description = "TPROXY routing for selected guest interfaces";
-    after = [ "network.target" "nftables.service" ] ++ lib.optional config.my.proxy.coreNetns "clash-core-network.service";
+    after = [ "network.target" "nftables.service" ] ++ lib.optional config.my.proxy.coreNetns "mihomo-core-network.service";
     wants = [ "nftables.service" ];
     wantedBy = [ "multi-user.target" ];
-    requires = lib.optional config.my.proxy.coreNetns "clash-core-network.service";
+    requires = lib.optional config.my.proxy.coreNetns "mihomo-core-network.service";
 
     # The marked packet reaches the namespace; only that namespace owns TPROXY.
-    # Routes can exist before the GUI starts the core: only the healthy Mode-B
+    # Routes can exist before the user starts the core: only the healthy Mode-B
     # fragment installs TPROXY rules, and the verifier checks listener identity.
     serviceConfig = {
       Type = "oneshot";

@@ -64,7 +64,7 @@ def cache_checks():
     assert warm.fake_ips[name] == cold.fake_ips[name]
     assert upstream_queries() == after_cold, 'warm lookup reached DoH'
 
-    answer = run('ip', 'netns', 'exec', 'lf-clash-core', 'dig', '+tcp', '+dnssec',
+    answer = run('ip', 'netns', 'exec', 'lf-mihomo-core', 'dig', '+tcp', '+dnssec',
                  '+noall', '+answer', '@127.0.0.1', '-p', '1055', 'short.signed.fixture.example', 'A')
     records = [line.split() for line in answer.stdout.splitlines()]
     assert any(fields[3:] == ['A', '203.0.113.43'] and int(fields[1]) <= 1
@@ -130,7 +130,7 @@ def dns_checks():
     queries = [json.loads(line) for line in Path('/run/netsec-doh.jsonl').read_text().splitlines()]
     assert any(item['name'] == 'unsigned.fixture.example.' and item['client'] != '100.67.0.2'
                for item in queries), queries
-    validator = int(run('systemctl', 'show', '-p', 'MainPID', '--value', 'clash-dns-application.service').stdout)
+    validator = int(run('systemctl', 'show', '-p', 'MainPID', '--value', 'mihomo-dns-application.service').stdout)
     os.kill(validator, signal.SIGSTOP)
     try:
         failed = query('valid.signed.fixture.example', 1053)
@@ -221,7 +221,7 @@ def dns_roles():
     selected = json.loads(Path('/run/proxy-mode/state.json').read_text())['routing_applied']
     via_proxy = selected == 'proxy-only'
     for role, uid, resolver, port in (
-        ('source', run('id', '-u', 'clash-fetch').stdout.strip(), '127.0.0.1', '1056'),
+        ('source', run('id', '-u', 'mihomo-fetch').stdout.strip(), '127.0.0.1', '1056'),
         ('guest', '1100', '127.0.0.53', '53'),
     ):
         name = f'{role}-{selected}.dns-path.fixture.example'

@@ -60,8 +60,8 @@ in
     forward-first = false;
   }];
 
-  systemd.services = lib.genAttrs [ "clash-dns-application" "clash-dns-infrastructure" ] (name:
-    let role = lib.removePrefix "clash-dns-" name;
+  systemd.services = lib.genAttrs [ "mihomo-dns-application" "mihomo-dns-infrastructure" ] (name:
+    let role = lib.removePrefix "mihomo-dns-" name;
     in {
       serviceConfig.ExecStart = lib.mkForce "${config.services.unbound.package}/bin/unbound -d -c ${testConfig role}";
       preStart = lib.mkAfter "${config.services.unbound.package}/bin/unbound-checkconf ${testConfig role}";
@@ -76,7 +76,7 @@ in
       };
     };
 
-    clash-verge = {
+    mihomo = {
       requires = [ "netsec-assurance-dns.service" ];
       after = [ "netsec-assurance-dns.service" ];
     };

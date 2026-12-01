@@ -44,7 +44,7 @@ def core_index():
     return json.loads(run('ip', '-j', 'link', 'show', 'dev', 'Mihomo').stdout)[0]['ifindex']
 
 
-def api(method, path, body=None, inlet='/run/clash-verge-rev/core/mihomo.sock'):
+def api(method, path, body=None, inlet='/run/mihomo-core/core/mihomo.sock'):
     connection = http.client.HTTPConnection('localhost', timeout=8)
     connection.sock = socket.socket(socket.AF_UNIX)
     connection.sock.settimeout(8)
@@ -329,7 +329,7 @@ def check():
     assert api('PUT', '/proxies/lf-remote', {'name': 'Fixture'})[0] == 204
     ordinary = run('curl', '--noproxy', '', '-x', 'http://127.0.0.1:33332', '-fsS',
                    'http://203.0.113.10:18090/rules').stdout
-    strict = api('GET', 'http://203.0.113.10:18090/identity', inlet='/run/clash-strict/proxy.sock')
+    strict = api('GET', 'http://203.0.113.10:18090/identity', inlet='/run/mihomo-strict/proxy.sock')
     assert json.loads(ordinary)['peer'] == EXITS[2][0], ordinary
     assert strict[0] == 200 and json.loads(strict[1])['peer'] == EXITS[1][0], strict
     evidence['rules_split'] = [EXITS[2][0], EXITS[1][0]]
@@ -395,7 +395,7 @@ def check():
                         '--cacert', json.loads(Path('/etc/netsec-egress.json').read_text())['tls'] + '/ca.pem',
                         f'https://{host}:18443/explicit').stdout
             assert json.loads(reply)['peer'] == EXITS[number][int(host.startswith('v6'))], reply
-        response = api('GET', 'http://203.0.113.10:18090/identity', inlet='/run/clash-strict/proxy.sock')
+        response = api('GET', 'http://203.0.113.10:18090/identity', inlet='/run/mihomo-strict/proxy.sock')
         assert response[0] == 200 and json.loads(response[1])['peer'] == EXITS[number][0], response
         # A UDP-only fault does not claim a continuous UDP health guarantee.
         run('ip', 'netns', 'exec', 'outside', 'touch', f'/tmp/egress-drop-udp-{number}')

@@ -2,11 +2,11 @@
 
 English | [简体中文](CN/maintenance_CN.md) | [Documentation](README.md)
 
-The network stack carries local patches for Mihomo, `sing-tun`, Gost, Clash Verge, and `dnsmasq`, along with a managed Firefox wrapper. This guide maps out where those customizations live and what to check before bumping dependencies.
+The network stack carries local patches for Mihomo, `sing-tun`, Gost, and `dnsmasq`, along with a managed Firefox wrapper. This guide maps out where those customizations live and what to check before bumping dependencies.
 
 ## Build integration
 
-[flake.lock](../flake.lock) pins the upstream sources: Stable Nixpkgs supplies Gost, `dnsmasq`, Unbound, and Firefox, while Unstable supplies Mihomo, the Clash Verge GUI, and its separately packaged helper (GUI, helper, and core versions move independently).
+[flake.lock](../flake.lock) pins the upstream sources: Stable Nixpkgs supplies Gost, `dnsmasq`, Unbound, and Firefox, while Unstable supplies the Mihomo core. The local WebUI and source broker are repository code, not a packaged graphical dependency.
 
 [managed-core.nix](../system/programs/mihomo/managed-core.nix) builds the managed core, and [package.nix](../system/programs/gost/package.nix) builds the relay. Go patches run during their respective builds. Include new patches and tests in the corresponding fileset.
 
@@ -27,7 +27,7 @@ The network stack carries local patches for Mihomo, `sing-tun`, Gost, Clash Verg
 | Link identity | [link-identity.nix](../system/config/network/identity/link-identity.nix), [wired.nix](../system/config/network/identity/wired.nix), [link_identity.py](../system/config/network/identity/link_identity.py), [partition.nix](../system/hardware/partition.nix) | Coordinated profile identities, private migration/restore, native wired lifecycle, and DHCPv6 coexistence (no upstream source patch) |
 | Firewall lifecycle | [network.nix](../system/config/network/network.nix), [coordinator.nix](../system/config/network/proxy/coordinator.nix), [bootstrap.nix](../system/config/network/firewall/bootstrap.nix) | Exact table ownership, locked atomic replacement, failure retention, and explicit table migration |
 | Tailscale transport | [transport.nix](../system/config/network/tailscale/transport.nix), [tailscale_contract.py](../system/config/network/tailscale/tailscale_contract.py) | Upstream socket-mark contract enforced by normal system builds; check mark/fallback/socket behavior and run the real CLI VM on upgrades (no Tailscale source patch) |
-| Direct egress | [options.nix](../system/config/network/options.nix), [network.nix](../system/config/network/network.nix), [egress_policy.py](../system/config/network/firewall/egress_policy.py) | Actor/socket identity, pre-NAT grants, canonical CIDR validation, scoped time/DoT, and shared root/GUI private exclusions (compare compatibility and restricted modes) |
+| Direct egress | [options.nix](../system/config/network/options.nix), [network.nix](../system/config/network/network.nix), [egress_policy.py](../system/config/network/firewall/egress_policy.py) | Actor/socket identity, pre-NAT grants, canonical CIDR validation, scoped time/DoT, and shared root/desktop private exclusions (compare compatibility and restricted modes) |
 | Guest trust | [policy.nix](../system/config/network/guests/policy.nix), [guest_policy.py](../system/config/network/guests/guest_policy.py), [socket-guest.nix](../system/config/network/dns/socket-guest.nix), [docker.nix](../system/programs/virtualisation/docker.nix) | Interface/source roles, canonical grants, primary/delegated UID ownership, pre-NAT real-address DNS, bidirectional revocation, and rootless launcher |
 | Sunshine | [sunshine.nix](../system/programs/sunshine.nix) | Graphical-session Desktop service, local administration, no UPnP; retain CUDA and verify the exact package in the configured CUDA cache with local builds disabled |
 
@@ -106,7 +106,7 @@ Preview lock and baseline changes (use `nix flake update <input>` to bump a sing
 python3 scripts/check-maintenance.py --plan-pins
 ```
 
-Generate a detailed component plan (append component names like `mihomo sing-tun socks`, `gost`, `clash`, `dns`, `firefox`, `tailscale`, `firewall`, or `link-identity` for local edits or unchanged inputs):
+Generate a detailed component plan (append component names like `mihomo sing-tun socks`, `gost`, `mihomo-service`, `dns`, `firefox`, `tailscale`, `firewall`, or `link-identity` for local edits or unchanged inputs):
 
 ```sh
 nix eval --json .#nixosConfigurations.lfour.config.my.proxy.upgradeSources \
@@ -130,7 +130,7 @@ After reviewing upstream sources and recipes, run `python3 scripts/check-mainten
 1. Keep a known-good system generation, then update the target flake input.
 2. Compare lock diffs, Nixpkgs recipes, upstream sources, and vendored dependencies.
 3. Update affected patch insertion points, filesets, and build phases (retiring upstreamed fixes while keeping their regression tests).
-4. If a configuration contract changed, update root policy, GUI Merge, health checks, controller behavior, and listener identities together.
+4. If a configuration contract changed, update root policy, managed profile renderer, health checks, controller behavior, and listener identities together.
 5. Run the affected component checks below (plus control and refresh VMs for refresh/audit/startup-default changes), then build the candidate system.
 6. After deploying, restart the old browser, run `mihomo-off` and `mihomo-on`, and verify readiness and application traffic (under `auto`, check acceptance and rejected-candidate fallback too).
 7. Update source baselines, the customization inventory, and affected guides to match.

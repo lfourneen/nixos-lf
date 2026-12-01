@@ -60,7 +60,7 @@ pkgs.testers.runNixOSTest {
       import runpy
       firewall = runpy.run_path('${../../../system/config/network/proxy/routing.py}')['firewall']
       print(firewall(dict(state='/run/synthetic-missing-authorization', topology=dict(core4='169.254.252.2', core6='fd42:72::2'),
-                          interface='clash-test-host', uplinks=['ens1', 'wlo1'], guest_interfaces=[], guests=[],
+                          interface='mihomo-test-host', uplinks=['ens1', 'wlo1'], guest_interfaces=[], guests=[],
                           dhcp_uid=${toString config.my.machine.uids.dhcpcd}), 'blocked'))
       PY
     '';

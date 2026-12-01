@@ -248,7 +248,7 @@ def load(kind, count, seconds):
 def resources():
     result = {'conntrack_count': int(Path('/proc/sys/net/netfilter/nf_conntrack_count').read_text()),
               'conntrack_max': int(Path('/proc/sys/net/netfilter/nf_conntrack_max').read_text())}
-    for unit in ('clash-verge', 'gost-relay'):
+    for unit in ('mihomo', 'gost-relay'):
         group = run('systemctl', 'show', unit, '--property=ControlGroup', '--value').stdout.strip()
         path = Path('/sys/fs/cgroup' + group)
         fds = 0
@@ -362,14 +362,14 @@ def pressure():
                    for expr in entry.get('rule', {}).get('expr', []) if 'counter' in expr) == 0, 'public direct leak'
         after = resources()
         assert after['core_log_bytes'] - baseline['core_log_bytes'] < 8 * 1024 * 1024
-        assert all(sample['resources']['clash-verge']['memory_bytes'] < baseline['clash-verge']['memory_bytes'] + 256 * 1024 * 1024
+        assert all(sample['resources']['mihomo']['memory_bytes'] < baseline['mihomo']['memory_bytes'] + 256 * 1024 * 1024
                    for report in reports for sample in report['samples'])
         save('/tmp/pressure-report.json', {'scope': 'bounded single-UID VM workloads; not a general DoS guarantee',
                                          'reports': reports, 'after': after})
         print(json.dumps({'pressure_summary': [
             {'kind': r['kind'], 'opened': r['workload']['opened'],
              'conntrack_peak': max(s['resources']['conntrack_count'] for s in r['samples']),
-             'core_fds_peak': max(s['resources']['clash-verge']['fds'] for s in r['samples']),
+             'core_fds_peak': max(s['resources']['mihomo']['fds'] for s in r['samples']),
              'gost_fds_peak': max(s['resources']['gost-relay']['fds'] for s in r['samples'])}
             for r in reports], 'core_log_growth_bytes': after['core_log_bytes'] - baseline['core_log_bytes']}), flush=True)
         print('Bounded SYN/slow/UDP/DNS pressure, conntrack exhaustion, no-direct and recovery passed', flush=True)

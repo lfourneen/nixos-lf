@@ -44,7 +44,6 @@
       "/var/log"
     ] ++ lib.optionals config.my.proxy.controlledSources [
       { directory = config.my.proxy.sourceRoot; mode = "0700"; }
-      { directory = "/var/lib/clash-source"; mode = "0700"; }
     ]
       ++ lib.optional (config.systemd.services.unbound-infrastructure.enable or false) {
         directory = "/var/lib/unbound-infrastructure";

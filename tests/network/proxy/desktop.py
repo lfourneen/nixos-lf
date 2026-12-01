@@ -8,6 +8,6 @@ USER = pwd.getpwnam(SETTINGS['user'])
 HOME = Path(USER.pw_dir)
 GUI = Path(SETTINGS['guiData'])
 if not GUI.is_relative_to(HOME):
-    raise ValueError('VM GUI data must belong to the configured desktop home')
+    raise ValueError('VM desktop profile data must belong to the configured desktop home')
 RUNTIME = Path('/run/user') / str(USER.pw_uid)
 SOCKET = str(RUNTIME / 'mihomo/controller.sock')

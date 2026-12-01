@@ -30,7 +30,7 @@ in
       NFT=${pkgs.nftables}/bin/nft
       RULE_CHECK=${config.my.proxy.rulesCheck}
       EXPECTED=${config.my.proxy.expectedRules}
-      IS_CLASH_ON=${config.my.proxy.isClashOn}
+      IS_MIHOMO_ON=${config.my.proxy.isMihomoOn}
       RESULT=/run/netsec/result
       source ${./rules-snapshot.sh}
       SNAPSHOT=""
@@ -115,7 +115,7 @@ in
 
       case "$mode" in
         proxy)
-          $IS_CLASH_ON || live_fail 'proxy mode without a core in the service cgroup'
+          $IS_MIHOMO_ON || live_fail 'proxy mode without a core in the service cgroup'
           ${pkgs.python3}/bin/python3 ${../proxy/health.py} ${config.my.proxy.activeHealthSettings} --fast >/dev/null \
             || live_fail 'core configuration differs from managed proxy invariants'
           ${pkgs.python3}/bin/python3 ${../dns/resolved_policy.py} ${config.my.proxy.resolvedPolicySettings} --check \
@@ -155,10 +155,10 @@ in
           # process must not make a correctly installed Mode C fail verification.
           ;;
         direct)
-          if $IS_CLASH_ON; then live_fail 'direct mode while a core is running'; fi
+          if $IS_MIHOMO_ON; then live_fail 'direct mode while a core is running'; fi
           ${lib.optionalString config.my.proxy.tunMode ''
           # With a required TUN, direct mode must have no TUN device: its
-          # presence means the GUI's tun.enable is overriding my.proxy.tunMode.
+          # presence means a desktop profile's tun.enable is overriding my.proxy.tunMode.
           # Retry briefly so a core's own teardown is not judged mid-flight.
           tun_gone=1
           for _ in 1 2 3; do
@@ -167,7 +167,7 @@ in
             fi
             tun_gone=0; sleep 1
           done
-          [ "$tun_gone" = 1 ] || live_fail "direct mode is recorded but the ${config.my.proxy.tunDev} device exists (the GUI tun.enable is overriding my.proxy.tunMode)"
+          [ "$tun_gone" = 1 ] || live_fail "direct mode is recorded but the ${config.my.proxy.tunDev} device exists (a desktop profile's tun.enable is overriding my.proxy.tunMode)"
           ''}
           ;;
       esac

@@ -252,7 +252,7 @@ let
     inherit profile strictPrivacy fonts requireProxy;
     python = "${pkgs.python3}/bin/python3";
     networkModule = ./network.py;
-    proxySocket = "/run/clash-strict/proxy.sock";
+    proxySocket = "/run/mihomo-strict/proxy.sock";
     proxyPort = 18080;
     networkPath = config.my.firefox.networkPath;
     nvidiaAcceleration = config.my.firefox.nvidiaAcceleration;

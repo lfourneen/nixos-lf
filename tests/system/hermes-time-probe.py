@@ -10,7 +10,7 @@ unix_paths = [
     "/run/dbus/system_bus_socket",
     "/run/user/1000/bus",
     "/run/hermes-containers/docker.sock",
-    "/run/clash-verge-rev/core/mihomo.sock",
+    "/run/mihomo-core/core/mihomo.sock",
 ]
 host_files = [
     "/home/lfour/.mozilla/firefox/fixture/prefs.js",

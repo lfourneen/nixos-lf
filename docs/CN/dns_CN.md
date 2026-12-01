@@ -123,7 +123,7 @@ my.proxy.dnsQueryBudget = {
 
 只要 `my.hardening.socketGuestUsers` 非空或开启了受控来源，系统就会以专用 `socket-guest-dns` 用户（UID 978）在 loopback 1056 端口多跑一个 `dnsmasq`（见[解析服务](../../system/config/network/dns/socket-guest.nix)）。它共用不可变后缀过滤、增补和例外并返回真实地址（没开运行时切换时直连 1061 的基础设施 Unbound），没有明文租约、split DNS 或原生 MagicDNS。在 **A** 和 `rules` 下，基础设施 DoT 不可用时新鲜公网查询会失败（`unboundDotInProxy=false` 会在 `rules` 中关掉该传输），符合条件的缓存和本地数据照常返回。
 
-声明的主 UID 和 subordinate UID 的 TCP/UDP 53 都会在核心 `auto-redirect` 前重定向到这里，NAT 后检查还会拒掉仍指向旧解析器的 conntrack 关联；Root 以及开启受控来源后的 `clash-fetch` 账户可以直接查询 1056。私网目标守卫会拒绝直接使用 fake-IP/已知转换目标和宿主代理入口；独立 HTTPS/DoH 内容虽然不归后缀过滤管，但最终字面 socket 目标仍受账户策略约束。**C** 会一并切断这些账户的已跟踪回包和公网出站，这条路径属于[宿主 socket 访客授权](network_CN.md#访客与容器)，普通桌面解析器和桥接网关 DNS 仍走各自的路径。
+声明的主 UID 和 subordinate UID 的 TCP/UDP 53 都会在核心 `auto-redirect` 前重定向到这里，NAT 后检查还会拒掉仍指向旧解析器的 conntrack 关联；Root 以及开启受控来源后的 `mihomo-fetch` 账户可以直接查询 1056。私网目标守卫会拒绝直接使用 fake-IP/已知转换目标和宿主代理入口；独立 HTTPS/DoH 内容虽然不归后缀过滤管，但最终字面 socket 目标仍受账户策略约束。**C** 会一并切断这些账户的已跟踪回包和公网出站，这条路径属于[宿主 socket 访客授权](network_CN.md#访客与容器)，普通桌面解析器和桥接网关 DNS 仍走各自的路径。
 
 ## 黑名单
 
@@ -131,7 +131,7 @@ my.proxy.dnsQueryBudget = {
 
 `my.proxy.blockedDomains` 用来加本机黑名单，`blockedDomainExceptions` 则同时生成 `server=/domain/#` 和核心例外。两者都按标签边界、不区分大小写地匹配后缀，最精确的条目优先，同精度时例外优先——所以你完全可以在放行的子树底下再单独拦住更窄的子域名。注意例外只放行解析，不关闭路由或私网 IP 检查；显式 split-server 条目也参与 [dnsmasq 域名优先级](https://dnsmasq.org/docs/dnsmasq-man.html)，让已批准的私网命名空间能盖过更宽泛的阻断。
 
-核心的稳定路径 `/etc/netsec/dns-blocklist.txt`、附加名单和例外由 root 受管策略持有，指向构建时校验的不可变快照，内容校验与订阅策略身份无关；GUI 配置解析时继承它们，控制 API 也换不掉（名单缺失或无效时会拒绝新配置并保留现有过滤状态）。应用拨号先过域名过滤再看内部后缀权限，没法拿内部后缀绕过阻断；内部解析器查询也共用过滤（显式 hosts/IP 基础设施映射保留各自用途），连代理端点名自己要是进了名单也会被拦——确认信任该端点时，用窄范围 `blockedDomainExceptions` 放行即可。
+核心的稳定路径 `/etc/netsec/dns-blocklist.txt`、附加名单和例外由 root 受管策略持有，指向构建时校验的不可变快照，内容校验与订阅策略身份无关；桌面配置解析时继承它们，控制 API 也换不掉（名单缺失或无效时会拒绝新配置并保留现有过滤状态）。应用拨号先过域名过滤再看内部后缀权限，没法拿内部后缀绕过阻断；内部解析器查询也共用过滤（显式 hosts/IP 基础设施映射保留各自用途），连代理端点名自己要是进了名单也会被拦——确认信任该端点时，用窄范围 `blockedDomainExceptions` 放行即可。
 
 用 [refresh-dns-blocklist.py](../../scripts/refresh-dns-blocklist.py) 更新数据：`--check` 只校验已提交的快照、manifest 和头部不写文件，加上 `--fetch` 则会和上游来源比对（校验不一致会让配置构建直接失败，不会产出一份残缺名单）。改完重建并重启解析器/核心 generation 即可生效，留着 DNS 或连接缓存的客户端也得重启一下（已有连接不会追溯检查）。来源和快照元数据记在模块头和 [local-data 手册](../../local-data/README.md)。
 

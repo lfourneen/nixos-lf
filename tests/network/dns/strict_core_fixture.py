@@ -78,7 +78,7 @@ def main(core):
                 assert after["tun"] == tun_before, after["tun"]
                 log.flush(); log.seek(0)
                 assert "refuses application DIRECT egress" in log.read()
-                print("strict real core: DIRECT refused; proxy leaf succeeded; GUI controls discarded")
+                print("strict real core: DIRECT refused; proxy leaf succeeded; desktop control writes discarded")
             except BaseException:
                 log.flush(); log.seek(0); print(log.read(), file=sys.stderr)
                 raise

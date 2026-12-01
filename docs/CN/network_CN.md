@@ -18,11 +18,11 @@
                rules 或固定出口
 ```
 
-Gost 监听在宿主命名空间，宿主回环到核心端口的流量通过私有 `veth` 转进 `lf-clash-core` 命名空间，核心的监听端口和真正的 TUN 设备都住在里面。由于本机启用了 `my.proxy.transparentApplications`，Niri、Brush、GSettings、Flatpak、Zed、Nix daemon 和 Hermes 都直接走原生路径，不需要配置应用级代理环境变量。
+Gost 监听在宿主命名空间，宿主回环到核心端口的流量通过私有 `veth` 转进 `lf-mihomo-core` 命名空间，核心的监听端口和真正的 TUN 设备都住在里面。由于本机启用了 `my.proxy.transparentApplications`，Niri、Brush、GSettings、Flatpak、Zed、Nix daemon 和 Hermes 都直接走原生路径，不需要配置应用级代理环境变量。
 
 开启透明代理后，Flatpak 安装服务首次运行时会清掉系统全局覆盖里那些仍与旧声明一致、且有 `nix-flatpak` 归属记录的 Gost 代理变量（手改过或归属不明的键会原样保留，并在服务日志里点名；用户级和按应用区分的覆盖不受影响）。切完代次记得注销重新登录，让会话进程拿到新环境。在 **A** 下原生 socket 直接出站，**C** 下则阻断普通外部流量；如果是采用兼容默认值 `my.proxy.transparentApplications = false` 的系统，客户端仍可指向 `127.0.0.1:33332` 的 Gost HTTP 代理。
 
-启用透明应用路径后，防火墙会在 **A**、**B**、**C** 三个模式下统一拦截普通应用用 TCP/UDP 直连 Gost 和 Mihomo 入口——它在 NAT 前检查本机目标，只放行受管 relay 去连核心的 mixed 和 strict 入口。核心控制器则放在私有 Unix socket 上，Clash Verge 通过受管的 Unix 转发器访问，身份浏览器另走自己的[隔离 relay](browser_CN.md#网络策略与身份)。
+启用透明应用路径后，防火墙会在 **A**、**B**、**C** 三个模式下统一拦截普通应用用 TCP/UDP 直连 Gost 和 Mihomo 入口——它在 NAT 前检查本机目标，只放行受管 relay 去连核心的 mixed 和 strict 入口。核心控制器则放在私有 Unix socket 上，本机 WebUI 通过受管的 Unix 转发器访问，身份浏览器另走自己的[隔离 relay](browser_CN.md#网络策略与身份)。
 
 ### 保留端口与服务身份
 
@@ -38,11 +38,11 @@ Mihomo 在自己的命名空间里会给 socket 打上 `6666` / `0x1a0a` 的 mar
 
 ## 核心网络命名空间
 
-[core-network.nix](../../system/config/network/proxy/core-network.nix) 负责拉起私有命名空间和 `veth` 链路。宿主机一侧看到的接口使用配置的 `tunDev` 名称，真正的同名 TUN 设备只存在于 `lf-clash-core` 里面；一个无 capability 的 root 观察服务通过固定操作读取私有监听和路由，就绪要求宿主和核心两侧的选路检查在共用的两秒截止内一起完成。
+[core-network.nix](../../system/config/network/proxy/core-network.nix) 负责拉起私有命名空间和 `veth` 链路。宿主机一侧看到的接口使用配置的 `tunDev` 名称，真正的同名 TUN 设备只存在于 `lf-mihomo-core` 里面；一个无 capability 的 root 观察服务通过固定操作读取私有监听和路由，就绪要求宿主和核心两侧的选路检查在共用的两秒截止内一起完成。
 
 `my.proxy.coreLink` 提供私有的 IPv4 `/30`、IPv6 `/64` 端点以及固定本地 MAC，建立拓扑和就绪检查都会拒绝与现有 LAN/VPN 地址或路由重叠。这样一来，就算 `veth` 掉了也不会把核心入口误转到物理局域网上；宿主主路由表没有可用路径时，核心传输查询也会直接失败，避免落进 TUN 表绕回自身。物理地址/路由变化或休眠唤醒时会自动刷新已授权的 helper/core，显式执行 `mihomo-on` 则会重建命名空间并掐断已有核心连接。
 
-宿主防火墙会双向复核核心传输：允许转发公网 TCP/UDP 和声明的 `localTargetCidrs`，同时限制危险目标、保留端口和外部明文 DNS。从核心 `veth` 进宿主的入站流量，只接受带 core-link conntrack 标记的已跟踪回包，拒绝核心向宿主私网或公网监听发起的新连接。这是一道传输边界，而不是按工作负载细分业务目标；localhost 兼容和 GUI 通道都走[独立 Unix relay](proxy_CN.md#组件与身份)，不会把宿主 INET/netlink 描述符传进核心。
+宿主防火墙会双向复核核心传输：允许转发公网 TCP/UDP 和声明的 `localTargetCidrs`，同时限制危险目标、保留端口和外部明文 DNS。从核心 `veth` 进宿主的入站流量，只接受带 core-link conntrack 标记的已跟踪回包，拒绝核心向宿主私网或公网监听发起的新连接。这是一道传输边界，而不是按工作负载细分业务目标；localhost 兼容和 WebUI 通道都走[独立 Unix relay](proxy_CN.md#组件与身份)，不会把宿主 INET/netlink 描述符传进核心。
 
 ## 模式与执行
 
@@ -52,7 +52,7 @@ Mihomo 在自己的命名空间里会给 socket 打上 `6666` / `0x1a0a` 的 mar
 | **B** / `proxy` | 代理意图、已授权核心、所需 TUN 选路和健康证明均成立 | 代理、明确例外或丢弃 | 受管 fake-IP，配置 WireGuard 出口时返回已验证真实地址 |
 | **C** / `blocked` | 已请求代理但未就绪、崩溃或不健康 | 除恢复与链路基础设施外阻断 | Unbound（外部 DoT 被切断，符合缓存条件的答案继续返回） |
 
-`proxy-mode` 遵循 root 写入的单次开机意图。关掉 GUI 会保留代理意图，因此在代理意图下如果核心停了或崩了，宿主机就会掉进 **C**；要回 **A** 请跑 `mihomo-off`，想在 **C** 里拉取所选来源请看[恢复已登记来源](operations_CN.md#恢复已登记来源)。光打开 GUI 绝不会授权 `A → B`。如果设了 `my.proxy.bootMode="proxy"`（默认 `"direct"`），系统会在物理网络起来前就先装上 **C** 等着 **B**。
+`proxy-mode` 遵循 root 写入的单次开机意图。关闭 WebUI 会保留代理意图，因此在代理意图下如果核心停了或崩了，宿主机就会掉进 **C**；要回 **A** 请跑 `mihomo-off`，想在 **C** 里拉取所选来源请看[恢复已登记来源](operations_CN.md#恢复已登记来源)。光打开 WebUI 绝不会授权 `A → B`。如果设了 `my.proxy.bootMode="proxy"`（默认 `"direct"`），系统会在物理网络起来前就先装上 **C** 等着 **B**。
 
 DNS 传输由另一个独立选项控制：`my.proxy.dnsEncryption="strict"` 会禁掉 **A** 下的公网明文恢复和运行时 override，但保留已批准的 split DNS 和 MagicDNS；默认的 `"opportunistic"` 则保留门户恢复能力。两种模式下 `dnsmasq` 和核心都共用同一份域名过滤数据，覆盖代理目标检查（见 [DNS 各路径的责任](dns_CN.md#各路径的责任)）。至于 `unenforced`，它不是另一种保护模式，而是错误状态——代表预期的内核策略没能确认或修复，使用共用就绪检查的应用会直接拒绝它。
 

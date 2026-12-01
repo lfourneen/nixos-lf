@@ -381,7 +381,7 @@ p { line-height: 1.65; }
   text-decoration: none;
   font-size: 1.53rem;
   font-weight: 850;
-  letter-spacing: .035em;
+  letter-spacing: .12em;
 }
 .identity-period { color: var(--accent); }
 .identity-mark {
@@ -821,7 +821,7 @@ dialog p { margin: .42rem 0 .95rem; color: var(--dialog-ink); font-size: .88rem;
 dialog input + div, dialog input + label { margin-top: .68rem; }
 .dialog-actions { display: flex; align-items: center; justify-content: flex-end; gap: .55rem; margin-top: 1.1rem; }
 
-body:not([data-session="active"]) .rail nav a[data-view="settings"] { display: none; }
+body:not([data-session="active"]) .rail nav { display: none; }
 
 .boot {
   position: fixed;

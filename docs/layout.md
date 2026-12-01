@@ -9,10 +9,10 @@ System services and policy live under `system/`, while Home Manager modules unde
 | Directory | Responsibility |
 |---|---|
 | [`system/config/network/`](../system/config/network) | Network declarations and their runtime helpers, imported through `default.nix` |
-| [`system/programs/mihomo/`](../system/programs/clash) | Managed Mihomo package, systemd service, source broker, and local WebUI |
+| [`system/programs/mihomo/`](../system/programs/mihomo) | Managed Mihomo package, systemd service, source broker, and local WebUI |
 | [`system/programs/gost/`](../system/programs/gost) | Gost packaging, HTTP patch, and relay service |
 | [`system/programs/hermes/`](../system/programs/hermes) | Agent configuration, `hermes-skills/`, mail CLI, and restricted rootless Docker integration |
-| [`home/config/mihomo/`](../home/config/clash) | User refresh notifications and terminal status rendering |
+| [`home/config/mihomo/`](../home/config/mihomo) | User refresh notifications and terminal status rendering |
 | [`home/programs/brush.nix`](../home/programs/brush.nix) | Desktop user's interactive Brush commands and environment |
 | [`home/programs/firefox/`](../home/programs/firefox) | Managed browser preferences, launcher, and desktop sandbox |
 | [`system/programs/systemd/`](../system/programs/systemd) | Global journald and coredump settings |
@@ -47,7 +47,7 @@ Gost keeps its own `patches/`, `src/`, and `tests/` inside `system/programs/gost
 | Directory | Scope |
 |---|---|
 | [`tests/network/`](../tests/network) | Proxy, DNS, firewall, guest, identity, Tailscale, time, integration, unit, and maintenance checks |
-| [`tests/home/clash/`](../tests/home/clash) | Subscription refresh notifications |
+| [`tests/home/mihomo/`](../tests/home/mihomo) | Subscription refresh notifications |
 | [`tests/home/firefox/`](../tests/home/firefox) | Browser policy, runtime, sandbox, and ECH fixtures |
 | [`tests/deployment/`](../tests/deployment) | Deployment-copy checks |
 

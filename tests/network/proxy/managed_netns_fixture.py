@@ -250,7 +250,7 @@ def refresh():
                              '+time=1', '+tries=1', '@127.0.0.1', '-p', '1056',
                              'source.fixture.example', 'A'], capture_output=True, timeout=5)
     assert denied.returncode != 0, 'desktop borrowed source-worker DNS access'
-    run('systemctl', 'start', 'clash-source-refresh.service')
+    run('systemctl', 'start', 'mihomo-source-refresh.service')
     wait(ready, 90)
     assert Path('/var/lib/mihomo-source/selected').resolve().name == 'one'
     print('B fake-IP answers cannot poison source fetch or node pinning; source DNS stays UID-scoped')
@@ -260,7 +260,7 @@ def browser_request(allowed=True):
     connection = http.client.HTTPConnection('localhost', timeout=6)
     connection.sock = socket.socket(socket.AF_UNIX)
     connection.sock.settimeout(6)
-    connection.sock.connect('/run/clash-strict/proxy.sock')
+    connection.sock.connect('/run/mihomo-strict/proxy.sock')
     try:
         connection.request('GET', 'http://node.fixture.example:8080/')
         result = connection.getresponse()
@@ -294,7 +294,7 @@ def recover():
     context = ssl.create_default_context(cafile=str(Path(SETTINGS['tls']) / 'ca.pem'))
     client = socket.socket(socket.AF_UNIX)
     client.settimeout(6)
-    client.connect('/run/clash-strict/proxy.sock')
+    client.connect('/run/mihomo-strict/proxy.sock')
     client.sendall(b'CONNECT source.fixture.example:443 HTTP/1.1\r\nHost: source.fixture.example:443\r\n\r\n')
     with http.client.HTTPResponse(client, method='CONNECT') as reply:
         reply.begin()
@@ -344,7 +344,7 @@ def recover():
     blocked = Path('/run/managed-source-block')
     blocked.touch()
     try:
-        run('systemctl', 'start', 'clash-source-refresh.service')
+        run('systemctl', 'start', 'mihomo-source-refresh.service')
         advance_refresh_window(state, stage)
         wait(lambda: json.loads((state / 'profile-refresh.json').read_text()).get('result') == 'fallback', 150)
         wait(ready, 90)
@@ -363,7 +363,7 @@ def recover():
         wait(lambda: state_is('direct'))
         assert not (state / 'authorized-config').exists()
         assert not (state / 'config-digest').exists()
-        assert Path('/run/clash-verge-rev/effective').is_symlink()
+        assert Path('/run/mihomo-core/effective').is_symlink()
         for family, target in ((4, '1.1.1.1'), (6, '2606:4700:4700::1111')):
             for uid in (0, USER.pw_uid):
                 route = json.loads(run('ip', f'-{family}', '-j', 'route', 'get', target,
@@ -418,7 +418,7 @@ def recover():
         assert (state / 'authorized-config').read_text().strip() == baseline
         blocked.unlink()
         rotation_core = stage.core_pid(stage_settings)
-        run('systemctl', 'start', 'clash-source-refresh.service')
+        run('systemctl', 'start', 'mihomo-source-refresh.service')
         wait(lambda: json.loads((state / 'profile-refresh.json').read_text()).get('result') in
              ('verifying', 'accepted') and observed_core_pid(stage, stage_settings)
              not in (None, rotation_core), 90)
@@ -490,7 +490,7 @@ def strict():
     wait(lambda: Path('/run/managed-stream-ready').exists())
     client = socket.socket(socket.AF_UNIX)
     client.settimeout(6)
-    client.connect('/run/clash-strict/proxy.sock')
+    client.connect('/run/mihomo-strict/proxy.sock')
     client.sendall(b'CONNECT 203.0.113.10:18099 HTTP/1.1\r\nHost: 203.0.113.10:18099\r\n\r\n')
     header = b''
     while b'\r\n\r\n' not in header:
@@ -498,7 +498,7 @@ def strict():
     assert b' 200 ' in header, header
     client.sendall(b'hold')
     assert client.recv(4096) == b'ready'
-    pid = int(run('systemctl', 'show', '-p', 'MainPID', '--value', 'clash-strict.service').stdout)
+    pid = int(run('systemctl', 'show', '-p', 'MainPID', '--value', 'mihomo-strict.service').stdout)
     assert pid > 0 and receive_queue() == 0
     original = run('nft', '-s', 'list', 'chain', 'inet', 'lf_filter', 'lf_strict_reply_guard').stdout
 
@@ -517,14 +517,14 @@ def strict():
         assert not pending.exists()
         # The guard acquires the policy lock. Exercise it before freezing a
         # coordinator that might otherwise be stopped while holding that lock.
-        run('systemctl', 'start', 'clash-source-guard.service')
+        run('systemctl', 'start', 'mihomo-source-guard.service')
         assert not pending.exists(), 'an update activation guard must not enqueue another download'
         coordinator = int(run('systemctl', 'show', '-p', 'MainPID', '--value', 'proxy-mode.service').stdout)
         os.kill(coordinator, signal.SIGSTOP)
         source_status = Path('/var/lib/mihomo-source/selected/status.json')
         before_download = source_status.read_bytes()
         before_authority = Path('/run/proxy-mode/authorized-config').read_bytes()
-        run('systemctl', 'start', 'clash-source-refresh.service')
+        run('systemctl', 'start', 'mihomo-source-refresh.service')
         download = json.loads(Path('/run/proxy-mode/source-fetch.json').read_text())
         assert download['result'] == 'deferred' and download['reason'] == 'network protection active', download
         assert source_status.read_bytes() == before_download
@@ -565,13 +565,13 @@ def switch():
     wait(lambda: not any((state / name).exists() for name in (
         'profile-refresh-verifying.json', 'profile-refresh-restart.json',
         'profile-refresh-commit.json')), 90)
-    original = json.loads(Path('/run/clash-verge-rev/effective/source-manifest.json').read_text())
+    original = json.loads(Path('/run/mihomo-core/effective/source-manifest.json').read_text())
     assert original['source_id'] == 'one'
     requests = Path('/run/managed-source-requests')
     before = requests.read_text().splitlines()
     switched = json.loads(run(*desktop_request_arguments('source.use', id='two'), timeout=195).stdout)
     assert switched['ok'], switched
-    wait(lambda: json.loads(Path('/run/clash-verge-rev/effective/source-manifest.json').read_text())['source_id'] == 'two', 180)
+    wait(lambda: json.loads(Path('/run/mihomo-core/effective/source-manifest.json').read_text())['source_id'] == 'two', 180)
     wait(ready, 90)
     browser_request()
     assert Path('/var/lib/mihomo-source/selected').resolve().name == 'two'
@@ -612,7 +612,7 @@ def revoke():
         return next(item['set'] for item in json.loads(run(*lease).stdout)['nftables'] if 'set' in item).get('elem', [])
     assert lease_elements(), 'B must hold kernel authorization before revocation'
 
-    run('systemctl', 'stop', 'clash-source-apply.path')
+    run('systemctl', 'stop', 'mihomo-source-apply.path')
     stage.atomic_record(state / 'source-apply.json', dict(binding=dict(source_id=identity),
         at=time.time()), mode=0o600)
     hold = Path('/run/managed-revocation-hold')
@@ -646,7 +646,7 @@ def revoke():
     assert process.returncode != 0, (output, error)
     assert not (root / 'sources' / identity).exists()
 
-    run('systemctl', 'start', 'clash-source-apply.path')
+    run('systemctl', 'start', 'mihomo-source-apply.path')
     start = subprocess.run(['systemctl', 'start', 'mihomo.service'], capture_output=True, timeout=45)
     assert start.returncode != 0
     assert observed_core_pid(stage, settings) is None

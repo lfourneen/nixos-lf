@@ -438,7 +438,7 @@ def proxy():
             ('nft', '-a', 'list', 'chain', 'inet', 'lf_filter', 'lf_guest_host_0'),
             ('ip', 'rule'),
             ('ip', 'route', 'show', 'table', '100'),
-            ('journalctl', '-u', 'clash-verge', '--no-pager', '-n', '80'),
+            ('journalctl', '-u', 'mihomo', '--no-pager', '-n', '80'),
             ('ss', '-tnp'),
         ):
             try:

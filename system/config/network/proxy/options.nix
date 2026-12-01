@@ -82,7 +82,7 @@ in
   options.my.proxy.controlledSources = lib.mkOption {
     type = lib.types.bool;
     default = false;
-    description = "Accept only root-registered, controlled subscription generations; ignore GUI candidates. Register privately using clash-source before enabling proxy intent.";
+    description = "Accept only root-registered, controlled subscription generations. Register privately using mihomo-source before enabling proxy intent.";
   };
 
   options.my.proxy.startupRecoveryFetch = lib.mkEnableOption ''
@@ -222,7 +222,7 @@ in
   options.my.proxy.remoteOnlyCatchAll = lib.mkOption {
     type = lib.types.bool;
     default = false;
-    description = "Remove non-proxy members from the final catch-all group and its referenced groups in the GUI Merge script. Explicit DIRECT rules remain unchanged. Empty or cyclic catch-all groups are refused; dynamic provider routing still requires the offline audit to establish its route.";
+    description = "Remove non-proxy members from the final catch-all group and its referenced groups in the controlled-source renderer. Explicit DIRECT rules remain unchanged. Empty or cyclic catch-all groups are refused; dynamic provider routing still requires the offline audit to establish its route.";
   };
 
   options.my.proxy.subscriptionAudit = lib.mkOption {
@@ -436,8 +436,8 @@ in
   };
 
   # Split-routing checks embed these names, so GEOIP,CN would send them direct
-  # and expose the real client address. The controlled renderer and the GUI
-  # Merge template prepend them with the subscription's catch-all group.
+  # and expose the real client address. The controlled renderer prepends them
+  # with the subscription's catch-all group.
   options.my.proxy.probeDomains = lib.mkOption {
     type = lib.types.listOf (lib.types.strMatching "[a-zA-Z0-9][a-zA-Z0-9.-]*[a-zA-Z0-9]");
     default = import ./probe-domains.nix;
@@ -451,23 +451,23 @@ in
   };
 
   # Single source of truth for the TUN interface name; the firewall rules and
-  # the clash Merge template both read it, so a GUI rename can't silently break
-  # the input-chain accept or the reverse-default-deny exception.
+  # the managed profile renderer both read it, so an unmanaged rename cannot
+  # silently break the input-chain accept or the reverse-default-deny exception.
   options.my.proxy.tunDev = lib.mkOption {
     type = lib.types.str;
     default = config.my.machine.tunDevice;
-    description = "Clash TUN interface name; firewall rules and the home-side clash Merge template read this via osConfig.";
+    description = "Mihomo TUN interface name; firewall rules and the managed profile read this via osConfig.";
   };
 
-  # Single source of truth for the fake-ip pool. The home-side clash Merge
-  # template writes it into `dns.fake-ip-range` while TUN mode is on, and
-  # nftables-verify checks that the client resolver answers inside it. Only
-  # meaningful with tunMode: outside a TUN nothing maps a fake address back to
-  # its domain, so the template stays redir-host when tunMode is false.
+  # Single source of truth for the fake-ip pool. The managed profile writes it
+  # into `dns.fake-ip-range` while TUN mode is on, and nftables-verify checks
+  # that the client resolver answers inside it. Only meaningful with tunMode:
+  # outside a TUN nothing maps a fake address back to its domain, so the profile
+  # stays redir-host when tunMode is false.
   options.my.proxy.fakeIpRange = lib.mkOption {
     type = lib.types.str;
     default = "198.18.0.1/16";
-    description = "Clash fake-ip pool (RFC 2544 benchmarking range); used with tunMode and asserted by nftables-verify.";
+    description = "Mihomo fake-ip pool (RFC 2544 benchmarking range); used with tunMode and asserted by nftables-verify.";
   };
 
   # Network form of the same pool. The Mode-C guard lets root reach it (the TUN
@@ -481,7 +481,7 @@ in
   };
 
   # The name proxy-mode's TUN self-test resolves. It must receive a fake-ip
-  # answer, so it must not be caught by the Merge template's fake-ip-filter; the
+  # answer, so it must not be caught by the managed profile's fake-ip-filter; the
   # home side asserts that at build time (a filtered name would break the TUN
   # layer of the health gate and lock the host in Mode C).
   options.my.proxy.tunProbeNames = lib.mkOption {

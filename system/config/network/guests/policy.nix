@@ -210,7 +210,7 @@ in
     subGidRanges = lib.mapAttrs (_: u: u.subGidRanges or [ ]) config.users.users;
     groups = lib.mapAttrs (_: g: g.gid) config.users.groups;
     protectedUsers = lib.unique [
-      "root" "nobody" m.desktopUser "clash-core" "clash-validate" "clash-loopback"
+      "root" "nobody" m.desktopUser "mihomo-core" "mihomo-validate" "mihomo-loopback"
       "gost" "dnsmasq" "unbound" "unbound-infrastructure" "socket-guest-dns"
       "chrony" "systemd-resolve" "dhcpcd"
     ];

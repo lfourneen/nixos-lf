@@ -9,10 +9,10 @@
 | 目录 | 职责 |
 |---|---|
 | [`system/config/network/`](../../system/config/network) | 网络声明与配套运行脚本，以 `default.nix` 为入口 |
-| [`system/programs/mihomo/`](../../system/programs/clash) | 受管 Mihomo、systemd 服务、来源 broker 与本机 WebUI |
+| [`system/programs/mihomo/`](../../system/programs/mihomo) | 受管 Mihomo、systemd 服务、来源 broker 与本机 WebUI |
 | [`system/programs/gost/`](../../system/programs/gost) | Gost 打包、HTTP 补丁与 relay 服务 |
 | [`system/programs/hermes/`](../../system/programs/hermes) | Agent 配置、`hermes-skills/`、邮件 CLI 与受限 rootless Docker 集成 |
-| [`home/config/mihomo/`](../../home/config/clash) | 刷新通知与终端状态显示 |
+| [`home/config/mihomo/`](../../home/config/mihomo) | 刷新通知与终端状态显示 |
 | [`home/programs/brush.nix`](../../home/programs/brush.nix) | 桌面用户的交互式 Brush 命令和环境变量 |
 | [`home/programs/firefox/`](../../home/programs/firefox) | 受管浏览器偏好、启动器和桌面沙箱 |
 | [`system/programs/systemd/`](../../system/programs/systemd) | journald 与 coredump 全局设置 |
@@ -47,7 +47,7 @@ Gost 在自己的程序目录内按 `patches/`、`src/` 和 `tests/` 组织代�
 | 目录 | 范围 |
 |---|---|
 | [`tests/network/`](../../tests/network) | 代理、DNS、防火墙、访客、身份、Tailscale、时间、集成、单元和维护检查 |
-| [`tests/home/clash/`](../../tests/home/clash) | 订阅刷新通知 |
+| [`tests/home/mihomo/`](../../tests/home/mihomo) | 订阅刷新通知 |
 | [`tests/home/firefox/`](../../tests/home/firefox) | 浏览器策略、运行时、沙箱和 ECH fixture |
 | [`tests/deployment/`](../../tests/deployment) | 部署复制检查 |
 

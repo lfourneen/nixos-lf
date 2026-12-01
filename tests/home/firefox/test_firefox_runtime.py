@@ -45,11 +45,11 @@ assert Path(isolated_settings["identity"]["downloads"]).parent == Path(settings[
 assert isolated_settings["portal"]["downloads"] == settings["downloads"]
 assert all("hiddenDownloads" not in isolated for isolated in isolated_settings.values())
 assert manifest["prefs"]["browser.download.dir"] == settings["downloads"]
-assert root_health["socket"] == "/run/clash-verge-rev/core/mihomo.sock"
+assert root_health["socket"] == "/run/mihomo-core/core/mihomo.sock"
 assert root_health["snapshot_required"] is True
 assert root_health["digest_file"] == "/run/proxy-mode/config-digest"
 assert root_health["authorization_file"] == "/run/proxy-mode/authorized-config"
-assert root_health["effective_directory"] == "/run/clash-verge-rev/effective"
+assert root_health["effective_directory"] == "/run/mihomo-core/effective"
 spec = importlib.util.spec_from_file_location("guard", os.environ["FIREFOX_GUARD"])
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)

@@ -14,9 +14,9 @@
       type = lib.types.str;
       default = "lfour";
       description = ''
-        Desktop login user. Its runtime holds the unprivileged GUI forwarder
+        Desktop login user. Its runtime holds the unprivileged desktop controller forwarder
         socket under /run/user/<uid>/. Supervisors use and watch the real core
-        control socket under /run/clash-verge-rev/core/.
+        control socket under /run/mihomo-core/core/.
       '';
     };
 
@@ -55,7 +55,7 @@
     # Packet mark mihomo sets on its own outbound sockets (its `routing-mark`).
     # The kill switch exempts the proxy core by this mark instead of by uid 0, so
     # unmarked root traffic is dropped/redirected like everything else. Pinned in
-    # the Clash merge template so the two cannot drift apart.
+    # the Mihomo merge template so the two cannot drift apart.
     mihomoMark = lib.mkOption {
       type = lib.types.int;
       default = 6666;
@@ -63,17 +63,17 @@
     };
 
     uids = {
-      clashFetch = lib.mkOption { type = lib.types.int; default = 981; };
-      clashRecoveryDns = lib.mkOption { type = lib.types.int; default = 980; };
-      clashCore = lib.mkOption { type = lib.types.int; default = 982; };
-      clashValidate = lib.mkOption { type = lib.types.int; default = 1197; };
+      mihomoFetch = lib.mkOption { type = lib.types.int; default = 981; };
+      mihomoRecoveryDns = lib.mkOption { type = lib.types.int; default = 980; };
+      mihomoCore = lib.mkOption { type = lib.types.int; default = 982; };
+      mihomoValidate = lib.mkOption { type = lib.types.int; default = 1197; };
       unbound = lib.mkOption { type = lib.types.int; default = 983; };
       unboundInfrastructure = lib.mkOption { type = lib.types.int; default = 979; };
       dnsmasq = lib.mkOption { type = lib.types.int; default = 985; };
       socketGuestDns = lib.mkOption { type = lib.types.int; default = 978; };
       dhcpcd = lib.mkOption { type = lib.types.int; default = 986; };
       gost = lib.mkOption { type = lib.types.int; default = 987; };
-      clashLoopback = lib.mkOption { type = lib.types.int; default = 1199; };
+      mihomoLoopback = lib.mkOption { type = lib.types.int; default = 1199; };
       hermesContainers = lib.mkOption { type = lib.types.int; default = 1200; };
       hermesTime = lib.mkOption { type = lib.types.int; default = 1201; };
     };
@@ -147,7 +147,7 @@
     waydroidSubnet = lib.mkOption { type = lib.types.str; default = "192.168.240.0/24"; };
     magicDns = lib.mkOption { type = lib.types.str; default = "100.100.100.100"; };
 
-    # Encrypted fallback resolver (DoT) used while Clash is down.
+    # Encrypted fallback resolver (DoT) used while Mihomo is down.
     dotUpstreams = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ "101.226.4.6" "218.30.118.6" "123.125.81.6" ];

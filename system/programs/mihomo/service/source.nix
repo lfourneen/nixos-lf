@@ -14,15 +14,15 @@ let
     remote_only_catchall = p.remoteOnlyCatchAll;
   };
 
-  recoveryDns = pkgs.writeText "clash-source-recovery-dns.conf" ''
+  recoveryDns = pkgs.writeText "mihomo-source-recovery-dns.conf" ''
     server:
       interface: 127.0.0.1@${toString m.ports.sourceRecoveryDns}
       username: ""
       chroot: ""
-      directory: /var/lib/clash-source-recovery-dns
+      directory: /var/lib/mihomo-source-recovery-dns
       pidfile: ""
       use-syslog: no
-      auto-trust-anchor-file: /var/lib/clash-source-recovery-dns/root.key
+      auto-trust-anchor-file: /var/lib/mihomo-source-recovery-dns/root.key
       tls-cert-bundle: "${config.security.pki.caBundle}"
       ignore-cd-flag: yes
       harden-dnssec-stripped: yes
@@ -65,8 +65,8 @@ let
       nft = "${pkgs.nftables}/bin/nft";
       ip = "${pkgs.iproute2}/bin/ip";
       systemctl = "${pkgs.systemd}/bin/systemctl";
-      uid = m.uids.clashFetch;
-      dns_uid = m.uids.clashRecoveryDns;
+      uid = m.uids.mihomoFetch;
+      dns_uid = m.uids.mihomoRecoveryDns;
       ipv6 = config.networking.enableIPv6;
       uplinks = [ m.wired.name m.wireless.name ];
       dot_port = m.ports.dot;
@@ -92,8 +92,8 @@ let
 
   downloadService = request: {
     description = "Fetch registered subscription and immutable provider generation";
-    after = [ "mihomo-source-migration.service" "proxy-mode.service" "network-online.target" "socket-guest-dns.service" ];
-    requires = [ "mihomo-source-migration.service" ];
+    after = [ "proxy-mode.service" "network-online.target" "socket-guest-dns.service" ];
+    requires = [ "proxy-mode.service" ];
     wants = [ "network-online.target" "socket-guest-dns.service" ];
     environment.LF_MANAGED_PROXY_POLICY = p.activeManagedPolicy;
     serviceConfig = {
@@ -107,7 +107,7 @@ let
       ReadWritePaths = [ p.sourceRoot "/run/proxy-mode" ];
 
       # The download worker drops all capabilities and supplementary groups.
-      SupplementaryGroups = [ "clash-core" ];
+      SupplementaryGroups = [ "mihomo-core" ];
       CapabilityBoundingSet = [ "CAP_DAC_READ_SEARCH" "CAP_SETUID" "CAP_SETGID" "CAP_SETPCAP" ];
       RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
       TimeoutStartSec = "210s";
@@ -147,27 +147,27 @@ in
     my.proxy.sourceRendererSettings = rendererSettings;
     my.proxy.sourceCommand = "${command}/bin/mihomo-source-admin";
   } (lib.mkIf p.controlledSources {
-    users.groups.clash-fetch = {};
-    users.users.clash-fetch = {
+    users.groups.mihomo-fetch = {};
+    users.users.mihomo-fetch = {
       isSystemUser = true;
-      group = "clash-fetch";
-      uid = config.my.machine.uids.clashFetch;
+      group = "mihomo-fetch";
+      uid = config.my.machine.uids.mihomoFetch;
     };
 
-    users.groups.clash-recovery-dns = lib.mkIf p.runtimeRouting {};
-    users.users.clash-recovery-dns = lib.mkIf p.runtimeRouting {
+    users.groups.mihomo-recovery-dns = lib.mkIf p.runtimeRouting {};
+    users.users.mihomo-recovery-dns = lib.mkIf p.runtimeRouting {
       isSystemUser = true;
-      group = "clash-recovery-dns";
-      uid = m.uids.clashRecoveryDns;
+      group = "mihomo-recovery-dns";
+      uid = m.uids.mihomoRecoveryDns;
     };
 
     assertions = [{
-      assertion = config.my.machine.uids.clashFetch > 0
-        && lib.count (u: u.uid == config.my.machine.uids.clashFetch) (lib.attrValues config.users.users) == 1;
-      message = "Controlled source downloads require a dedicated fixed clash-fetch UID.";
+      assertion = config.my.machine.uids.mihomoFetch > 0
+        && lib.count (u: u.uid == config.my.machine.uids.mihomoFetch) (lib.attrValues config.users.users) == 1;
+      message = "Controlled source downloads require a dedicated fixed mihomo-fetch UID.";
     }] ++ lib.optional p.runtimeRouting {
-      assertion = m.uids.clashRecoveryDns > 0 && m.ports.dot != 443
-        && lib.count (u: u.uid == m.uids.clashRecoveryDns) (lib.attrValues config.users.users) == 1;
+      assertion = m.uids.mihomoRecoveryDns > 0 && m.ports.dot != 443
+        && lib.count (u: u.uid == m.uids.mihomoRecoveryDns) (lib.attrValues config.users.users) == 1;
       message = "Source recovery needs a dedicated resolver UID and a DoT port distinct from HTTPS.";
     };
 
@@ -177,42 +177,22 @@ in
     '') ];
 
     systemd.tmpfiles.rules = [ "d ${p.sourceRoot} 0700 root root -" ];
-    systemd.services.mihomo-source-migration = {
-      description = "Copy and validate the local source registry for Mihomo";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "systemd-tmpfiles-setup.service" ];
-      before = [ p.coreUnit ];
-      unitConfig.RequiresMountsFor = [ p.sourceRoot "/var/lib/clash-source" ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStart = "${p.sourceCommand} migrate-store /var/lib/clash-source";
-        UMask = "0077";
-        ProtectSystem = "strict";
-        ProtectHome = true;
-        NoNewPrivileges = true;
-        PrivateTmp = true;
-        ReadWritePaths = [ p.sourceRoot ];
-        RestrictAddressFamilies = [ "AF_UNIX" ];
-        TimeoutStartSec = "180s";
-      };
-    };
 
-    systemd.services.clash-source-recovery-dns = lib.mkIf p.runtimeRouting {
+    systemd.services.mihomo-source-recovery-dns = lib.mkIf p.runtimeRouting {
       description = "DNSSEC validator for registered source recovery";
       after = [ "nftables.service" ];
       preStart = ''
-        if [ ! -s /var/lib/clash-source-recovery-dns/root.key ]; then
-          ${pkgs.coreutils}/bin/install -m 0600 ${pkgs.dns-root-data}/root.key /var/lib/clash-source-recovery-dns/root.key
+        if [ ! -s /var/lib/mihomo-source-recovery-dns/root.key ]; then
+          ${pkgs.coreutils}/bin/install -m 0600 ${pkgs.dns-root-data}/root.key /var/lib/mihomo-source-recovery-dns/root.key
         fi
         ${config.services.unbound.package}/bin/unbound-checkconf ${recoveryDns}
       '';
       serviceConfig = {
         Type = "notify";
         ExecStart = "${config.services.unbound.package}/bin/unbound -d -c ${recoveryDns}";
-        User = "clash-recovery-dns";
-        Group = "clash-recovery-dns";
-        StateDirectory = "clash-source-recovery-dns";
+        User = "mihomo-recovery-dns";
+        Group = "mihomo-recovery-dns";
+        StateDirectory = "mihomo-source-recovery-dns";
         StateDirectoryMode = "0700";
         RuntimeMaxSec = 60;
         CapabilityBoundingSet = "";
@@ -230,7 +210,7 @@ in
       };
     };
 
-    systemd.services.clash-source-recovery-revoke = lib.mkIf p.runtimeRouting {
+    systemd.services.mihomo-source-recovery-revoke = lib.mkIf p.runtimeRouting {
       description = "Revoke source recovery leases on uplink changes";
       unitConfig.ConditionPathExists = "/run/proxy-mode/source-recovery";
       serviceConfig = {
@@ -251,33 +231,33 @@ in
     # Keep network policy capabilities outside the download/parser service.
     # The caller holds operator.lock and waits for this fixed C transaction
     # before it can stop the currently authorized core.
-    systemd.services.clash-source-guard =
+    systemd.services.mihomo-source-guard =
       sourceGuardService "Revoke B before activating a checked source" "--request-proxy";
-    systemd.services.clash-source-revoke =
+    systemd.services.mihomo-source-revoke =
       sourceGuardService "Revoke B and the active snapshot authority" "--revoke-source";
 
-    systemd.services.clash-source-refresh = downloadService true;
-    systemd.services.clash-source-download = downloadService false;
+    systemd.services.mihomo-source-refresh = downloadService true;
+    systemd.services.mihomo-source-download = downloadService false;
 
-    systemd.paths.clash-source-download = {
+    systemd.paths.mihomo-source-download = {
       wantedBy = [ "multi-user.target" ];
       pathConfig.PathExists = "/run/proxy-mode/source-refresh-ready";
     };
-    systemd.paths.clash-source-apply = {
+    systemd.paths.mihomo-source-apply = {
       wantedBy = [ "multi-user.target" ];
       pathConfig.PathExists = "/run/proxy-mode/source-apply.json";
     };
 
-    systemd.services.clash-source-apply = {
+    systemd.services.mihomo-source-apply = {
       description = "Apply a downloaded subscription generation";
       environment.LF_MANAGED_PROXY_POLICY = p.activeManagedPolicy;
-      after = [ "mihomo-source-migration.service" ];
-      requires = [ "mihomo-source-migration.service" ];
+      after = [ "proxy-mode.service" ];
+      requires = [ "proxy-mode.service" ];
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = "${refreshCommand} apply ${stageSettings} ${p.coreLauncher} clash-source-guard.service /run/clash-source-check";
+        ExecStart = "${refreshCommand} apply ${stageSettings} ${p.coreLauncher} mihomo-source-guard.service /run/mihomo-source-check";
         UMask = "0077";
-        RuntimeDirectory = "clash-source-check";
+        RuntimeDirectory = "mihomo-source-check";
         RuntimeDirectoryMode = "0755";
         NoNewPrivileges = true;
         ProtectSystem = "strict";
@@ -288,7 +268,7 @@ in
           "/run/proxy-mode"
         ];
 
-        SupplementaryGroups = [ "clash-core" ];
+        SupplementaryGroups = [ "mihomo-core" ];
         CapabilityBoundingSet = [ "CAP_SETUID" "CAP_SETGID" "CAP_SETPCAP" ];
         RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK" ];
         TimeoutStartSec = "infinity";
@@ -297,7 +277,7 @@ in
       };
     };
 
-    systemd.services.clash-source-request = {
+    systemd.services.mihomo-source-request = {
       description = "Queue a subscription refresh";
       after = [ "proxy-mode.service" ];
       serviceConfig = {
@@ -312,10 +292,10 @@ in
       };
     };
 
-    systemd.services.clash-source-refresh-due = {
+    systemd.services.mihomo-source-refresh-due = {
       description = "Queue a scheduled refresh for the selected registered source";
-      after = [ "mihomo-source-migration.service" "proxy-mode.service" ];
-      requires = [ "mihomo-source-migration.service" ];
+      after = [ "proxy-mode.service" ];
+      requires = [ "proxy-mode.service" ];
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${command}/bin/mihomo-source-admin refresh-due";
@@ -330,10 +310,10 @@ in
       };
     };
 
-    systemd.timers.clash-source-refresh = {
+    systemd.timers.mihomo-source-refresh = {
       wantedBy = [ "timers.target" ];
       timerConfig = {
-        Unit = "clash-source-refresh-due.service";
+        Unit = "mihomo-source-refresh-due.service";
         OnBootSec = "2min";
         OnUnitActiveSec = "1min";
         AccuracySec = "10s";

@@ -28,8 +28,8 @@ pkgs.testers.runNixOSTest {
 
     start_all()
     machine.wait_for_unit("multi-user.target")
-    machine.wait_for_unit("clash-strict.socket")
-    machine.succeed("test -S /run/clash-strict/proxy.sock")
+    machine.wait_for_unit("mihomo-strict.socket")
+    machine.succeed("test -S /run/mihomo-strict/proxy.sock")
     machine.succeed("python3 -c " + shlex.quote(
         "from pathlib import Path; text=Path('${blocked}').read_text(); "
         "Path('/tmp/legacy-blocked.nft').write_text('\\n'.join(line for line in text.splitlines() "

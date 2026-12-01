@@ -132,8 +132,8 @@ def cancel_automatic(settings):
     state = Path(settings['state'])
     with queue_lock(state):
         for name in ('source-refresh-pending', 'source-refresh-ready', 'source-refresh-stable.json',
-                     'source-gui-request.json', 'source-apply.json', 'source-apply-status.json',
-                     'source-refresh-attempt.json', 'source-desktop-refresh.json'):
+                     'source-apply.json', 'source-apply-status.json',
+                     'source-refresh-attempt.json'):
             (state / name).unlink(missing_ok=True)
 
 
@@ -273,8 +273,8 @@ def check_candidate(settings, stage, validate):
             if baseline is not None:
                 copied_baseline = root / 'baseline'
                 stage.private_dir(copied_baseline, settings['core_gid'])
-                stage.write_private(copied_baseline / 'clash-verge.yaml',
-                    stage.read_input(baseline, 'clash-verge.yaml', os.geteuid()), settings['core_gid'])
+                stage.write_private(copied_baseline / 'mihomo.yaml',
+                    stage.read_input(baseline, 'mihomo.yaml', os.geteuid()), settings['core_gid'])
             phase = 'configuration invalid'
             validate(candidate)
             phase = 'snapshot mismatch'
@@ -416,7 +416,7 @@ def verify_selection(settings, stage, candidate, initial_mode, lock_operator):
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 env=dict(os.environ, LF_SOURCE_GENERATION=candidate))
         else:
-            settings = dict(settings, core_gid=grp.getgrnam('clash-core').gr_gid)
+            settings = dict(settings, core_gid=grp.getgrnam('mihomo-core').gr_gid)
             deadline = time.monotonic() + 90
             while True:
                 decision = restart_source(settings, stage, expected=candidate, lock_operator=lock_operator)
@@ -479,7 +479,7 @@ def main():
     elif action == 'apply':
         launcher, guard_service, check_directory = arguments
         settings.update(launcher=launcher, guard_service=guard_service, check_directory=check_directory,
-                        core_gid=grp.getgrnam('clash-core').gr_gid)
+                        core_gid=grp.getgrnam('mihomo-core').gr_gid)
         apply_queued(settings, stage)
     else:
         raise ValueError('unknown source refresh action')

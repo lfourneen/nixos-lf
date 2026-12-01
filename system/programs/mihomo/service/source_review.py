@@ -62,7 +62,7 @@ def compare(settings, source, private):
     _, filename = stage.source_input(stage_settings)
     candidate = Path(filename).parent
     if stage.source_directory(stage_settings) != source:
-        raise ReviewError('Source changed. Run clash-diff again.')
+        raise ReviewError('Source changed. Run mihomo-diff again.')
     try:
         approved = stage.approved_root(stage_settings, source)
         settled = json.loads(private(approved / 'settled.json'))
@@ -81,8 +81,8 @@ def compare(settings, source, private):
     record = stage.read_record(Path(stage_settings['state']) / 'profile-refresh.json')
     current_audit = record.get('digest') == candidate_id
     audit = (record.get('audit') or {}) if current_audit else {}
-    before = worker.load(private(baseline / 'clash-verge.yaml', 32 * 1024 * 1024))
-    after = worker.load(private(candidate / 'clash-verge.yaml', 32 * 1024 * 1024))
+    before = worker.load(private(baseline / 'mihomo.yaml', 32 * 1024 * 1024))
+    after = worker.load(private(candidate / 'mihomo.yaml', 32 * 1024 * 1024))
     changes, removed = node_changes(before, after)
     rules = list(difflib.unified_diff(before.get('rules') or [], after.get('rules') or [],
                                      fromfile='accepted', tofile='candidate', lineterm=''))
@@ -179,7 +179,7 @@ def mode_text(mode, intent):
 
 def main():
     settings_path = sys.argv[1]
-    parser = argparse.ArgumentParser(prog='clash-diff',
+    parser = argparse.ArgumentParser(prog='mihomo-diff',
         description='Read-only source comparison without authentication values or network mode changes.')
     parser.add_argument('--json', action='store_true', help='print structured output')
     args = parser.parse_args(sys.argv[2:])

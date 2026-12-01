@@ -110,7 +110,7 @@ class RoutingTests(unittest.TestCase):
         routing.atomic(self.state / 'routing.json', dict(record, routing_requested='proxy-only',
             routing_policy_digest=routing.sha(Path(self.settings['policies']['proxy-only']).read_bytes())))
         self.settings.update(topology={'core4': '10.255.253.2', 'core6': 'fd46:6c66:636f::2'},
-            interface='clash0', uplinks=['uplink'], guest_interfaces=[], guests=[], dhcp_uid=101, stage_tool='stage')
+            interface='mihomo0', uplinks=['uplink'], guest_interfaces=[], guests=[], dhcp_uid=101, stage_tool='stage')
         calls = []
 
         def firewall_call(settings, *args, **kwargs):
@@ -127,7 +127,7 @@ class RoutingTests(unittest.TestCase):
             effective.mkdir(parents=True)
             (effective / 'source-manifest.json').write_text(json.dumps({'policy':
                 routing.binding(self.settings)['routing_policy_digest']}))
-            (effective / 'clash-verge.yaml').write_text('proxies: [{server: 1.1.1.1, port: 443, type: vless}]')
+            (effective / 'mihomo.yaml').write_text('proxies: [{server: 1.1.1.1, port: 443, type: vless}]')
             (self.state / 'authorized-config').write_text('candidate')
             routing.enforce(self.settings, 'blocked')
             routing.enforce(self.settings, 'blocked')
@@ -142,7 +142,7 @@ class RoutingTests(unittest.TestCase):
         routing.atomic(self.state / 'routing.json', dict(record, routing_requested='proxy-only',
             routing_policy_digest=routing.sha(Path(self.settings['policies']['proxy-only']).read_bytes())))
         self.settings.update(topology={'core4': '10.255.253.2', 'core6': 'fd46:6c66:636f::2'},
-            interface='clash0', uplinks=['uplink'], guest_interfaces=[], guests=[], dhcp_uid=101)
+            interface='mihomo0', uplinks=['uplink'], guest_interfaces=[], guests=[], dhcp_uid=101)
         with patch.object(routing, 'endpoints', side_effect=ValueError('invalid snapshot')):
             blocked = routing.firewall(self.settings, 'blocked')
             self.assertNotIn('elements =', blocked)
@@ -375,7 +375,7 @@ class RoutingTests(unittest.TestCase):
         (directory / 'source-manifest.json').write_text(json.dumps(dict(policy='policy')))
         node = dict(server='1.1.1.1', port=443, type='trojan',
                     **{'lf-node-alternates': ['2606:4700:4700::1111']})
-        profile = directory / 'clash-verge.yaml'
+        profile = directory / 'mihomo.yaml'
         profile.write_text(json.dumps(dict(proxies=[node])))
         with patch.object(routing, 'module', return_value=SimpleNamespace(verify=Mock())):
             self.assertEqual(routing.endpoints(self.settings, record), [

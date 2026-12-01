@@ -501,7 +501,7 @@ let
       } ''
         export PYTHONDONTWRITEBYTECODE=1
         export LF_TEST_YQ=${pkgs.yq-go}/bin/yq
-        python3 ${./network/proxy/test_control.py} ${../system/programs/mihomo/service/clash-verge-stage.py} \
+        python3 ${./network/proxy/test_control.py} ${../system/programs/mihomo/service/mihomo-stage.py} \
           ${../system/config/network/proxy/health.py} ${../system/programs/mihomo/service/preflight.py}
         python3 ${./network/proxy/test_authorization.py} ${../system/config/network/proxy/authorization.py}
         python3 ${./network/proxy/test_desktop.py} ${./network/proxy/desktop.py}
@@ -532,29 +532,28 @@ let
         python3 ${./network/proxy/test_audit.py} ${../system/programs/mihomo/service/subscription_audit.py}
         python3 ${./network/proxy/test_subscription_check.py} ${../system/config/network/diagnostics/subscription_check.py}
         python3 ${./network/unit/test_state_views.py} ${../system/config/network/proxy/state.py}
-        python3 ${./home/clash/test_refresh_notify.py} ${../home/config/mihomo/refresh_notify.py}
+        python3 ${./home/mihomo/test_refresh_notify.py} ${../home/config/mihomo/refresh_notify.py}
         touch "$out"
       '';
 
       proxy-control-config = let
         c = self.nixosConfigurations.lfour.config;
         small = self.checks.${system}.proxy-control-vm.config.nodes.machine;
-        uid = c.my.machine.uids.clashCore;
-      in assert builtins.isInt uid && uid > 0 && c.users.users.clash-core.uid == uid;
+        uid = c.my.machine.uids.mihomoCore;
+      in assert builtins.isInt uid && uid > 0 && c.users.users.mihomo-core.uid == uid;
       assert pkgs.lib.count (u: u.uid == uid) (pkgs.lib.attrValues c.users.users) == 1;
-      assert small.users.users.clash-core.uid == uid;
+      assert small.users.users.mihomo-core.uid == uid;
       assert small.my.proxy.managedCore == strictRuntime.managedCore;
-      assert !(c.systemd.services ? clash-verge);
       assert c.my.proxy.managedCore.src == strictRuntime.managedCore.src;
       assert small.systemd.services.mihomo.serviceConfig.CapabilityBoundingSet
         == c.systemd.services.mihomo.serviceConfig.CapabilityBoundingSet;
-      assert c.systemd.services.mihomo.serviceConfig.NetworkNamespacePath == "/run/netns/lf-clash-core";
+      assert c.systemd.services.mihomo.serviceConfig.NetworkNamespacePath == "/run/netns/lf-mihomo-core";
       assert small.systemd.services.mihomo.serviceConfig.NetworkNamespacePath
         == c.systemd.services.mihomo.serviceConfig.NetworkNamespacePath;
-      assert c.systemd.services.clash-network-observer.serviceConfig.CapabilityBoundingSet == "";
-      assert c.systemd.services.clash-core-loopback.serviceConfig.User != "clash-core";
-      assert c.systemd.services.clash-core-loopback.serviceConfig.CapabilityBoundingSet == "";
-      assert c.systemd.services.clash-core-localhost.serviceConfig.NetworkNamespacePath
+      assert c.systemd.services.mihomo-network-observer.serviceConfig.CapabilityBoundingSet == "";
+      assert c.systemd.services.mihomo-core-loopback.serviceConfig.User != "mihomo-core";
+      assert c.systemd.services.mihomo-core-loopback.serviceConfig.CapabilityBoundingSet == "";
+      assert c.systemd.services.mihomo-core-localhost.serviceConfig.NetworkNamespacePath
         == c.systemd.services.mihomo.serviceConfig.NetworkNamespacePath;
 
       pkgs.runCommand "proxy-control-config" { nativeBuildInputs = [ pkgs.python3 ]; } ''
@@ -564,7 +563,7 @@ let
         settings = json.load(open(sys.argv[1]))
         for name in ('core', 'core-dns', 'core-mixed'):
             for listener in settings['groups'][name]:
-                if listener['cgroup'] in ('/system.slice/clash-dns-application.service', '/system.slice/clash-dns-infrastructure.service'):
+                if listener['cgroup'] in ('/system.slice/mihomo-dns-application.service', '/system.slice/mihomo-dns-infrastructure.service'):
                     assert listener['uids'] == [${toString c.users.users.unbound.uid}], listener
                     assert listener['namespace'] is True, listener
                     continue

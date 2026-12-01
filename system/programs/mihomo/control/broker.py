@@ -299,7 +299,7 @@ class SourceControl:
         return True
 
     def start_refresh(self):
-        subprocess.run([self.settings['systemctl'], 'start', '--no-block', 'clash-source-download.service'],
+        subprocess.run([self.settings['systemctl'], 'start', '--no-block', 'mihomo-source-download.service'],
                        check=True, timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def use(self, request):

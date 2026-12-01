@@ -131,7 +131,7 @@
         "UDP mappings retain the actual leaf and target, and recheck current inlet/port/grants on cached writes.",
         "Rule routing retains authorized domestic DIRECT; uniform routing and both real browser paths retain their distinct behavior.",
         "TCP retries only fully validated pinned candidates at the actual selected leaf, under one deadline; UDP retains its association target. Mutable node sources and certificate exceptions require explicit policy.",
-        "Runtime proxy-only retains exactly one approved fixed remote leaf for applications and both DNS roles. Root exit transactions close TCP/UDP flows and bind the selected node and exit epoch; GUI/fallback cannot substitute another leaf, and unsupported UDP/ICMP fails closed."
+        "Runtime proxy-only retains exactly one approved fixed remote leaf for applications and both DNS roles. Root exit transactions close TCP/UDP flows and bind the selected node and exit epoch; desktop/fallback cannot substitute another leaf, and unsupported UDP/ICMP fails closed."
       ]
     },
     "sing-tun": {
@@ -223,7 +223,7 @@
       ],
       "entrypoints": [
         "system/programs/mihomo/service/runtime.nix",
-        "system/programs/mihomo/service/clash-verge-stage.py",
+        "system/programs/mihomo/service/mihomo-stage.py",
         "system/config/network/proxy/routing.nix",
         "system/config/network/proxy/routing.py"
       ],
@@ -413,14 +413,14 @@
       "entrypoints": [
         "system/programs/mihomo/service/source_worker.py",
         "system/programs/mihomo/service/source_broker.py",
-        "system/programs/mihomo/service/clash-verge-stage.py",
+        "system/programs/mihomo/service/mihomo-stage.py",
         "system/programs/mihomo/service/source_refresh.py",
         "system/programs/mihomo/service/subscription_audit.py",
         "system/config/network/proxy/routing.nix",
         "system/config/network/proxy/routing.py"
       ],
       "invariants": [
-        "Only a root-registered source and deterministic conversion can publish controlled candidates; GUI files cannot authorize provenance.",
+        "Only a root-registered source and deterministic conversion can publish controlled candidates; unmanaged desktop files cannot authorize provenance.",
         "Provider contents and responses belong to immutable snapshots; settled authority persists across boots.",
         "Each registered source retains its own baseline and approvals. Desktop selection accepts only locally registered source IDs.",
         "Cross-origin credentials, private/translated targets, unsupported providers and structural audit findings fail closed.",

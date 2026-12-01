@@ -16,7 +16,7 @@ state = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(state)
 
 BOOT = '00000000-1111-2222-3333-444444444444'
-NORMALIZED = 'external-controller-unix: /run/clash-verge-rev/core/mihomo.sock\nmode: rule\n'
+NORMALIZED = 'external-controller-unix: /run/mihomo-core/core/mihomo.sock\nmode: rule\n'
 
 
 class StateTests(unittest.TestCase):
@@ -111,7 +111,7 @@ class StateTests(unittest.TestCase):
         overdue = state.auto_update(self.profiles, now=1000 + 86400 + 601, running=True)
         self.assertEqual(overdue['state'], 'overdue')
         closed = state.auto_update(self.profiles, now=now, running=False)
-        self.assertEqual(closed['state'], 'gui-closed')
+        self.assertEqual(closed['state'], 'profile-closed')
         self.profiles.write_text(
             'current: a\nitems:\n- {uid: a, type: remote, updated: 1000, '
             'option: {update_interval: 1440, allow_auto_update: false}}\n')
@@ -173,16 +173,16 @@ class StateTests(unittest.TestCase):
             self.assertEqual(state.source_fetch(self.root, now=1100).get('application'), expected)
 
     def test_profile_vs_runtime_digest_reconciliation(self):
-        (self.root / 'clash-verge.yaml').write_text(
-            NORMALIZED.replace('/run/clash-verge-rev/core/mihomo.sock', '/old.sock'))
+        (self.root / 'mihomo.yaml').write_text(
+            NORMALIZED.replace('/run/mihomo-core/core/mihomo.sock', '/old.sock'))
         digest = hashlib.sha256(NORMALIZED.encode()).hexdigest()
         (self.root / 'proxy-mode/effective-config.json').write_text(json.dumps(
             dict(boot_id=BOOT, yaml_digest=digest)))
         value = state.profile_vs_runtime(self.profiles, self.root)
         self.assertEqual((value['state'], value['runtime']), ('in sync', digest[:12]))
-        (self.root / 'clash-verge.yaml').write_text(NORMALIZED + 'log-level: debug\n')
+        (self.root / 'mihomo.yaml').write_text(NORMALIZED + 'log-level: debug\n')
         self.assertEqual(state.profile_vs_runtime(self.profiles, self.root)['state'], 'differs')
-        (self.root / 'clash-verge.yaml').write_text('mode: rule\n')
+        (self.root / 'mihomo.yaml').write_text('mode: rule\n')
         self.assertEqual(state.profile_vs_runtime(self.profiles, self.root)['state'], 'unknown')
 
     def test_malformed_profiles_are_unknown_without_parser_output(self):
@@ -205,7 +205,7 @@ class StateTests(unittest.TestCase):
 
     def test_runtime_digest_requires_matching_boot_and_preserves_crlf(self):
         text = NORMALIZED.replace('\n', '\r\n')
-        (self.root / 'clash-verge.yaml').write_bytes(text.encode())
+        (self.root / 'mihomo.yaml').write_bytes(text.encode())
         digest = hashlib.sha256(text.replace('mihomo.sock\r\n', 'mihomo.sock\n').encode()).hexdigest()
         record = dict(boot_id=BOOT, yaml_digest=digest)
         path = self.root / 'proxy-mode/effective-config.json'

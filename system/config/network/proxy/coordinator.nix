@@ -62,7 +62,7 @@ let
   coreMark = "0x" + lib.toLower (lib.fixedWidthString 8 "0" (lib.toHexString m.mihomoMark));
 
   # The TUN path is only required with tunMode; the plain HTTP-proxy model
-  # (tunMode=false) deliberately runs Clash without a TUN, so it must not be
+  # (tunMode=false) deliberately runs Mihomo without a TUN, so it must not be
   # blackholed for lacking one. With tunMode the TUN is mandatory.
   requireTun = config.my.proxy.tunMode;
 
@@ -104,13 +104,13 @@ let
     '';
   };
 
-  # The core runs as clash-core and owns its control socket outside the desktop
+  # The core runs as mihomo-core and owns its control socket outside the desktop
   # user's 0700 runtime directory. An unprivileged forwarder exposes the desktop
-  # /run/user/<uid>/mihomo/controller.sock path for the GUI, so the
+  # /run/user/<uid>/mihomo/controller.sock path for the WebUI, so the
   # supervisors watch the socket the core actually creates.
-  clashCoreUid = m.uids.clashCore;
-  coreUids = if config.my.proxy.managedCoreEnabled then [ clashCoreUid ] else [ 0 clashCoreUid ];
-  mihomoDir = "/run/clash-verge-rev/core";
+  mihomoCoreUid = m.uids.mihomoCore;
+  coreUids = if config.my.proxy.managedCoreEnabled then [ mihomoCoreUid ] else [ 0 mihomoCoreUid ];
+  mihomoDir = "/run/mihomo-core/core";
   mihomoSock = "${mihomoDir}/mihomo.sock";
   frontSock = "/run/user/${toString config.users.users.${config.my.machine.desktopUser}.uid}/mihomo/controller.sock";
 
@@ -125,8 +125,8 @@ let
 
   validatorListeners = lib.optionals config.my.proxy.localDnssec
     (map (value: value // { namespace = true; })
-      (dnsListeners "clash-dns-application" [ config.users.users.unbound.uid ] port.unbound
-       ++ dnsListeners "clash-dns-infrastructure" [ config.users.users.unbound.uid ] port.socketGuestDns
+      (dnsListeners "mihomo-dns-application" [ config.users.users.unbound.uid ] port.unbound
+       ++ dnsListeners "mihomo-dns-infrastructure" [ config.users.users.unbound.uid ] port.socketGuestDns
        ++ dnsListeners "mihomo" coreUids port.coreDnsTransport
        ++ dnsListeners "mihomo" coreUids port.coreDnsBootstrapTransport));
 
@@ -179,8 +179,8 @@ let
     curl = "${pkgs.curl}/bin/curl";
     dig = "${pkgs.dnsutils}/bin/dig";
     socket = mihomoSock;
-    snapshot_tool = "${../../../programs/mihomo/service/clash-verge-stage.py}";
-    effective_directory = "/run/clash-verge-rev/effective";
+    snapshot_tool = "${../../../programs/mihomo/service/mihomo-stage.py}";
+    effective_directory = "/run/mihomo-core/effective";
     snapshot_required = config.my.proxy.managedCoreEnabled;
     digest_file = "/run/proxy-mode/config-digest";
     authorization_file = "/run/proxy-mode/authorized-config";
@@ -288,13 +288,13 @@ let
         socket = frontSock;
       }));
 
-  # Single source of truth for "Clash is on": ../dns/upstream.nix calls the same script, so
+  # Single source of truth for "Mihomo is on": ../dns/upstream.nix calls the same script, so
   # the criterion cannot drift between the two supervisors.
-  isClashOn = pkgs.writeShellScript "is-clash-on" ''
+  isMihomoOn = pkgs.writeShellScript "is-mihomo-on" ''
     # Match the configured executable inside the systemd cgroup. Unit readiness
     # and controller/transport health are checked independently. The supervisors
     # only hold CAP_NET_ADMIN and CAP_DAC_READ_SEARCH, so /proc/<pid>/exe is not
-    # readable here: the core runs as clash-core and readlink would need
+    # readable here: the core runs as mihomo-core and readlink would need
     # CAP_SYS_PTRACE. Cgroup membership is root-controlled, so an exact argv
     # entry is sufficient and cannot be forged by an unprivileged process.
     # Matching the whole NUL-delimited argv also sees a wrapper that execs the
@@ -312,11 +312,11 @@ let
     exit 1
   '';
 
-  # One pass: decide the mode from the Clash/TUN/node state, then make nft match it.
+  # One pass: decide the mode from the Mihomo/TUN/node state, then make nft match it.
   modeScript = pkgs.writeShellScript "proxy-mode-sync" ''
     RULES=${rules}
     B_RULES=${blockedRules}
-    IS_CLASH_ON=${isClashOn}
+    IS_MIHOMO_ON=${isMihomoOn}
     CORE_ROUTES=${if config.my.proxy.coreNetns then config.my.proxy.coreNetworkCommand else "${pkgs.coreutils}/bin/true"}
     STATUS=/run/proxy-mode/status
     REASON=/run/proxy-mode/reason
@@ -375,7 +375,7 @@ let
     }
     # Publish before mode decisions or helper startup, outside the helper's
     # restricted /proc view. A missing identity must not be silently invented.
-    ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/clash-verge-stage.py} initialize-boot /run/proxy-mode || exit 1
+    ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/mihomo-stage.py} initialize-boot /run/proxy-mode || exit 1
     lock_state() { $FLOCK -x -w 10 9 || exit 1; }
     unlock_state() { forget_snapshot; $FLOCK -u 9; }
     read_intent() {
@@ -437,7 +437,7 @@ let
       ${pkgs.systemd}/bin/systemd-cat -t proxy-mode -p err ${pkgs.coreutils}/bin/echo "proxy-mode: $*" || true
     }
 
-    # Event-driven sleep: `proxy-net-wake.service` sends SIGWINCH when the Clash
+    # Event-driven sleep: `proxy-net-wake.service` sends SIGWINCH when the Mihomo
     # core appears or disappears, and a trapped SIGWINCH interrupts `wait`, so the
     # loop reacts at once instead of waiting out the backstop interval. SIGWINCH
     # (not SIGUSR1) because its default action is to be ignored: a wake that lands
@@ -489,7 +489,7 @@ let
     # Guest/VM refusal lives in proxymode_forward (both fragments fill it); an
     # emptied chain would silently drop the refusal, so probe its content too.
     forward_loaded() { $NFT list chain inet lf_filter proxymode_forward 2>/dev/null | $GREP -q 'counter'; }
-    # Percent-encode a Clash name for a URL path: a group/node name is profile
+    # Percent-encode a Mihomo name for a URL path: a group/node name is profile
     # data and may contain '/', '?', '#', '%' or a space, any of which would
     # otherwise make the request fail and be misread as a dead node.
     urlenc() { printf '%s' "$1" | $JQ -sRr @uri; }
@@ -532,7 +532,7 @@ let
     }
     trap remove_rules_snapshot EXIT
 
-    # A silent teardown failure leaves the user offline with Clash closed, so every
+    # A silent teardown failure leaves the user offline with Mihomo closed, so every
     # step is checked: absent tables are fine, a failed delete or flush is not.
     rules_off() {
       $NFT -f - <<'NFT_OFF'
@@ -591,7 +591,7 @@ NFT_OFF
       return 0
     }
     safety_mode() {
-      if $IS_CLASH_ON || [ "$(read_intent)" = proxy ] \
+      if $IS_MIHOMO_ON || [ "$(read_intent)" = proxy ] \
          || { [ "$(read_intent)" != direct ] && [ -f "$MARKER" ]; }; then
         echo blocked
       else
@@ -675,7 +675,7 @@ NFT_OFF
             stop_health; rm -f "$output"
             health_gate=interrupted; return 1
           fi
-          if ! $IS_CLASH_ON; then
+          if ! $IS_MIHOMO_ON; then
             stop_health; rm -f "$output"
             health_gate=core-gone; return 1
           fi
@@ -792,7 +792,7 @@ NFT_OFF
       local arp_before arp_after arp_ok=1
       if [ -n "''${ARP_SYNC:-}" ]; then arp_before=$("$ARP_SYNC" sync) || arp_ok=0; fi
 
-      if $IS_CLASH_ON; then
+      if $IS_MIHOMO_ON; then
         # Remember that the core ran this boot; the marker is what turns "core
         # vanished" into a block instead of a silent drop to Mode A.
         : > "$MARKER" 2>/dev/null || true
@@ -955,7 +955,7 @@ NFT_OFF
           fi
         else
           # Never record a mode that was not entered: `unenforced` is the state
-          # for "Clash is on, enforcement is not loaded".
+          # for "Mihomo is on, enforcement is not loaded".
           loud "could not apply the $want fragment; enforcement absent"
           mode=unenforced; reason="$want_reason"
         fi
@@ -982,12 +982,12 @@ NFT_OFF
       fi
 
       # Post-condition of the recorded mode; a mismatch keeps the user offline
-      # after closing Clash, so fail visibly through the verifier unit.
+      # after closing Mihomo, so fail visibly through the verifier unit.
       ok=1
       if [ "$mode" = "proxy" ] || [ "$mode" = "blocked" ]; then
         matches "$mode" || ok=0
       elif [ "$mode" = "unenforced" ]; then
-        # Always loud: Clash is on and our enforcement is not loaded.
+        # Always loud: Mihomo is on and our enforcement is not loaded.
         ok=0
       else
         rules_present && ok=0
@@ -1029,8 +1029,7 @@ NFT_OFF
         ) || true
       fi
       ${lib.optionalString config.my.proxy.controlledSources ''
-      if [ -f /run/proxy-mode/source-refresh-pending ] || [ -f /run/proxy-mode/source-gui-request.json ] \
-         || [ -f /run/proxy-mode/source-desktop-refresh.json ] \
+      if [ -f /run/proxy-mode/source-refresh-pending ] \
           || [ -f /run/proxy-mode/source-refresh-stable.json ]; then
         if [ "$ok" = 1 ]; then
           source_schedule
@@ -1064,11 +1063,11 @@ NFT_OFF
         if [ "$1" = --request-direct ]; then intent=direct; else intent=proxy; fi
         atomic_write "$INTENT" "$intent" || exit 1
         if [ "$intent" = direct ] && [ "$($CAT "$STATUS" 2>/dev/null)" = direct ] \
-           && ! $IS_CLASH_ON && matches direct; then
+           && ! $IS_MIHOMO_ON && matches direct; then
           unlock_state
           exit 0
         fi
-        # Arm C before starting/stopping the core. GUI/start failures leave the
+        # Arm C before starting/stopping the core. WebUI/start failures leave the
         # requested proxy state protected; off becomes A only after core exit.
         if ! load_complete blocked; then unlock_state; exit 1; fi
         mode=blocked; reason=request
@@ -1091,7 +1090,7 @@ NFT_OFF
         ;;
       --finish-direct)
         lock_state
-        if [ "$(read_intent)" != direct ] || $IS_CLASH_ON; then unlock_state; exit 1; fi
+        if [ "$(read_intent)" != direct ] || $IS_MIHOMO_ON; then unlock_state; exit 1; fi
         if [ "$($CAT "$STATUS" 2>/dev/null)" != direct ] || ! matches direct; then
           if ! load_complete direct; then unlock_state; exit 1; fi
           mode=direct; reason=""
@@ -1389,7 +1388,7 @@ NFT_OFF
             systemctl restart dnsmasq.service socket-guest-dns.service
             ${pkgs.systemd}/bin/resolvectl flush-caches
             transaction_step=namespace
-            systemctl restart clash-core-network.service
+            systemctl restart mihomo-core-network.service
             transaction_step=core
             systemctl start mihomo.service
             if [ "$recovery" = 1 ] && [ "$(cat /run/proxy-mode/config-digest)" != "$LF_SOURCE_GENERATION" ]; then
@@ -1481,13 +1480,13 @@ NFT_OFF
             ${modeScript} --request-proxy
             systemctl stop mihomo.service
             ${lib.optionalString config.my.proxy.managedCoreEnabled ''
-            ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/clash-verge-stage.py} clear-refresh \
+            ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/mihomo-stage.py} clear-refresh \
               ${config.my.proxy.stageSettings} ${lib.optionalString config.my.proxy.controlledSources "--keep-health-pin"}
             ''}
             exec 9>/run/proxy-mode/authorization.lock
             flock -x -w 30 9
             # Publish the boot identity before the sandboxed core starts.
-            ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/clash-verge-stage.py} initialize-boot /run/proxy-mode
+            ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/mihomo-stage.py} initialize-boot /run/proxy-mode
             ${lib.optionalString config.my.proxy.controlledSources ''
             # Only an explicit start requests a fetch. The source activation
             # guard also requests proxy intent and must not enqueue an update.
@@ -1501,12 +1500,12 @@ NFT_OFF
             ${lib.optionalString config.my.proxy.coreNetns ''
             # Rebuild the private topology after the old core has stopped. A
             # compromised namespace may damage itself, never host policy.
-            systemctl restart clash-core-network.service
+            systemctl restart mihomo-core-network.service
             ''}
             systemctl start mihomo.service
           else
             ${modeScript} --request-direct
-            if ! timeout 12 systemctl stop mihomo.service && ${isClashOn}; then
+            if ! timeout 12 systemctl stop mihomo.service && ${isMihomoOn}; then
               echo 'Mode A requested. The managed core is still stopping. See proxy-status.' >&2
               exit 1
             fi
@@ -1521,7 +1520,7 @@ NFT_OFF
             ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/source_refresh.py} cancel \
               ${config.my.proxy.stageSettings}
             ''}
-            ${pkgs.python3}/bin/python3 -c 'import importlib.util; s=importlib.util.spec_from_file_location("stage", "${../../../programs/mihomo/service/clash-verge-stage.py}"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.clear_refresh("/run/proxy-mode", "/run/clash-verge-rev", keep_health_pin=${if config.my.proxy.controlledSources then "True" else "False"})'
+            ${pkgs.python3}/bin/python3 -c 'import importlib.util; s=importlib.util.spec_from_file_location("stage", "${../../../programs/mihomo/service/mihomo-stage.py}"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.clear_refresh("/run/proxy-mode", "/run/mihomo-core", keep_health_pin=${if config.my.proxy.controlledSources then "True" else "False"})'
             flock -u 9
             if ! ${modeScript} --finish-direct; then
               echo 'Mode A requested, but the direct policy could not be confirmed. See proxy-status.' >&2
@@ -1571,14 +1570,14 @@ in
     type = lib.types.str;
     default = "";
     internal = true;
-    description = "nftables fragment applied while Clash runs and is healthy; filled in by network.nix.";
+    description = "nftables fragment applied while Mihomo runs and is healthy; filled in by network.nix.";
   };
 
   options.my.proxy.blockedModeRules = lib.mkOption {
     type = lib.types.str;
     default = "";
     internal = true;
-    description = "nftables fragment applied while Clash runs but is not the required TUN path or its node is down; filled in by network.nix.";
+    description = "nftables fragment applied while Mihomo runs but is not the required TUN path or its node is down; filled in by network.nix.";
   };
 
   options.my.proxy.expectedRules = lib.mkOption { type = lib.types.path; internal = true; };
@@ -1593,14 +1592,14 @@ in
   options.my.proxy.listenerSettings = lib.mkOption { type = lib.types.path; internal = true; };
   options.my.proxy.tunCheck = lib.mkOption { type = lib.types.path; internal = true; };
 
-  options.my.proxy.isClashOn = lib.mkOption {
+  options.my.proxy.isMihomoOn = lib.mkOption {
     type = lib.types.path;
     internal = true;
-    description = "Script that exits 0 when Clash is running; shared decision, do not duplicate.";
+    description = "Script that exits 0 when Mihomo is running; shared decision, do not duplicate.";
   };
 
   config = {
-    my.proxy.isClashOn = isClashOn;
+    my.proxy.isMihomoOn = isMihomoOn;
     my.proxy.expectedRules = expectedRules;
     my.proxy.rulesCheck = rulesCheck;
     my.proxy.modeScript = modeScript;
@@ -1626,7 +1625,7 @@ in
     # Enforcement follows boot-scoped operator intent and observed core state.
     # Only a deliberate off request clears a previously observed proxy session.
     systemd.services.proxy-mode = {
-      description = "Apply the proxy killswitch / redirect while Clash is on, blackholing a TUN-less or node-dead core";
+      description = "Apply the proxy killswitch / redirect while Mihomo is on, blackholing a TUN-less or node-dead core";
       after = [ "nftables.service" ];
 
       # Never claim `proxy` behind a firewall that is not there: a failed
@@ -1664,7 +1663,7 @@ in
         # Only nft needs NET_ADMIN; DAC_READ_SEARCH traverses the core's 0750
         # socket directory. Read-only cgroup/sysctl mounts permit all live
         # checks without granting write access. ProtectHome stays off so
-        # the operator CLI can remove the legacy GUI forward socket under
+        # the operator CLI can remove the old desktop forward socket under
         # /run/user/<uid>/ outside this unit's sandbox.
         NoNewPrivileges = true;
         CapabilityBoundingSet = [ "CAP_NET_ADMIN" "CAP_DAC_READ_SEARCH" ];
@@ -1758,7 +1757,7 @@ in
       };
     };
 
-    # A TUN link change (the GUI toggling TUN off/on, or the core recreating it)
+    # A TUN link change (the desktop toggling TUN off/on, or the core recreating it)
     # is a netlink event, not a filesystem one -- sysfs does not emit inotify, so
     # a systemd.path cannot see it. Watch rtnetlink and wake the same coordinator;
     # the 5 s backstop still covers anything missed.
@@ -1800,9 +1799,9 @@ in
     systemd.services.proxy-core-tun-watch = lib.mkIf config.my.proxy.coreNetns {
       description = "Wake supervision on core namespace TUN changes";
       wantedBy = [ "multi-user.target" ];
-      requires = [ "clash-core-network.service" ];
-      after = [ "clash-core-network.service" ];
-      bindsTo = [ "clash-core-network.service" ];
+      requires = [ "mihomo-core-network.service" ];
+      after = [ "mihomo-core-network.service" ];
+      bindsTo = [ "mihomo-core-network.service" ];
       serviceConfig = config.systemd.services.proxy-tun-watch.serviceConfig // {
         NetworkNamespacePath = config.my.proxy.coreTopology.namespacePath;
         CapabilityBoundingSet = "";
@@ -1814,9 +1813,9 @@ in
     # different times. SIGWINCH only interrupts each loop's sleep; every loop keeps
     # its own idempotent decision logic and stays the source of truth.
     systemd.services.proxy-net-wake = {
-      description = "Wake the proxy supervisors on a Clash core state change";
+      description = "Wake the proxy supervisors on a Mihomo core state change";
 
-      # A single Clash start emits several TUN/socket events, so this oneshot is
+      # A single Mihomo start emits several TUN/socket events, so this oneshot is
       # restarted 3-5x in ~1s; without this it hits the default StartLimit
       # (5/10s), goes failed, and the .path that feeds it goes
       # `unit-start-limit-hit` -- a permanently dead event layer. Match the other

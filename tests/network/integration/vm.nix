@@ -289,17 +289,17 @@ pkgs.testers.runNixOSTest {
 
     systemd.services.mihomo.serviceConfig.ExecStart = pkgs.writeShellScript "test-core-listeners" ''
       if test -e /run/netsec-real-profile.json; then
-        install -d -m 0755 /run/clash-verge-rev/core /run/user/1000/mihomo
+        install -d -m 0755 /run/mihomo-core/core /run/user/1000/mihomo
         rm -f /run/user/1000/mihomo/controller.sock
         ${pkgs.socat}/bin/socat \
           UNIX-LISTEN:/run/user/1000/mihomo/controller.sock,mode=0777,fork,unlink-early \
-          UNIX-CONNECT:/run/clash-verge-rev/core/mihomo.sock &
+          UNIX-CONNECT:/run/mihomo-core/core/mihomo.sock &
         for _ in 1 2 3 4 5 6 7 8 9 10; do
           test -S /run/user/1000/mihomo/controller.sock && break
           sleep 0.1
         done
         exec ${core}/bin/mihomo -d /run/netsec-real-core -f /run/netsec-real-profile.json \
-          -ext-ctl-unix /run/clash-verge-rev/core/mihomo.sock
+          -ext-ctl-unix /run/mihomo-core/core/mihomo.sock
       fi
       exec ${pkgs.python3}/bin/python3 /etc/netsec-listeners-test.py serve "$(cat /run/listener-good-protocol)" --mixed --tproxy
     '';
@@ -389,7 +389,7 @@ pkgs.testers.runNixOSTest {
         try:
             machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = proxy", timeout=timeout)
         except Exception:
-            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/health.json; /etc/netsec-tun-check; python3 /etc/netsec-health.py /etc/netsec-health.json --fast; ps -eo pid,cgroup,args; journalctl -u proxy-mode -u clash-verge --no-pager -n 60; cat /tmp/netsec-node.log"))
+            print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/health.json; /etc/netsec-tun-check; python3 /etc/netsec-health.py /etc/netsec-health.json --fast; ps -eo pid,cgroup,args; journalctl -u proxy-mode -u mihomo --no-pager -n 60; cat /tmp/netsec-node.log"))
             raise
 
     def assert_hotplug_dns_unseen():
@@ -823,11 +823,11 @@ pkgs.testers.runNixOSTest {
 
     # Actual launcher/helper credentials are covered by proxy-control-vm;
     # this broad packet suite deliberately retains its injectable root core.
-    # Control-plane policy: reads and proxy selection pass; GUI control writes
+    # Control-plane policy: reads and proxy selection pass; desktop control writes
     # are discarded by the core itself while configuration replacement and core
     # lifecycle mutations stay forbidden.
     def api(method, path, body=None):
-        cmd = ("curl --noproxy '*' --unix-socket /run/clash-verge-rev/core/mihomo.sock "
+        cmd = ("curl --noproxy '*' --unix-socket /run/mihomo-core/core/mihomo.sock "
                "-s -o /dev/null -w '%{http_code}' -X " + method)
         if body is not None:
             cmd += " -H 'Content-Type: application/json' -d '" + body + "'"

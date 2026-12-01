@@ -256,7 +256,7 @@ def endpoints(settings, record):
     if manifest.get('policy') != record['routing_policy_digest']:
         return []
     import yaml
-    document = yaml.safe_load((directory / 'clash-verge.yaml').read_text())
+    document = yaml.safe_load((directory / 'mihomo.yaml').read_text())
     result = set()
     for node in document.get('proxies') or []:
         port = node['port']
@@ -535,7 +535,7 @@ if __name__ == '__main__':
             'source requires pinned public endpoints': 'pinned-endpoints-required',
             'original Rule data is unavailable': 'original-rules-unavailable',
             'routing authority is missing or inconsistent': 'routing-authority-invalid',
-            'routing policy changed; run mihomo-routing rules to recover': 'routing-policy-changed (run clash-rules)',
+            'routing policy changed; run mihomo-routing rules to recover': 'routing-policy-changed (run mihomo-routing rules)',
             'routing firewall differs from the declared transport boundary': 'routing-firewall-drift',
             'routing requires a complete current health proof': 'complete-health-proof-required',
         }

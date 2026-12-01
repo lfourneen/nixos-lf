@@ -364,7 +364,7 @@ def check():
     print('B real core TUN, TCP/UDP, IPv4/IPv6 nodes, HTTP inlets, fake-IP and DNS TCP/UDP passed', flush=True)
     before = run('ip', '-j', 'route', 'show', 'table', 'all').stdout
     host_rules = run('nft', '-j', 'list', 'table', 'inet', 'lf_core_prototype').stdout
-    run('systemd-run', '--wait', '--pipe', '--unit=core-netns-attacker', '-p', 'User=clash-core', '-p', 'NetworkNamespacePath=/run/netns/lf-core',
+    run('systemd-run', '--wait', '--pipe', '--unit=core-netns-attacker', '-p', 'User=mihomo-core', '-p', 'NetworkNamespacePath=/run/netns/lf-core',
         '-p', 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW', '-p', 'AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW',
         '-p', 'NoNewPrivileges=yes', '-p', 'RestrictNamespaces=yes', '--setenv=PATH=/run/current-system/sw/bin', sys.executable, SELF, 'attack')
     assert run('ip', '-j', 'route', 'show', 'table', 'all').stdout == before

@@ -10,7 +10,7 @@ The Settings page switches between **Valley Yellow / Wuling Cyan** accent palett
 
 ## Source registration
 
-Subscription URLs, credentials, and accepted snapshots live in the root-private `/persist/var/lib/mihomo-source` directory. On upgrade, previously registered sources are copied from the legacy local directory. Enter additional subscription URLs through the WebUI or the CLI.
+Subscription URLs, credentials, and accepted snapshots live in the root-private `/persist/var/lib/mihomo-source` directory. Enter additional subscription URLs through the WebUI or the CLI.
 
 ### Add or switch a source
 
@@ -197,14 +197,14 @@ This root command holds the operator and policy locks and commits all three dele
 
 ## Core namespace recovery
 
-On the host, the `Mihomo` interface is the managed `veth`—inspect the actual core TUN and `auto-redirect` table with `sudo ip -n lf-clash-core link` and `sudo ip netns exec lf-clash-core nft list table inet mihomo`, and use `proxy-control status proxy --check` for the full readiness contract (a host interface alone doesn't prove readiness).
+On the host, the `Mihomo` interface is the managed `veth`—inspect the actual core TUN and `auto-redirect` table with `sudo ip -n lf-mihomo-core link` and `sudo ip netns exec lf-mihomo-core nft list table inet mihomo`, and use `proxy-control status proxy --check` for the full readiness contract (a host interface alone doesn't prove readiness).
 
 `mihomo-on` restarts the managed core when a new runtime is required, rebuilds the private namespace, preserves source authorization, and drops existing core connections; physical uplink changes and resume restart the authorized core automatically. If a LAN or VPN overlaps the internal link, assign an unused private `/30` and `/64` via `my.proxy.coreLink` (adjusting each subnet and its host/core endpoints together—never disable the overlap check). Internal MACs are distinct local unicast addresses independent of physical MAC randomization. Keep a working previous generation before activating changes.
 
 To roll back to an older generation that uses a host-owned TUN:
 
 1. Run `sudo proxy-control off` and wait for **A**.
-2. Stop `clash-core-network.service` (its cleanup removes only its own namespace, `veth`, and route priorities, refusing to delete foreign interfaces or a legacy TUN).
+2. Stop `mihomo-core-network.service` (its cleanup removes only its own namespace, `veth`, and route priorities, refusing to delete foreign interfaces or a legacy TUN).
 3. Activate the chosen generation and start it with `mihomo-on`.
 
 ## Configuration

@@ -40,7 +40,7 @@ def discard_controls():
     def request(method, path, body=None):
         conn = http.client.HTTPConnection('localhost', timeout=3)
         conn.sock = socket.socket(socket.AF_UNIX)
-        conn.sock.connect('/run/clash-verge-rev/core/mihomo.sock')
+        conn.sock.connect('/run/mihomo-core/core/mihomo.sock')
         conn.request(method, path, None if body is None else json.dumps(body),
                      {'Content-Type': 'application/json'})
         response = conn.getresponse()

@@ -321,7 +321,7 @@ def main():
             root = Path(temporary)
             data = root / 'snapshot'
             tool.private_dir(data, os.getegid())
-            tool.write_private(data / 'clash-verge.yaml', b'benchmark: synthetic\n', os.getegid())
+            tool.write_private(data / 'mihomo.yaml', b'benchmark: synthetic\n', os.getegid())
             tool.write_private(data / 'GeoSite.dat', b'x' * (32 * 1024 * 1024), os.getegid())
             digest = tool.snapshot_digest(data)
             authority = root / 'authorized-config'

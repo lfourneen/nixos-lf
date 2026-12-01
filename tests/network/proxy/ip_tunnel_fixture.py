@@ -127,7 +127,7 @@ def inlet_probe():
                 pass
     with socket.socket(socket.AF_UNIX) as stream:
         try:
-            stream.connect('/run/clash-verge-rev/core/mihomo.sock')
+            stream.connect('/run/mihomo-core/core/mihomo.sock')
         except (PermissionError, FileNotFoundError):
             return
         raise AssertionError('ordinary application reached primary controller')
@@ -258,7 +258,7 @@ def check():
         for protocol in ('tcp', 'udp'):
             assert json.loads(application(protocol, target).stdout)['peer'] == source_address
         assert json.loads(application('udp', target).stdout)['peer'] == source_address
-    status, data = egress.api('GET', f'http://{TARGETS[0]}:18090/browser', inlet='/run/clash-strict/proxy.sock')
+    status, data = egress.api('GET', f'http://{TARGETS[0]}:18090/browser', inlet='/run/mihomo-strict/proxy.sock')
     assert status == 200 and json.loads(data)['peer'] == EXITS[0], (status, data)
     check_inlets('proxy')
     layer_checks()
@@ -337,7 +337,7 @@ def migrate():
         run(generation / 'bin/switch-to-configuration', 'test', timeout=140)
         wait(lambda: egress.status()['mode'] == 'blocked')
         result = run('proxy-control', 'routing', 'proxy-only', timeout=45, required=False)
-        assert result.returncode and 'run clash-rules' in result.stderr, result
+        assert result.returncode and 'run mihomo-routing rules' in result.stderr, result
         assert application('tcp', TARGETS[0], required=False).returncode
         run('proxy-control', 'routing', 'rules', timeout=110)
         current = egress.status()

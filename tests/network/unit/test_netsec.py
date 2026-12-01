@@ -222,8 +222,8 @@ class GuestPolicyTests(unittest.TestCase):
             'socketUsers': [{'name': 'guestnet', 'uid': 1100}],
             'socketExceptions': [{'user': 'guestnet', 'interface': 'ens1', 'cidr': '10.1.2.3/32',
                                   'tcpPorts': [443], 'udpPorts': []}],
-            'users': {'root': 0, 'nobody': 65534, 'lfour': 1000, 'guestnet': 1100, 'clash-core': 982},
-            'protectedUsers': ['root', 'nobody', 'lfour', 'clash-core'],
+            'users': {'root': 0, 'nobody': 65534, 'lfour': 1000, 'guestnet': 1100, 'mihomo-core': 982},
+            'protectedUsers': ['root', 'nobody', 'lfour', 'mihomo-core'],
             'tunInterface': 'Mihomo', 'forbiddenInterfaces': ['lo', 'ens1', 'wlo1', 'Mihomo', 'tailscale0'],
             'privateScopes': ['10.0.0.0/8', '192.168.0.0/16', 'fc00::/7'],
             'sourceScopes': ['10.0.0.0/8', '192.168.0.0/16', 'fc00::/7'],
@@ -259,7 +259,7 @@ class GuestPolicyTests(unittest.TestCase):
                 guest_policy.validate(candidate)
 
     def test_socket_guests_require_a_distinct_nonprivileged_identity(self):
-        for name, uid in [('root', 0), ('lfour', 1000), ('nobody', 65534), ('clash-core', 982), ('missing', None)]:
+        for name, uid in [('root', 0), ('lfour', 1000), ('nobody', 65534), ('mihomo-core', 982), ('missing', None)]:
             candidate = self.policy(); candidate['socketUsers'] = [{'name': name, 'uid': uid}]
             with self.subTest(name=name), self.assertRaises(ValueError): guest_policy.validate(candidate)
         candidate = self.policy(); candidate['users']['alias'] = 1100
@@ -2035,7 +2035,7 @@ set -- --request-proxy
         return f'''
 STATUS={str(directory / 'status')!r}; REASON={str(directory / 'reason')!r}; VERSION={str(directory / 'version')!r}
 MARKER={str(directory / 'marker')!r}; RULES={str(directory / 'rules')!r}
-CAT=cat; IS_CLASH_ON=true; CORE_ROUTES=true; REQUIRE_TUN=1; static_ok=1; installed=proxy
+CAT=cat; IS_MIHOMO_ON=true; CORE_ROUTES=true; REQUIRE_TUN=1; static_ok=1; installed=proxy
 obs_fails=0; fails=0; changed=0; woken=0; verifies=0; applies=0; full_repairs=0; snapshots=0
 last_full_repair=-30
 lock_state() {{ :; }}; unlock_state() {{ :; }}
@@ -2164,7 +2164,7 @@ sync_pass
                 if layer == "direct-mode":
                     script += "mode_direct() { return 0; }\n"
                 elif layer == "core-gone":
-                    script += "IS_CLASH_ON=false\n"
+                    script += "IS_MIHOMO_ON=false\n"
                 else:
                     script += f"health_ok() {{ health_gate={layer}; return 1; }}\n"
                 script += f'sync_pass\n[ "$mode" = blocked ] && [ "$installed" = blocked ] && [ "$reason" = {layer} ]\n'

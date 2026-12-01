@@ -5,7 +5,7 @@ let
   settings = pkgs.writeText "strict-browser-relay.json" (builtins.toJSON {
     stateModule = ../../../config/network/proxy/state.py;
     port = config.my.machine.ports.mihomoStrict;
-    coreUid = config.my.machine.uids.clashCore;
+    coreUid = config.my.machine.uids.mihomoCore;
     maxAge = p.stateMaxAgeSeconds;
     verificationMaxAge = p.verificationMaxAgeSeconds;
     sourceAddress = if p.coreNetns then p.coreTopology.host4 else "127.0.0.1";
@@ -17,10 +17,10 @@ in
 {
   config = lib.mkIf p.strictBrowser {
     assertions = [{ assertion = p.controlledSources; message = "Strict browser inlet requires deterministic controlled-source routing."; }];
-    systemd.sockets.clash-strict = {
+    systemd.sockets.mihomo-strict = {
       wantedBy = [ "sockets.target" ];
       socketConfig = {
-        ListenStream = "/run/clash-strict/proxy.sock";
+        ListenStream = "/run/mihomo-strict/proxy.sock";
         SocketMode = "0600";
         SocketUser = config.my.machine.desktopUser;
         DirectoryMode = "0755";
@@ -28,7 +28,7 @@ in
       };
     };
 
-    systemd.services.clash-strict = {
+    systemd.services.mihomo-strict = {
       serviceConfig = {
         ExecStart = "${pkgs.python3}/bin/python3 -I ${../../../../home/programs/firefox/network.py} host ${settings}";
         User = "gost";

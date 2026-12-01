@@ -61,7 +61,7 @@ renderer = dict(forced_domains=['cp.cloudflare.com', 'www.baidu.com'], probe_dom
 bs = dict(root='/var/lib/mihomo-source', policy='/run/fixture-policy.json', assets={}, **renderer,
           python=s['python'], worker=s['worker'], setpriv=s['setpriv'], ca=s['tls']+'/ca.pem', stageSettings='/run/stage-settings.json',
           manual_refresh=s['manualRefresh'], launcher=s['launcher'],
-          gui_index='/run/gui-profiles.yaml', desktop_uid=0)
+          desktop_uid=0)
 Path('/run/broker-settings.json').write_text(json.dumps(bs))
 source_broker = module('fixture_broker', s['broker'])
 registry = Path('/run/source-definition.json')
@@ -75,7 +75,7 @@ def broker(*args, okay=True):
         registry_data = json.loads(Path(bs['root'], 'selected/registry.json').read_text())
         request = json.dumps({'registry':registry_data, 'policy':policy, 'forced_domains':[]}).encode()
         code = 'import runpy; runpy.run_path(' + repr(s['worker']) + ')["main"]()'
-        probe = subprocess.run([s['setpriv'], '--reuid=clash-fetch', '--regid=clash-fetch', '--clear-groups',
+        probe = subprocess.run([s['setpriv'], '--reuid=mihomo-fetch', '--regid=mihomo-fetch', '--clear-groups',
             '--bounding-set=-all', '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs',
             s['python'], '-I', '-c', code], input=request, capture_output=True,
             env={'PATH':'','SSL_CERT_FILE':bs['ca']}, timeout=55)
@@ -120,20 +120,20 @@ state = Path('/run/source-test-state'); state.mkdir()
 (state/'authorize-window').touch()
 runtime = Path('/run/source-test-runtime'); runtime.mkdir()
 data = Path('/run/source-test-data'); data.mkdir(); (data/'proxies').mkdir(); (data/'cache.db').touch()
-gui = Path('/tmp/forged-gui'); gui.mkdir(); (gui/'clash-verge.yaml').write_text('mode: direct\n')
+profile_dir = Path('/tmp/forged-profile'); profile_dir.mkdir(); (profile_dir/'mihomo.yaml').write_text('mode: direct\n')
 st = dict(runtime=str(runtime), state=str(state), core_gid=982, refresh_policy='auto',
-          source_root='/var/lib/mihomo-source', gui_data=str(gui), desktop_uid=1000, data=str(data),
+          source_root='/var/lib/mihomo-source', gui_data=str(profile_dir), desktop_uid=1000, data=str(data),
           snapshot_tool=s['stage'], renderer_settings=renderer,
           audit_policy='enforce', audit_python=s['python'], audit_tool=s['audit'],
           audit_settings='/run/audit-settings.json', setpriv=s['setpriv'], managed_policy='/run/fixture-policy.json')
 Path('/run/audit-settings.json').write_text(json.dumps({'strict_semantics':True, 'subscription_trust':'fixed'}))
 Path('/run/stage-settings.json').write_text(json.dumps(st))
 def validate(directory):
-    command(s['setpriv'], '--reuid=clash-core', '--regid=clash-core', '--clear-groups',
-            s['core'], '-t', '-d', str(directory), '-f', str(directory/'clash-verge.yaml'),
+    command(s['setpriv'], '--reuid=mihomo-core', '--regid=mihomo-core', '--clear-groups',
+            s['core'], '-t', '-d', str(directory), '-f', str(directory/'mihomo.yaml'),
             env={**os.environ, 'LF_MANAGED_PROXY_POLICY':'/run/fixture-policy.json'})
-stage.stage(st, str(gui/'clash-verge.yaml'), validate)
-assert 'mode: rule' in (runtime/'effective/clash-verge.yaml').read_text()
+stage.stage(st, str(profile_dir/'mihomo.yaml'), validate)
+assert 'mode: rule' in (runtime/'effective/mihomo.yaml').read_text()
 assert (runtime/'effective/source-manifest.json').is_file()
 baseline = (state/'authorized-config').read_text().strip()
 # Exercise persistence explicitly; full health settling is in control/refresh VMs.
@@ -148,13 +148,13 @@ for name in ('authorized-config', 'config-digest', 'profile-refresh-settled.json
 source_store = Path(bs['root'], 'selected').resolve()
 source_broker.render_local(bs, source_store, 'rules', 'rules')
 (state / 'authorize-window').touch()
-stage.stage(st, str(gui/'clash-verge.yaml'), validate)
+stage.stage(st, str(profile_dir/'mihomo.yaml'), validate)
 pending = stage.read_record(state / 'profile-refresh-verifying.json')
 assert pending['digest'] != baseline and not pending['audit']['unknown']
 baseline = pending['digest']
-controller = Path('/run/clash-verge-rev/core/mihomo.sock')
+controller = Path('/run/mihomo-core/core/mihomo.sock')
 controller.parent.mkdir(parents=True)
-process = subprocess.Popen([s['core'], '-d', str(data), '-f', str(runtime / 'effective/clash-verge.yaml')],
+process = subprocess.Popen([s['core'], '-d', str(data), '-f', str(runtime / 'effective/mihomo.yaml')],
     env={**os.environ, 'LF_MANAGED_PROXY_POLICY': bs['policy']}, stdout=subprocess.DEVNULL)
 try:
     deadline = time.monotonic() + 10
@@ -172,7 +172,7 @@ finally:
     process.terminate()
     process.wait(timeout=10)
 (state / 'authorize-window').touch()
-stage.stage(st, str(gui/'clash-verge.yaml'), validate)
+stage.stage(st, str(profile_dir/'mihomo.yaml'), validate)
 assert (state / 'authorized-config').read_text().strip() == baseline
 assert stage.read_record(state / 'profile-refresh.json')['result'] == 'restored'
 Path(st['audit_settings']).write_text(json.dumps({'strict_semantics': True, 'subscription_trust': 'fixed'}))
@@ -201,8 +201,7 @@ for changed in ({'source_id': 'forged'}, {'revision': '0' * 64}):
 # Three independent main sources traverse actual TLS, worker, parser and audit.
 # Persistence is explicit here; production health settling is in refresh-vm.
 catalog = [json.loads(registry.read_text())] + [
-    {'id': identity, 'gui-profile': 'uid-' + identity,
-     'subscription': {'url': 'https://privacy-fixture.invalid/' + identity}, 'providers': {}}
+    {'id': identity, 'subscription': {'url': 'https://privacy-fixture.invalid/' + identity}, 'providers': {}}
     for identity in ('second', 'third')]
 registry.write_text(json.dumps({'sources': catalog}))
 overview = json.loads(broker('review', str(registry)))
@@ -216,22 +215,14 @@ for identity in ('second', 'third'):
     broker('register', str(registry), '--id', identity, '--digest', reviewed['digest'], '--previous', 'none')
     select_registered(identity, '0' * 64, okay=False)
     select_registered(identity, reviewed['digest'])
-    stage.stage(st, str(gui/'clash-verge.yaml'), validate)
+    stage.stage(st, str(profile_dir/'mihomo.yaml'), validate)
     actual = json.loads((runtime/'effective/source-manifest.json').read_text())
     assert actual['source_id'] == identity and actual['revision'] == reviewed['digest']
     finding = json.loads((state/'profile-refresh.json').read_text())
     assert finding['audit']['verdict'] == 'pass', finding
     stage.remember_settled(runtime, state, (state/'authorized-config').read_text().strip(), time.time(), st)
     print('TLS register/refresh/parser/audit pass and explicit baseline persisted:', identity, flush=True)
-gui_request = state / 'source-gui-request.json'
-selection = Path(bs['root'], 'selected')
-Path('/run/gui-profiles.yaml').write_text('current: forged\nitems: [{url: https://evil.invalid/}]')
-broker('gui-select')
-assert not gui_request.exists() and selection.resolve().name == 'third'
-Path('/run/gui-profiles.yaml').write_text('current: uid-second\nitems: [{uid: uid-second, url: https://evil.invalid/}]')
-broker('gui-select')
-assert stage.read_record(gui_request)['source'] == 'second' and selection.resolve().name == 'third'
-# Mode A can drain the GUI download queue without the live proxy supervisor.
+# Mode A can drain the refresh queue without the live proxy supervisor.
 previous_intent = (state / 'intent').read_text()
 previous_mode = (state / 'state.json').read_text()
 (state / 'intent').write_text('direct')
@@ -239,10 +230,10 @@ previous_mode = (state / 'state.json').read_text()
 broker('automatic')
 (state / 'intent').write_text(previous_intent)
 (state / 'state.json').write_text(previous_mode)
-assert not gui_request.exists() and selection.resolve().name == 'second'
+assert selection.resolve().name == 'second'
 select_registered('fixture')
 (state / 'authorize-window').touch()
-stage.stage(st, str(gui/'clash-verge.yaml'), validate)
+stage.stage(st, str(profile_dir/'mihomo.yaml'), validate)
 assert (state/'authorized-config').read_text().strip() == baseline
 stage.remember_settled(runtime, state, baseline, time.time(), st)
 alternatives['/rejected'] = dict(source, hosts={'undeclared.example': '1.1.1.1'})
@@ -250,7 +241,7 @@ registry.write_text(json.dumps({'id':'rejected', 'subscription':{'url':'https://
 rejected_review = json.loads(broker('review', str(registry)))
 broker('register', str(registry), '--digest', rejected_review['digest'], '--previous', 'none')
 select_registered('rejected')
-stage.stage(st, str(gui/'clash-verge.yaml'), validate)
+stage.stage(st, str(profile_dir/'mihomo.yaml'), validate)
 assert (state/'authorized-config').read_text().strip() == baseline
 assert json.loads((state/'profile-refresh.json').read_text())['result'] == 'fallback'
 assert json.loads((runtime/'effective/source-manifest.json').read_text())['source_id'] == 'fixture'
@@ -267,12 +258,12 @@ for identity in ('second', 'third', 'bad', 'rejected'):
 assert Path('/var/lib/mihomo-source/sources/fixture/approved/settled.json').exists()
 source['proxies'][0]['server'] = '8.8.8.8'
 broker('refresh')
-stage.stage(st, str(gui/'clash-verge.yaml'), validate)
+stage.stage(st, str(profile_dir/'mihomo.yaml'), validate)
 assert (state/'authorized-config').read_text().strip() == baseline
 rejection = json.loads((state/'profile-refresh.json').read_text())
 assert rejection['audit']['deny']['node_identity']
 st['audit_auto_approve'] = ['node_identity']
-stage.stage(st, str(gui/'clash-verge.yaml'), validate)
+stage.stage(st, str(profile_dir/'mihomo.yaml'), validate)
 assert (state/'authorized-config').read_text().strip() != baseline
 approved = stage.read_record(state / 'profile-refresh.json')
 assert approved['last_auto_approval']['categories'] == {'node_identity': 1} and approved['previous_digest'] == baseline
@@ -283,10 +274,10 @@ shutil.rmtree(runtime); runtime.mkdir()
 shutil.rmtree(state); state.mkdir()
 (state/'intent').write_text('proxy')
 (state/'boot-id').write_text(Path('/proc/sys/kernel/random/boot_id').read_text())
-stage.stage(st, str(gui/'clash-verge.yaml'), validate)
+stage.stage(st, str(profile_dir/'mihomo.yaml'), validate)
 assert (state/'authorized-config').read_text().strip() == baseline
 source['proxies'][0]['server'] = '1.0.0.1'
-print('Actual TLS, root registration, migration digest, GUI forgery, exact approval and persistent baseline passed', flush=True)
+print('Actual TLS, root registration, migration digest, profile forgery, exact approval and persistent baseline passed', flush=True)
 
 # Core black-box: a strict listener refuses DIRECT even after runtime selection;
 # ordinary Rule routing retains DIRECT, while the isolated client has no uplink.

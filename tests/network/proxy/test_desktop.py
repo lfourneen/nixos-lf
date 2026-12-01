@@ -24,7 +24,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_renamed_user_and_custom_home_ignore_root_environment(self):
         user = pwd.struct_passwd(('fixture-user', 'x', 1107, 117, '', '/srv/custom-home', '/bin/sh'))
-        data = '/srv/custom-home/.local/share/io.github.clash-verge-rev.clash-verge-rev'
+        data = '/srv/custom-home/.local/share/io.github.mihomo-core.mihomo-core'
         module = self.load(user, data)
         self.assertEqual(module.USER, user)
         self.assertEqual(module.HOME, Path(user.pw_dir))

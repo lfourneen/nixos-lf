@@ -1,7 +1,7 @@
 """Bounded subscription downloader and deterministic renderer; runs without root.
 
 Input is supplied only by the root broker on stdin. Never import desktop scripts,
-proxy environment, GUI indexes or cached provider files. Errors contain no URLs.
+proxy environment, desktop indexes or cached provider files. Errors contain no URLs.
 """
 import hashlib
 import errno
@@ -464,7 +464,7 @@ def prune_nodes(document, dropped):
 def normalize(document, payloads, delay_url=None):
     document = json.loads(json.dumps(document, allow_nan=False))
     # Only subscription routing data survives. Managed listeners/DNS/TUN come
-    # exclusively from the immutable Nix policy, never from GUI merge scripts.
+    # exclusively from the immutable Nix policy, never from unmanaged desktop merge scripts.
     permitted = {'proxies', 'proxy-groups', 'rules', 'hosts', 'proxy-providers'}
     if document.get('rule-providers'):
         raise Refused('unsupported rule provider')
@@ -649,7 +649,7 @@ def render(document, payloads, policy, forced_domains=(), probe_domains=(), remo
         for part in parts[:-1]:
             target = target.setdefault(part, {})
         target[parts[-1]] = value
-    result.update({'mode': 'rule', 'log-level': 'info', 'external-controller-unix': '/run/clash-verge-rev/core/mihomo.sock'})
+    result.update({'mode': 'rule', 'log-level': 'info', 'external-controller-unix': '/run/mihomo-core/core/mihomo.sock'})
     return yaml.safe_dump(result, allow_unicode=True, sort_keys=True).encode()
 
 

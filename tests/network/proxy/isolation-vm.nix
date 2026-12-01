@@ -12,7 +12,7 @@ let
     # The fixture drives staging and verification itself.
     launcher = "${pkgs.coreutils}/bin/false";
     audit = ../../../system/programs/mihomo/service/subscription_audit.py;
-    stage = ../../../system/programs/mihomo/service/clash-verge-stage.py;
+    stage = ../../../system/programs/mihomo/service/mihomo-stage.py;
     network = ../../../home/programs/firefox/network.py;
     tls = import ../../home/firefox/tls-fixture.nix { inherit pkgs; };
   });
@@ -21,11 +21,11 @@ in
 pkgs.testers.runNixOSTest {
   name = "controlled-source-and-browser-network";
   nodes.machine = { ... }: {
-    users.groups.clash-fetch = {};
-    users.users.clash-fetch = { isSystemUser = true; group = "clash-fetch"; };
-    users.groups.clash-core = { gid = 982; };
-    users.users.clash-core = { isSystemUser = true; uid = 982; group = "clash-core"; };
-    users.users.clash-validate = { isSystemUser = true; uid = 1197; group = "clash-core"; };
+    users.groups.mihomo-fetch = {};
+    users.users.mihomo-fetch = { isSystemUser = true; group = "mihomo-fetch"; };
+    users.groups.mihomo-core = { gid = 982; };
+    users.users.mihomo-core = { isSystemUser = true; uid = 982; group = "mihomo-core"; };
+    users.users.mihomo-validate = { isSystemUser = true; uid = 1197; group = "mihomo-core"; };
     environment.systemPackages = [ python pkgs.curl pkgs.iproute2 pkgs.util-linux ];
     networking.extraHosts = "1.1.1.1 privacy-fixture.invalid";
     networking.firewall.enable = false;

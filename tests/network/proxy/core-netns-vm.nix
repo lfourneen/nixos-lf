@@ -63,8 +63,8 @@ in
 pkgs.testers.runNixOSTest {
   name = "core-netns-prototype";
   nodes.machine = { ... }: {
-    users.groups.clash-core = { };
-    users.users.clash-core = { isSystemUser = true; uid = 982; group = "clash-core"; };
+    users.groups.mihomo-core = { };
+    users.users.mihomo-core = { isSystemUser = true; uid = 982; group = "mihomo-core"; };
     users.users.client = { isNormalUser = true; uid = 1000; };
     networking.firewall.enable = false;
     networking.useDHCP = false;
@@ -91,8 +91,8 @@ pkgs.testers.runNixOSTest {
       after = [ "core-netns-setup.service" ];
       environment = { LF_MANAGED_PROXY_POLICY = policy; SKIP_SYSTEM_IPV6_CHECK = "1"; };
       serviceConfig = {
-        User = "clash-core";
-        Group = "clash-core";
+        User = "mihomo-core";
+        Group = "mihomo-core";
         NetworkNamespacePath = "/run/netns/lf-core";
         RuntimeDirectory = "core-netns";
         StateDirectory = "core-netns";
@@ -123,7 +123,7 @@ pkgs.testers.runNixOSTest {
     };
 
     systemd.services."core-netns-gui@".serviceConfig = {
-      User = "clash-core";
+      User = "mihomo-core";
       ExecStart = "${pkgs.socat}/bin/socat STDIO UNIX-CONNECT:/run/core-netns/controller.sock";
       StandardInput = "socket";
       StandardOutput = "socket";

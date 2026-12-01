@@ -345,7 +345,7 @@ def teardown(s):
     validate(s)
     namespace, device = s['namespace'], s['interface']
     ns_path = Path(s['namespacePath'])
-    owner = Path('/run/clash-network-owner')
+    owner = Path('/run/mihomo-network-owner')
     present = Path('/sys/class/net', device).exists()
     if not owner.exists():
         if ns_path.exists() or present:
@@ -374,7 +374,7 @@ def setup(s, policy):
     check_overlap(s)
     teardown(s)
     namespace, device = s['namespace'], s['interface']
-    owner = Path('/run/clash-network-owner')
+    owner = Path('/run/mihomo-network-owner')
     owner.write_text('fixed core topology\n')
     run(s, 'ip', 'netns', 'add', namespace)
     run(s, 'ip', 'link', 'add', device, 'address', s['hostMac'], 'type', 'veth',

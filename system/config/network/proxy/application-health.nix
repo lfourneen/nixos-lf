@@ -13,8 +13,8 @@ let
     getent = "${pkgs.glibc.getent}/bin/getent";
     uid = desktop.uid;
     gid = config.users.groups.${desktop.group}.gid;
-    group_socket = "/run/clash-verge-rev/core/mihomo.sock";
-    strict_socket = if p.strictBrowser then "/run/clash-strict/proxy.sock" else null;
+    group_socket = "/run/mihomo-core/core/mihomo.sock";
+    strict_socket = if p.strictBrowser then "/run/mihomo-strict/proxy.sock" else null;
     strict_url = p.delayTestUrl;
     max_age = p.stateMaxAgeSeconds;
     verification_max_age = p.verificationMaxAgeSeconds;

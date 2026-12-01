@@ -1,6 +1,7 @@
 """Selection transactions with synthetic root-approved registries and no network."""
 import importlib.util
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -246,7 +247,7 @@ class RegistryTests(unittest.TestCase):
                     b.refresh(settings, selected)
                     generation = selected / 'current'
                     result = json.loads((generation / 'source-manifest.json').read_text())
-                    config = audit.load(generation / 'clash-verge.yaml')
+                    config = audit.load(generation / 'mihomo.yaml')
                     findings = audit.audit(config, settings={'insecure_exceptions': ['named']})
                     self.assertEqual(result['dropped'], dropped)
                     self.assertEqual('named' in {node['name'] for node in config['proxies']}, not dropped)
@@ -336,10 +337,8 @@ class RegistryTests(unittest.TestCase):
             context.start()
             self.addCleanup(context.stop)
 
-    def register(self, identity, mapping=None, previous='none'):
-        registry = {'id': identity, 'subscription': {'url': 'https://subscription.example/' + identity}}
-        if mapping:
-            registry['gui-profile'] = mapping
+    def register(self, identity, previous='none', suffix=''):
+        registry = {'id': identity, 'subscription': {'url': 'https://subscription.example/' + identity + suffix}}
         data = b.canonical(json.dumps(registry))
         b.register(self.root, data, b.digest(data), previous)
         return data
@@ -355,7 +354,7 @@ class RegistryTests(unittest.TestCase):
         downloaded = source / 'generations' / b.digest(json.dumps(manifest, sort_keys=True).encode())
         downloaded.mkdir(mode=0o700, parents=True)
         b.atomic(downloaded / 'source-manifest.json', json.dumps(manifest).encode())
-        b.atomic(downloaded / 'clash-verge.yaml', config)
+        b.atomic(downloaded / 'mihomo.yaml', config)
         b.atomic(source / 'status.json', json.dumps(dict(state='fetched', generation=downloaded.name)).encode())
         local = source / 'generations' / ('a' * 64)
         local.mkdir()
@@ -382,6 +381,54 @@ class RegistryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'source revision revoked'):
                 b.cached_generation(source, stage_tool, settings)
             self.assertEqual((source / 'current').resolve(), local)
+
+    @staticmethod
+    def legacy_snapshot_digest(directory):
+        document = {}
+        for name in stage_tool.FILES:
+            key = 'clash-verge.yaml' if name == 'mihomo.yaml' else name
+            path = directory / key
+            try:
+                data = path.read_bytes()
+            except FileNotFoundError:
+                if name == 'source-data.json':
+                    continue
+                document[key] = None
+                continue
+            document[key] = hashlib.sha256(data).hexdigest()
+        return hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()
+
+    def test_snapshot_name_migration_rewrites_generation_and_approved_digests(self):
+        self.register('one')
+        source = b.selected(self.root)
+        generation = source / 'generations' / ('a' * 64)
+        generation.mkdir(mode=0o700, parents=True)
+        b.atomic(generation / 'clash-verge.yaml', b'proxies: []\n')
+        b.atomic(generation / 'source-manifest.json', b'{}')
+
+        approved = source / 'approved' / 'rules'
+        approved.mkdir(parents=True)
+        snapshot = approved / 'old'
+        snapshot.mkdir()
+        b.atomic(snapshot / 'clash-verge.yaml', b'proxies: []\n')
+        b.atomic(snapshot / 'source-manifest.json', b'{}')
+        legacy = self.legacy_snapshot_digest(snapshot)
+        snapshot.rename(approved / legacy)
+        b.atomic(approved / 'settled.json',
+                 json.dumps({'digest': legacy, 'snapshot_at': 1}).encode(), 0o600)
+
+        stage_tool.migrate_snapshot_store(source)
+        stage_tool.migrate_snapshot_store(source)
+
+        self.assertTrue((generation / 'mihomo.yaml').is_file())
+        self.assertFalse((generation / 'clash-verge.yaml').exists())
+        directories = [path for path in approved.iterdir() if path.is_dir()]
+        self.assertEqual(len(directories), 1)
+        migrated = directories[0]
+        self.assertEqual(stage_tool.snapshot_digest(migrated), migrated.name)
+        self.assertTrue((migrated / 'mihomo.yaml').is_file())
+        self.assertNotEqual(migrated.name, legacy)
+        self.assertEqual(json.loads((approved / 'settled.json').read_text())['digest'], migrated.name)
 
     def test_cache_status_distinguishes_missing_download_and_broken_record(self):
         self.register('one')
@@ -441,8 +488,7 @@ class RegistryTests(unittest.TestCase):
         entry = {'id': 'one', 'subscription': {'url': 'https://subscription.example/one'}}
         bad = [{'sources': []}, {'sources': 'one'}, {'sources': [entry, entry]},
                {'sources': [entry] * 257}, {'sources': [entry], 'selected': 'one'},
-               {'sources': [dict(entry, **{'gui-profile': 'same'}),
-                            dict(entry, id='two', **{'gui-profile': 'same'})]}]
+               {'sources': [dict(entry, extra=1)]}]
         for value in bad:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 b.definitions(json.dumps(value))
@@ -460,31 +506,8 @@ class RegistryTests(unittest.TestCase):
         for identity in ('../one', 'missing', '/one', 'ONE'):
             with self.assertRaises(ValueError):
                 b.source_path(self.root, identity)
-        with self.assertRaises(ValueError): self.register('one', 'uid-1', '0' * 64)
+        with self.assertRaises(ValueError): self.register('one', '0' * 64)
         self.assertEqual((self.root / 'sources/one/registry.json').read_bytes(), a)
-
-    def test_source_store_migration_copies_private_state_and_preserves_rollback(self):
-        registry = self.register('one', 'old-gui-id')
-        source = b.selected(self.root)
-        generation = source / 'generations' / ('a' * 64)
-        generation.mkdir(parents=True)
-        b.atomic(generation / 'source-manifest.json', b'{"fixture":true}')
-        (source / 'current').symlink_to(generation)
-        (source / 'approved').mkdir()
-        b.atomic(source / 'approved/settled.json', b'{"digest":"fixture"}')
-        b.atomic(self.root / 'gui-refresh-token', b'legacy-opaque-token')
-        target = self.root / 'mihomo'
-        b.migrate_store(target, self.root)
-        selected = b.selected(target)
-        self.assertEqual(b.read_private(selected / 'registry.json'), registry)
-        self.assertEqual((selected / 'current').resolve(), selected / 'generations' / ('a' * 64))
-        self.assertEqual((selected / 'approved/settled.json').read_bytes(), b'{"digest":"fixture"}')
-        self.assertFalse((target / 'gui-refresh-token').exists())
-        self.assertEqual((source / 'current').resolve(), generation)
-        b.atomic(selected / 'registry.json', b'{"id":"one"}')
-        b.migrate_store(target, self.root)
-        self.assertEqual((selected / 'registry.json').read_bytes(), b'{"id":"one"}')
-        self.assertEqual((source / 'registry.json').read_bytes(), registry)
 
     def test_automatic_download_discards_result_after_source_selection_changes(self):
         self.register('one')
@@ -513,7 +536,7 @@ class RegistryTests(unittest.TestCase):
         self.assertFalse((self.root / 'sources/one/current').exists())
         self.assertEqual(stage_tool.read_record(state / 'source-refresh-attempt.json')['result'], 'discarded')
 
-    def test_root_scheduler_refreshes_on_fixed_interval_without_gui(self):
+    def test_root_scheduler_refreshes_on_fixed_interval_without_desktop(self):
         raw = self.register('one')
         state = self.root / 'state'
         state.mkdir()
@@ -583,7 +606,7 @@ class RegistryTests(unittest.TestCase):
         snapshots = runtime / 'snapshots'
         candidate = snapshots / 'candidate'
         candidate.mkdir(parents=True)
-        (candidate / 'clash-verge.yaml').write_text('proxies: []\n')
+        (candidate / 'mihomo.yaml').write_text('proxies: []\n')
         manifest = dict(source_id='one', revision=b.digest(active_registry))
         (candidate / 'source-manifest.json').write_text(json.dumps(manifest))
         snapshot = stage_tool.snapshot_digest(candidate)
@@ -592,7 +615,7 @@ class RegistryTests(unittest.TestCase):
         (runtime / 'effective').symlink_to(active)
         for name in ('config-digest', 'authorized-config'):
             (state / name).write_text(snapshot)
-        new_registry = self.register('one', 'replacement', b.digest(active_registry))
+        new_registry = self.register('one', b.digest(active_registry), '-replacement')
         b.select(self.root, self.root / 'sources/two')
         (state / 'source-apply.json').write_text('{"binding":{"source_id":"one"}}')
         (state / 'profile-refresh-commit.json').write_text(json.dumps(dict(target=snapshot)))
@@ -626,7 +649,7 @@ class RegistryTests(unittest.TestCase):
             self.assertTrue((self.root / 'revoking.json').exists())
             fail_stop = False
             result = b.revoke_source({'systemctl': '/fixed/systemctl'}, self.root, 'one', b.digest(new_registry))
-        self.assertEqual(actions, [['start', 'clash-source-revoke.service'], ['stop', 'mihomo.service']] * 2)
+        self.assertEqual(actions, [['start', 'mihomo-source-revoke.service'], ['stop', 'mihomo.service']] * 2)
         self.assertEqual(result['result'], 'revoked')
         self.assertIsNone(result['active_source'])
         self.assertFalse(active.exists())

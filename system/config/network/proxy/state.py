@@ -259,16 +259,16 @@ def effective_digest(root=Path('/run')):
     return ''
 
 
-def gui_config_digest(profiles):
-    """Digest the GUI YAML with the same controller normalization as stage."""
-    path = Path(profiles).parent / 'clash-verge.yaml'
+def profile_config_digest(profiles):
+    """Digest the desktop profile with the same controller normalization as stage."""
+    path = Path(profiles).parent / 'mihomo.yaml'
     try:
         text = path.read_bytes().decode('utf-8')
     except (OSError, UnicodeError):
         return ''
     normalized, count = re.subn(
         r'^external-controller-unix:.*$',
-        'external-controller-unix: /run/clash-verge-rev/core/mihomo.sock',
+        'external-controller-unix: /run/mihomo-core/core/mihomo.sock',
         text, flags=re.MULTILINE)
     if count != 1:
         return ''
@@ -276,38 +276,12 @@ def gui_config_digest(profiles):
 
 
 def profile_vs_runtime(profiles, root=Path('/run')):
-    gui = gui_config_digest(profiles)
+    profile = profile_config_digest(profiles)
     runtime = effective_digest(root)
-    if not gui or not runtime:
-        return {'state': 'unknown', 'gui': gui[:12], 'runtime': runtime[:12]}
-    return {'state': 'in sync' if gui == runtime else 'differs',
-            'gui': gui[:12], 'runtime': runtime[:12]}
-
-
-def gui_running(uid=None):
-    uid = os.getuid() if uid is None else uid
-    try:
-        entries = list(Path('/proc').iterdir())
-    except OSError:
-        return None
-    seen = 0
-    for entry in entries:
-        if not entry.name.isdigit():
-            continue
-        seen += 1
-        if seen > 8192:
-            break
-        try:
-            status = (entry / 'status').read_text()
-            match = re.search(r'^Uid:\s+(\d+)', status, re.MULTILINE)
-            if match is None or int(match.group(1)) != uid:
-                continue
-            argv0 = os.fsdecode((entry / 'cmdline').read_bytes().split(b'\0', 1)[0])
-        except OSError:
-            continue
-        if Path(argv0).name in ('clash-verge', '.clash-verge-wrapped', '.clash-verge-launcher'):
-            return True
-    return False
+    if not profile or not runtime:
+        return {'state': 'unknown', 'profile': profile[:12], 'runtime': runtime[:12]}
+    return {'state': 'in sync' if profile == runtime else 'differs',
+            'profile': profile[:12], 'runtime': runtime[:12]}
 
 
 def profile_index(profiles):
@@ -322,7 +296,7 @@ def profile_index(profiles):
         return None
 
 
-def auto_update(profiles, now=None, running=None):
+def auto_update(profiles, now=None, running=False):
     document = profile_index(profiles)
     if document is None:
         return {'state': 'unknown'}
@@ -341,11 +315,11 @@ def auto_update(profiles, now=None, running=None):
     allow = option.get('allow_auto_update')
     updated = item.get('updated')
     now = time.time() if now is None else now
-    running = gui_running() if running is None else running
+    running = bool(running)
     result = {'interval': interval if type(interval) is int and interval > 0 else None,
               'allow_auto_update': allow is not False,
               'updated': updated if fresh(updated, now, 3650 * 86400) and updated > 0 else None,
-              'gui_running': running}
+              'profile_running': running}
     if not result['allow_auto_update']:
         result['state'] = 'timer-off'
         result['reason'] = 'allow_auto_update=false'
@@ -361,7 +335,7 @@ def auto_update(profiles, now=None, running=None):
     if now > result['next_due'] + 600:
         result['state'] = 'overdue'
     elif running is False:
-        result['state'] = 'gui-closed'
+        result['state'] = 'profile-closed'
     elif running is None:
         result['state'] = 'unknown'
     else:

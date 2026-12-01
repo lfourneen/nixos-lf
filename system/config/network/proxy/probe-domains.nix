@@ -1,7 +1,7 @@
 # IP-echo and IP-quality endpoints that a split-routing check, leak test or an
 # ordinary page can embed. With `mode: rule` a GEOIP,CN rule would send these
-# direct, exposing the real client address; the controlled renderer and the GUI
-# Merge template both prepend them with the catch-all proxy group.
+# direct, exposing the real client address; the controlled renderer prepends
+# them with the catch-all proxy group.
 [
   # IP lookup and geolocation sites.
   "ip.cn" "ip138.com" "cip.cc" "ipip.net" "ipw.cn" "ip125.com"

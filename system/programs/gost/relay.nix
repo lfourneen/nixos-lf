@@ -30,10 +30,10 @@ in
     }
   ];
 
-  # Gost relay: with Clash on, gost only forwards to mihomo; with Clash off it is a
+  # Gost relay: with Mihomo on, gost only forwards to mihomo; with Mihomo off it is a
   # plain passthrough, so env-proxy consumers keep working without a warm-up.
   systemd.services.gost-relay = {
-    description = "Gost relay (forwards to mihomo, or passthrough when Clash is off)";
+    description = "Gost relay (forwards to mihomo, or passthrough when Mihomo is off)";
     after = [ "network.target" ];
     wantedBy = [ "multi-user.target" ];
     # Never stop retrying (else a crash-loop leaves proxied apps without internet)
@@ -94,7 +94,7 @@ in
         fi
 
         # Event-driven, adaptive sleep (see system/config/network/proxy/coordinator.nix): proxy-net-wake sends
-        # SIGWINCH on a Clash core change, which interrupts `wait`; SIGWINCH is
+        # SIGWINCH on a Mihomo core change, which interrupts `wait`; SIGWINCH is
         # ignore-by-default, so an early wake cannot kill this process before the
         # trap is installed. The interval adapts -- fast while a transition is
         # pending or the probe is degraded, up to 30 s when the mode is settled.
@@ -129,7 +129,7 @@ in
         }
 
         # Identity, not reachability: an impostor can bind :${toString port.mihomoMixed} but cannot land in
-        # clash-verge's cgroup, which the kernel reports through ss(8).
+        # mihomo's cgroup, which the kernel reports through ss(8).
         core_up() {
           ${config.my.proxy.listenerCheck} core-mixed >/dev/null 2>&1
         }
@@ -178,7 +178,7 @@ in
           # SO_REUSEPORT sockets and serves a share of the traffic forever.
           stop_current
           # proxy: only forward to mihomo, never dialing a target itself. direct:
-          # passthrough, which is what "Clash is off" means.
+          # passthrough, which is what "Mihomo is off" means.
           if [ "$1" = "proxy" ]; then
             "${gost}/bin/gost" \
                 "-L=http://127.0.0.1:${toString port.gostHttp}" \
@@ -288,17 +288,17 @@ in
                 ;;
               direct)
                 # Passthrough from the first round: nothing points at a core when
-                # Clash is off, so env-proxy consumers must not be left refused.
+                # Mihomo is off, so env-proxy consumers must not be left refused.
                 if start_gost direct; then
                   mode="direct"
-                  echo "gost-relay: Clash is off; passthrough relay on 127.0.0.1:${toString port.gostHttp}" >&2
+                  echo "gost-relay: Mihomo is off; passthrough relay on 127.0.0.1:${toString port.gostHttp}" >&2
                 else
                   mode="closed"
                 fi
                 ;;
               *)
                 if [ "$mode" = "proxy" ]; then
-                  echo "gost-relay: core gone (or not clash-verge's); closing" >&2
+                  echo "gost-relay: core gone (or not mihomo's); closing" >&2
                 fi
                 stop_current
                 mode="closed"

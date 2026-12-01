@@ -5,7 +5,7 @@ let
 
 in
 {
-  systemd.user.services.clash-profile-refresh-notify = {
+  systemd.user.services.mihomo-profile-refresh-notify = {
     Unit.Description = "Notify about failed subscription updates and proxy health";
     Service = {
       Type = "oneshot";
@@ -15,7 +15,7 @@ in
     };
   };
 
-  systemd.user.timers.clash-profile-refresh-notify = {
+  systemd.user.timers.mihomo-profile-refresh-notify = {
     Unit.Description = "Check local subscription update failures every five minutes";
     Timer = {
       OnStartupSec = "5m";

@@ -17,7 +17,7 @@ SETS = {4: 'source_recovery4', 6: 'source_recovery6'}
 FLUSH = ''.join(f'flush set inet lf_filter {name}\n' for name in SETS.values())
 STATE = Path('/run/proxy-mode')
 ACTIVE = STATE / 'source-recovery'
-SERVICE = 'clash-source-recovery-dns.service'
+SERVICE = 'mihomo-source-recovery-dns.service'
 
 
 def clock():

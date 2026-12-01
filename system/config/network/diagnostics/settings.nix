@@ -61,15 +61,15 @@ pkgs.writeText "proxy-inspect.json" (builtins.toJSON {
         (map (protocol: (listener "unbound-infrastructure" null protocol "127.0.0.1" machine.ports.unboundInfrastructure)
           // { uids = [ machine.uids.unboundInfrastructure ]; }) [ "tcp" "udp" ]);
     unix = lib.optionalAttrs config.my.proxy.managedCoreEnabled {
-      core-controller = { path = "/run/clash-verge-rev/core/mihomo.sock"; uid = machine.uids.clashCore; };
+      core-controller = { path = "/run/mihomo-core/core/mihomo.sock"; uid = machine.uids.mihomoCore; };
       desktop-controller = {
         path = "/run/user/${toString desktopUid}/mihomo/controller.sock";
         uid = desktopUid;
-        group = "clash-core";
+        group = "mihomo-core";
         mode = "0600";
       };
-    } // lib.optionalAttrs (config.systemd.sockets ? clash-strict) {
-      strict-browser = socketUnit "clash-strict";
+    } // lib.optionalAttrs (config.systemd.sockets ? mihomo-strict) {
+      strict-browser = socketUnit "mihomo-strict";
     } // lib.optionalAttrs (config.systemd.sockets ? hermes-containers) {
       hermes-containers = socketUnit "hermes-containers";
     };

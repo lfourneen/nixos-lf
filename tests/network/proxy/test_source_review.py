@@ -40,19 +40,19 @@ class ComparisonTests(unittest.TestCase):
         self.candidate.mkdir()
         after = json.loads(json.dumps(self.before))
         after['proxies'][0]['lf-source-server'] = 'new.example'
-        (self.candidate / 'clash-verge.yaml').write_text(json.dumps(after))
+        (self.candidate / 'mihomo.yaml').write_text(json.dumps(after))
         baseline_id = hashlib.sha256(json.dumps(self.before).encode()).hexdigest()
         self.baseline = self.source / 'approved' / baseline_id
         self.baseline.mkdir(parents=True)
-        (self.baseline / 'clash-verge.yaml').write_text(json.dumps(self.before))
+        (self.baseline / 'mihomo.yaml').write_text(json.dumps(self.before))
         (self.baseline / 'source-manifest.json').write_text('{"source_id":"one"}')
         (self.source / 'approved/settled.json').write_text(json.dumps(dict(digest=baseline_id)))
         self.stage = SimpleNamespace(
-            source_input=lambda _: ({}, self.candidate / 'clash-verge.yaml'),
+            source_input=lambda _: ({}, self.candidate / 'mihomo.yaml'),
             source_directory=lambda _: self.source,
             approved_root=lambda _, source: source / 'approved',
             snapshot_metadata=lambda _: None,
-            snapshot_digest=lambda directory: hashlib.sha256((directory / 'clash-verge.yaml').read_bytes()).hexdigest(),
+            snapshot_digest=lambda directory: hashlib.sha256((directory / 'mihomo.yaml').read_bytes()).hexdigest(),
             read_record=lambda path: json.loads(path.read_text()))
         self.findings = dict(verdict='deny', deny={'node_identity': 1}, warn={}, unknown={})
         self.record = dict(digest=self.stage.snapshot_digest(self.candidate), audit=self.findings, result='fallback')
@@ -85,11 +85,11 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(report['audit'], {})
 
     def test_changed_baseline_and_source_are_refused(self):
-        original = (self.baseline / 'clash-verge.yaml').read_bytes()
-        (self.baseline / 'clash-verge.yaml').write_text('{}')
+        original = (self.baseline / 'mihomo.yaml').read_bytes()
+        (self.baseline / 'mihomo.yaml').write_text('{}')
         with self.assertRaisesRegex(r.ReviewError, 'baseline has changed'):
             self.compare()
-        (self.baseline / 'clash-verge.yaml').write_bytes(original)
+        (self.baseline / 'mihomo.yaml').write_bytes(original)
         self.stage.source_directory = lambda _: self.root / 'other'
         with self.assertRaisesRegex(r.ReviewError, 'Source changed'):
             self.compare()
@@ -106,7 +106,7 @@ class ComparisonTests(unittest.TestCase):
         settings = self.root / 'settings.json'
         settings.write_text(json.dumps(self.settings))
         output = io.StringIO()
-        with patch.object(sys, 'argv', ['clash-diff', str(settings), '--json']), contextlib.redirect_stdout(output), \
+        with patch.object(sys, 'argv', ['mihomo-diff', str(settings), '--json']), contextlib.redirect_stdout(output), \
                 patch.object(r.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout='{"mode":"proxy"}')) as run:
             r.main()
         self.assertEqual(run.call_args.args[0][-2:], [str(settings), 'diff'])

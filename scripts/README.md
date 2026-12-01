@@ -266,7 +266,7 @@ Protected infrastructure domains cannot enter the suffix-blocking snapshot.
 
 Runs the checks listed for selected network components and archives the exact
 inputs and outcomes. Components come from
-`system/config/network/maintenance/sources.json`: `browser-isolation`, `clash`,
+`system/config/network/maintenance/sources.json`: `browser-isolation`, `mihomo-service`,
 `controlled-source`, `dns`, `firefox`, `firewall`, `gost`, `link-identity`,
 `mihomo`, `sing-tun`, `socks` and `tailscale`.
 
@@ -304,7 +304,7 @@ Measures controlled network workloads using the active policy.
 ./scripts/network-benchmark.py serve --bind 127.0.0.1 --port 18094
 ./scripts/network-benchmark.py measure --url http://127.0.0.1:18094 --samples 20
 ./scripts/network-benchmark.py layers --name origin.example.test --address 192.0.2.10 --samples 20
-./scripts/network-benchmark.py snapshot --tool system/programs/mihomo/service/clash-verge-stage.py
+./scripts/network-benchmark.py snapshot --tool system/programs/mihomo/service/mihomo-stage.py
 ```
 
 `serve` starts a loopback HTTP fixture. `measure` reports P50 and P95

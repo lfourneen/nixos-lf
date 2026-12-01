@@ -267,7 +267,7 @@ def recovery_window(runtime, outcome):
     marker = Path('/run/managed-source-recover-hold')
     active = Path('/run/managed-source-recover-active')
     unit = f'routing-recover-{outcome}.service'
-    uid = run('id', '-u', 'clash-fetch').stdout.strip()
+    uid = run('id', '-u', 'mihomo-fetch').stdout.strip()
     wire = ('ip', 'netns', 'exec', 'outside', 'nft')
     run(*wire, '-f', '-', input='''
 table inet recovery_wire {
@@ -324,7 +324,7 @@ table inet recovery_wire {
                     stream.terminate()
                     stream.wait(timeout=5)
         else:
-            run('systemctl', 'start', 'clash-source-recovery-revoke.service')
+            run('systemctl', 'start', 'mihomo-source-recovery-revoke.service')
             assert not (runtime / 'source-recovery').exists()
     finally:
         marker.unlink(missing_ok=True)
@@ -381,7 +381,7 @@ def cold_start():
     with ThreadPoolExecutor(max_workers=1) as executor:
         startup = executor.submit(run, 'proxy-control', 'on', timeout=125)
         try:
-            wait(lambda: Path('/run/clash-verge-rev/core/mihomo.sock').is_socket(), timeout=35)
+            wait(lambda: Path('/run/mihomo-core/core/mihomo.sock').is_socket(), timeout=35)
             time.sleep(36)
             assert not startup.done(), 'cold startup returned before its health target was warm'
             assert Path('/run/proxy-mode/status').read_text().strip() == 'blocked'
@@ -426,7 +426,7 @@ def check_delay_controls(mode):
     health = 'http://node.fixture.example:8080/'
     desktop = runpy.run_path('/etc/netsec_desktop.py')
     uid, front = desktop['USER'].pw_uid, desktop['SOCKET']
-    direct = '/run/clash-verge-rev/core/mihomo.sock'
+    direct = '/run/mihomo-core/core/mihomo.sock'
     group = 'Choice' if mode == 'rules' else 'lf-remote'
 
     def controller(path, root=False):
@@ -543,7 +543,7 @@ def check():
                   end='', flush=True)
         route('rules')
         run(sys.executable, '/etc/netsec-control.py', 'check_gui_controls')
-        print('GUI controls preserved system ownership in both submodes; root restored rules', flush=True)
+        print('desktop controls preserved system ownership in both submodes; root restored rules', flush=True)
         return
 
     run('systemd-run', '--unit=routing-http', 'ip', 'netns', 'exec', 'outside',
@@ -631,7 +631,7 @@ table inet routing_wire {
     assert '203.0.113.42' in raw and '198.18.' not in raw, raw
     run('python3', '/etc/netsec-assurance.py', 'dns', timeout=100)
     # A refresh must resolve real source/node addresses and download over the proxy.
-    run('systemctl', 'start', 'clash-source-refresh.service', timeout=160)
+    run('systemctl', 'start', 'mihomo-source-refresh.service', timeout=160)
     wait(lambda: status()['ready'])
     wire = json.loads(run('ip', 'netns', 'exec', 'outside', 'nft', '-j', 'list', 'table', 'inet', 'routing_wire').stdout)
     counters = {}
