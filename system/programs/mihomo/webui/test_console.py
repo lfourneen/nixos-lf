@@ -52,11 +52,11 @@ NODES = {
 }
 
 
-def fake_broker(action, args):
+def fake_broker(action, args, session=None):
     if action == "source.list":
         return SOURCES
     if action == "egress.list":
-        return FIXED_NODES
+        return {"nodes": FIXED_NODES, "binding": EGRESS_B}
     return {"result": "applied", "private": SECRET_URL}
 
 
@@ -133,6 +133,26 @@ class ConsoleTests(unittest.TestCase):
                                       headers={"Origin": "https://fixture.invalid"})[0], 403)
         self.assertEqual(self.request("/api/pair", {"code": code})[0], 200)
         self.assertEqual(self.request("/api/pair", {"code": code})[0], 401)
+
+    def test_lock_invalidates_token_even_after_unlock(self):
+        _, token = self.pair()
+        with patch.object(console, "local_session_active", return_value=False):
+            self.assertEqual(self.request("/api/status", headers=token)[0], 401)
+        self.assertEqual(self.request("/api/status", headers=token)[0], 401)
+        _, token = self.pair()
+        with patch.object(console, "local_session_active", return_value=False):
+            self.assertEqual(self.request("/api/action", {"action": "proxy.on"}, headers=token)[0], 401)
+        self.assertEqual(self.request("/api/status", headers=token)[0], 401)
+
+    def test_fixed_egress_forwards_the_catalog_binding_and_session(self):
+        _, token = self.pair()
+        catalog = self.request("/api/egress", headers=token)[2]["result"]
+        action = {"action": "proxy.routing", "mode": "proxy-only", "egress": catalog["nodes"][0]["id"]}
+        self.assertEqual(self.request("/api/action", action, headers=token)[0], 409)
+        with patch.object(console, "broker", side_effect=fake_broker) as broker:
+            self.assertEqual(self.request("/api/action", action | {"binding": catalog["binding"]}, headers=token)[0], 200)
+        broker.assert_called_once_with("proxy.routing",
+                                       {"mode": "proxy-only", "egress": EGRESS_A, "binding": EGRESS_B}, "fixture")
 
     def test_status_and_backend_fields_are_redacted(self):
         _, token = self.pair()

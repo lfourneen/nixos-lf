@@ -28,6 +28,32 @@ dns = module('real_dns', 'system/config/network/dns/real_proxy.py')
 
 
 class RoutingTests(unittest.TestCase):
+    def test_fixed_exit_catalog_binding_expires_when_snapshot_or_route_changes(self):
+        source_root = self.root / 'sources'
+        source_root.mkdir()
+        source_settings = self.root / 'source-settings.json'
+        source_settings.write_text(json.dumps({'root': str(source_root)}))
+        self.settings.update(source_settings=source_settings, source_tool='broker')
+        worker = SimpleNamespace(egress_nodes=Mock(return_value=['approved']),
+                                 select_pinned_egress=lambda nodes, egress: egress if egress in nodes else None)
+        snapshot = Mock(return_value=(worker, {}, None, Path('/approved/first'), {'revision': 'revision'}))
+        broker = SimpleNamespace(selected=Mock(return_value=source_root / 'one'),
+                                 pending_revocation=Mock(return_value={}), local_source=snapshot)
+        with patch.object(routing, 'module', return_value=broker):
+            with routing.transition_locks(self.settings) as source:
+                _, _, binding = routing.egress_catalog(self.settings, source)
+            routing.check_egress(self.settings, 'approved', binding)
+            with self.assertRaises(routing.EgressSelectionChanged):
+                routing.check_egress(self.settings, 'removed', binding)
+            record = routing.binding(self.settings)
+            routing.atomic(self.state / 'routing.json', dict(record, routing_epoch=record['routing_epoch'] + 1))
+            with self.assertRaises(routing.EgressSelectionChanged):
+                routing.check_egress(self.settings, 'approved', binding)
+            routing.atomic(self.state / 'routing.json', record)
+            snapshot.return_value = (worker, {}, None, Path('/approved/second'), {'revision': 'revision'})
+            with self.assertRaises(routing.EgressSelectionChanged):
+                routing.check_egress(self.settings, 'approved', binding)
+
     def test_unknown_egress_and_cross_egress_proofs_fail_closed(self):
         with self.assertRaises(ValueError):
             routing.begin(self.settings, 'proxy-only', '../node')

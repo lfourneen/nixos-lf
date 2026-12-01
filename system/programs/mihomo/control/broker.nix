@@ -16,7 +16,6 @@ let
     control = p.controlCommand;
     pkcheck = "${lib.getBin config.security.polkit.package}/bin/pkcheck";
     loginctl = "${pkgs.systemd}/bin/loginctl";
-    busctl = "${pkgs.systemd}/bin/busctl";
     libsystemd = "${lib.getLib pkgs.systemd}/lib/libsystemd.so.0";
   });
 

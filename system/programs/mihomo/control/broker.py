@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import select
-import shlex
 import socket
 import struct
 import subprocess
@@ -18,6 +17,7 @@ import sys
 MAX_REQUEST_BYTES = 64 * 1024
 SOURCE_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 DIGEST = re.compile(r'[0-9a-f]{64}')
+SESSION_ID = re.compile(r'[a-zA-Z0-9_-]{1,40}')
 POLKIT_PREFIX = 'io.github.lfourneen.mihomo.'
 SO_PEERPIDFD = getattr(socket, 'SO_PEERPIDFD', 77)
 
@@ -70,7 +70,8 @@ def process_start(pid):
 
 
 def session_properties(settings, identity):
-    result = subprocess.run([settings['loginctl'], 'show-session', '--property=Active,Remote,LockedHint,User,Seat,Type',
+    result = subprocess.run([settings['loginctl'], 'show-session', '-p', 'Active', '-p', 'Remote',
+                             '-p', 'LockedHint', '-p', 'User', '-p', 'Seat', '-p', 'Type',
                              '--', identity], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             timeout=5, check=False, text=True)
     if result.returncode != 0:
@@ -120,26 +121,39 @@ def active_session(settings, pidfd, uid):
     return identity, direct
 
 
-def authorize_session(settings, identity, action):
-    interface = 'org.freedesktop.PolicyKit1.Authority'
-    result = subprocess.run([settings['busctl'], '--timeout=90s', 'call', 'org.freedesktop.PolicyKit1',
-                             '/org/freedesktop/PolicyKit1/Authority', interface, 'CheckAuthorization',
-                             '(sa{sv})sa{ss}us', 'unix-session', '1', 'session-id', 's', identity,
-                             action, '0', '1', ''],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            text=True, timeout=95, check=False)
-    response = shlex.split(result.stdout)
-    if result.returncode != 0 or len(response) < 3 or response[0] != '(bba{ss})':
-        raise Refused('authorization-denied')
-    if response[1] == 'true':
-        return
-    if 'polkit.dismissed' in response[3:]:
-        raise Refused('authorization-cancelled')
-    raise Refused('authentication-agent-unavailable' if response[2] == 'true' else 'authorization-denied')
+def session_process(settings, identity, uid):
+    """Select a stable user process inside a bound desktop session."""
+    result = subprocess.run([settings['loginctl'], 'show-session', '-p', 'Scope', '--', identity],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, timeout=5, check=False)
+    if result.returncode != 0:
+        raise Refused('local-session-required')
+    fields = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+    scope = fields.get('Scope')
+    if not isinstance(scope, str) or re.fullmatch(r'[A-Za-z0-9_.@:-]{1,128}', scope) is None:
+        raise Refused('local-session-required')
+    try:
+        processes = (Path('/sys/fs/cgroup/user.slice') / f'user-{uid}.slice' / scope
+                     / 'cgroup.procs').read_text().split()
+    except OSError:
+        raise Refused('authentication-agent-unavailable') from None
+    for value in processes:
+        if not value.isdigit():
+            continue
+        pid = int(value)
+        try:
+            if Path(f'/proc/{pid}').stat().st_uid != uid:
+                continue
+        except OSError:
+            continue
+        start_time = process_start(pid)
+        if start_time is not None:
+            return f'{pid},{start_time},{uid}'
+    raise Refused('authentication-agent-unavailable')
 
 
 @contextmanager
-def authorize(settings, peer, pid, uid, authority):
+def authorize(settings, peer, pid, uid, authority, expected_session=None):
     # Pin the exact kernel socket peer, including across PID reuse while polkit waits.
     try:
         pidfd = peer.getsockopt(socket.SOL_SOCKET, SO_PEERPIDFD)
@@ -150,6 +164,11 @@ def authorize(settings, peer, pid, uid, authority):
         if start_time is None:
             raise Refused('local-session-required')
         session, direct = active_session(settings, pidfd, uid)
+        if expected_session is not None and session != expected_session:
+            raise Refused('local-session-required')
+        subject = (session_process(settings, session, uid)
+                   if expected_session is not None and not direct
+                   else f'{pid},{start_time},{uid}')
         events = select.poll()
         events.register(pidfd, select.POLLIN)
         events.register(peer, select.POLLHUP | select.POLLERR)
@@ -157,8 +176,13 @@ def authorize(settings, peer, pid, uid, authority):
         def confirm():
             if events.poll(0) or process_start(pid) != start_time or events.poll(0):
                 raise Refused('authorization-cancelled')
-            if session is not None and active_session(settings, pidfd, uid) != (session, direct):
-                raise Refused('authorization-cancelled')
+            if session is not None:
+                try:
+                    same_session = active_session(settings, pidfd, uid) == (session, direct)
+                except Refused:
+                    same_session = False
+                if not same_session:
+                    raise Refused('authorization-cancelled')
             environment = {'LF_DESKTOP_AUTH_UID': str(uid)}
             if session is not None:
                 environment['LF_DESKTOP_AUTH_SESSION'] = session
@@ -167,23 +191,19 @@ def authorize(settings, peer, pid, uid, authority):
         confirm()
         action = POLKIT_PREFIX + authority
         try:
-            # A user-manager scope or a terminal outside logind has no session
-            # to bind. Polkit still authenticates this exact process, and a
-            # terminal pkttyagent can present the text prompt, so returning to
-            # direct mode is never blocked on resolvable session metadata.
-            if direct or session is None:
-                result = subprocess.run([settings['pkcheck'], '--action-id', action, '--process',
-                                         f'{pid},{start_time},{uid}', '--allow-user-interaction'],
-                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.DEVNULL, timeout=90, check=False)
-                if result.returncode == 2:
-                    raise Refused('authentication-agent-unavailable')
-                if result.returncode == 3:
-                    raise Refused('authorization-cancelled')
-                if result.returncode != 0:
-                    raise Refused('authorization-denied')
-            else:
-                authorize_session(settings, session, action)
+            # Polkit session subjects cannot be checked by this root broker: it
+            # has no login session of its own. Use the exact process for CLI and
+            # a same-UID member of the bound session for the WebUI instead.
+            result = subprocess.run([settings['pkcheck'], '--action-id', action, '--process', subject,
+                                     '--allow-user-interaction'],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=90, check=False)
+            if result.returncode == 2:
+                raise Refused('authentication-agent-unavailable')
+            if result.returncode == 3:
+                raise Refused('authorization-cancelled')
+            if result.returncode != 0:
+                raise Refused('authorization-denied')
         except subprocess.TimeoutExpired:
             raise Refused('authorization-timeout') from None
         confirm()
@@ -198,9 +218,21 @@ def run_control(settings, *args, environment=None, output=False):
         proc = subprocess.run(command, check=True, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=230, env=environment)
         return json.loads(proc.stdout)
-    subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   timeout=230, env=environment)
+    result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=230, env=environment)
+    if args[0] in ('desktop-fixed', 'desktop-egress', 'desktop-on'):
+        if result.returncode == 77:
+            raise Refused('proxy-enable-required')
+        if result.returncode == 65:
+            raise Refused('egress-selection-changed')
+    result.check_returncode()
     return {'result': 'applied'}
+
+
+def fixed_egress(settings, request, command, key):
+    selected = identifier(request, key, DIGEST)
+    binding = identifier(request, 'binding', DIGEST, required=False)
+    return run_control(settings, command, selected, *([binding] if binding is not None else []))
 
 
 class SourceControl:
@@ -366,12 +398,12 @@ def dispatch(settings, request, approve):
         confirmed = approve('allow-direct')
         return run_control(settings, 'off', environment={**os.environ, **confirmed()})
     if action == 'proxy.routing':
-        request_fields(request, ('mode',), ('egress',))
-        if request['mode'] == 'rules' and 'egress' not in request:
+        request_fields(request, ('mode',), ('egress', 'binding'))
+        if request['mode'] == 'rules' and 'egress' not in request and 'binding' not in request:
             confirmed = approve('allow-rules')
             return run_control(settings, 'routing', 'rules', environment={**os.environ, **confirmed()})
         if request['mode'] == 'proxy-only':
-            return run_control(settings, 'routing', 'proxy-only', identifier(request, 'egress', DIGEST))
+            return fixed_egress(settings, request, 'desktop-fixed', 'egress')
         raise Refused('invalid-request')
     if action == 'proxy.recover':
         request_fields(request, ('cached',))
@@ -388,10 +420,10 @@ def dispatch(settings, request, approve):
             **os.environ, **confirmed(), 'LF_DESKTOP_RECOVERY_SOURCE': identity, 'LF_DESKTOP_RECOVERY_REVISION': revision})
     if action == 'egress.list':
         request_fields(request)
-        return run_control(settings, 'egress', 'list', output=True)
+        return run_control(settings, 'egress', 'desktop-list', output=True)
     if action == 'egress.use':
-        request_fields(request, ('id',))
-        return run_control(settings, 'desktop-egress', identifier(request, 'id', DIGEST))
+        request_fields(request, ('id',), ('binding',))
+        return fixed_egress(settings, request, 'desktop-egress', 'id')
     raise Refused('unknown-action')
 
 
@@ -410,9 +442,13 @@ def serve(settings, peer):
         except (UnicodeError, ValueError, RecursionError):
             raise Refused('invalid-request') from None
 
+        expected_session = request.pop('_session', None) if isinstance(request, dict) else None
+        if expected_session is not None and (not isinstance(expected_session, str)
+                                            or SESSION_ID.fullmatch(expected_session) is None):
+            raise Refused('invalid-request')
         with ExitStack() as approvals:
             def approve(authority):
-                return approvals.enter_context(authorize(settings, peer, pid, uid, authority))
+                return approvals.enter_context(authorize(settings, peer, pid, uid, authority, expected_session))
 
             result = dispatch(settings, request, approve)
         reply = dict(ok=True, result=result)

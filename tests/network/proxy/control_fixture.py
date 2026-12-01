@@ -157,7 +157,8 @@ def gui_controls():
 
 def refuse():
     state = Path('/run/proxy-mode')
-    assert (state / 'intent').read_text().strip() != 'proxy'
+    intent = state / 'intent'
+    assert not intent.exists() or intent.read_text().strip() != 'proxy'
     start = subprocess.run(['systemctl', 'start', 'mihomo.service'], capture_output=True, timeout=40)
     assert start.returncode != 0, start.stdout
     assert subprocess.run(['systemctl', 'is-active', '--quiet', 'mihomo.service']).returncode != 0

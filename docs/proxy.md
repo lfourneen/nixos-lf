@@ -140,7 +140,7 @@ mihomo-routing rules
 mihomo-routing proxy-only APPROVED_NODE_ID
 ```
 
-Both request proxy access (even from **A** or **C**) and report either the active mode or the failure reason in the terminal—without opening the WebUI. In **B** and **C**, `proxy-status` shows the routing selection, transaction epoch, observed core mode, and protocol coverage (the root commands are `sudo proxy-control routing rules` and `sudo proxy-control routing proxy-only`). Both submodes render core `mode: rule` so Mihomo evaluates the rendered rule list.
+From **A**, authorize `mihomo-on` before the desktop CLI or WebUI can select a fixed exit. In **B** and **C** with proxy intent, an explicit fixed exit selection requires no administrator prompt. Selecting `rules` requires system authentication. The CLI reports the active mode or failure reason in the terminal. In **B** and **C**, `proxy-status` shows the routing selection, transaction epoch, observed core mode, and protocol coverage. Both submodes render core `mode: rule` so Mihomo evaluates the rendered rule list.
 
 `rules` keeps subscription conditions (including domestic `DIRECT`, profile `REJECT`, and managed probe overrides), whereas runtime `proxy-only` pins all supported application traffic—native TCP/UDP, explicit proxies, strict Firefox, and both DNS validator transports—to a single fixed leaf from the accepted source's remote catch-all (auto-testing, fallback, and rule-group selection cannot swap it, `DIRECT`/`COMPATIBLE` remain refused, and original rules/groups/nodes are saved separately so switching back to `rules` restores them).
 

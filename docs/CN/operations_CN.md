@@ -4,7 +4,7 @@
 
 ## WebUI 与本机授权
 
-在本机终端运行 `mihomo-ui`；有图形环境时会自动打开浏览器，未自动打开时复制终端显示的本机地址并输入一次性配对码。`mihomo-on` 会请求管理员授权启动代理，并显示同一个管理入口；只用终端时运行 `mihomo-on --no-ui`。HTTP 服务空闲后关闭。Niri 由 Noctalia、GNOME 由 GNOME Shell 弹出系统认证窗口，管理员凭据在该窗口输入。概览会显示 `rules` 下最后一条 `MATCH` 规则所选组的当前节点和延迟，以及 `proxy-only` 下的固定出口。关闭网页后当前系统模式继续生效。
+在本机活动且已解锁的桌面会话中运行 `mihomo-ui`。浏览器未自动打开时，复制终端显示的回环地址并输入一次性配对码。`mihomo-on` 会请求管理员授权启动代理，并显示同一个管理入口。只用终端时运行 `mihomo-on --no-ui`。HTTP 服务在空闲到期、会话锁屏或切到其他会话后关闭。Niri 由 Noctalia、GNOME 由 GNOME Shell 弹出系统认证窗口，管理员凭据在该窗口输入。概览会显示 `rules` 下最后一条 `MATCH` 规则所选组的当前节点和延迟，以及 `proxy-only` 下的固定出口。关闭网页后当前系统模式继续生效。
 
 “设置”页可以切换 **谷地黄 / 武陵青** 两套强调色、**亮色 / 暗色** 外观，以及 **中文 / English** 界面文案。偏好写入 `$XDG_STATE_HOME/mihomo-ui/preferences.json`（未设置时回退到 `~/.local/state/mihomo-ui/`，再回退到运行时目录），文件权限为 `0600`；默认是谷地黄、亮色、中文。设置页底部有“重新加载界面”按钮；只更新静态界面时，后台服务会从当前系统配置重新读取资源，无需重启。若 `console.py` 本身变更，服务会在检测到当前系统配置后退出，重新运行 `mihomo-ui` 即可；新版会替换仍在提供旧 Nix store 资源的后台服务。
 
@@ -53,7 +53,7 @@ mihomo-off
 
 页面同时显示 **A/B/C** 和请求与实际生效的路由策略。WebUI 的“路由控制”页顶部写明了 `rules` 与 `proxy-only` 的区别：`rules` 按订阅规则分流并允许 DIRECT；`proxy-only` 把所有受管应用和 DNS 固定到一个已审核出口、不使用 DIRECT。`mihomo-on` 只进入 **B**，不会替你选路由模式。
 
-进入 `proxy-only` 需要指定已接受来源的固定出口，通过 `mihomo-node list --fixed` 查询出口 ID。固定出口下拉的占位项不会提交；要退出固定出口，使用“路由控制”里的“切换到规则路由”或：
+处于 **A** 时，先运行 `mihomo-on` 并授权启动代理，再选择 `proxy-only`。通过 `mihomo-node list --fixed` 查询已审核出口的 ID。如果打开列表后来源或路由有变化，刷新列表再选。要退出固定出口，使用“路由控制”里的“切换到规则路由”，或运行下面的命令。
 
 ```sh
 mihomo-routing rules

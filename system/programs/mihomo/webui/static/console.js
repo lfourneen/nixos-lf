@@ -62,6 +62,8 @@ const errors = {
   "source-changed": "订阅已在另一处发生变更。刷新后再试。",
   "node-not-in-group": "该规则组的节点列表已更新。请重新读取。",
   "egress-required": "请先选择一个已审核的出口。",
+  "egress-selection-changed": "来源或路由已更新，请从刷新后的列表重新选择出口。",
+  "proxy-enable-required": "请先授权启动代理，再应用固定出口。",
   "invalid-request": "请检查填写的内容。",
   "invalid-request-length": "来源定义超出控制台允许的大小。",
   "preferences-unavailable": "界面偏好暂时无法保存。",
@@ -86,6 +88,8 @@ const englishErrors = {
   "source-changed": "The source changed elsewhere. Refresh and try again.",
   "node-not-in-group": "The rule-group node list changed. Reload it.",
   "egress-required": "Choose a reviewed egress first.",
+  "egress-selection-changed": "The source or route changed. Choose an exit from the refreshed list.",
+  "proxy-enable-required": "Authorize starting the proxy before applying fixed egress.",
   "invalid-request": "Check the submitted values.",
   "invalid-request-length": "The source definition exceeds the console limit.",
   "preferences-unavailable": "Interface preferences could not be saved.",
@@ -139,18 +143,18 @@ const english = {
   "筛选节点": "Filter nodes",
   "搜索名称或协议": "Search name or protocol",
   "路由模式": "Routing modes",
-  "两种模式互斥；切换会经过保护模式 C 验证。": "The two modes are mutually exclusive; switching passes through protected mode C.",
+  "两种模式只能选一种。切换时，系统会先进入保护模式 C 进行验证。": "Only one mode can be active. Switching modes first runs verification in protected mode C.",
   "规则路由": "Rule routing",
   "固定出口": "Fixed egress",
-  "按订阅自带的分流规则运行。规则允许 DIRECT 的流量直接出网，其余按规则组走代理；可以在“节点”页切换规则组节点或测速。": "Runs the subscription's own routing rules. Traffic that the rules send DIRECT exits locally; everything else follows rule groups. Switch group nodes or test latency on the Nodes page.",
-  "所有受管应用和 DNS 都只通过一个已审核节点，不使用 DIRECT，规则组不再影响应用出口。切换或换节点会先进入保护模式 C，验证成功后才回到 B；失败会停在 C。": "All managed apps and DNS use one reviewed node only. DIRECT is not used and rule groups no longer affect app egress. Switching modes or nodes enters protected mode C first; success returns to B, failure stays in C.",
+  "按订阅自带的分流规则运行。规则允许直连的流量会直接出网，其余流量按规则组走代理。你可以在“节点”页切换规则组节点，也可以测试节点延迟。": "Uses the routing rules supplied by the subscription. Traffic that the rules allow as DIRECT exits locally, and all other traffic follows the rule groups. You can switch rule-group nodes or test node latency on the Nodes page.",
+  "所有受管应用和 DNS 都只通过一个已审核节点出网。规则中的 DIRECT 不会生效，规则组的选择也不再影响应用出口。切换模式或更换节点时，系统会先进入保护模式 C，验证通过后才回到 B。如果验证失败，会停在 C 等待处理。": "All managed apps and DNS exit through one reviewed node. DIRECT entries in the rules no longer apply, and rule-group choices no longer affect app egress. Switching modes or nodes first enters protected mode C, and the system returns to B only after verification succeeds. If verification fails, it stays in C until the problem is fixed.",
   "已应用": "Applied",
   "允许规则中的 DIRECT 直连，并恢复规则组节点选择。": "Allows DIRECT entries in the rules and restores rule-group node selection.",
   "切换到规则路由": "Switch to rule routing",
   "这是退出固定出口的入口。切换可能短暂进入保护模式 C，并需要管理员授权。": "This is the exit from fixed egress. Switching may briefly enter protected mode C and requires administrator authorization.",
-  "所有受管应用和 DNS 都通过一个已审核节点；规则中的 DIRECT 不生效。": "All managed apps and DNS use one reviewed node; DIRECT entries in the rules do not apply.",
+  "所有受管应用和 DNS 都通过一个已审核节点出网，规则中的 DIRECT 不会生效。": "All managed apps and DNS exit through one reviewed node, and DIRECT entries in the rules do not apply.",
   "当前订阅：": "Current source: ",
-  "。只显示该订阅中已审核、可用于固定出口的节点；其他订阅请先在“订阅”页切换。": ". Only reviewed nodes from this source that are eligible for fixed egress are shown; switch sources on the Sources page first.",
+  "。只显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请先在“订阅”页切换。": ". Only reviewed nodes from this source that are eligible for fixed egress are shown. To use another source, switch to it on the Sources page first.",
   "已审核出口": "Reviewed egress",
   "占位项不是“自动选择”，选中它不会提交。要退出固定出口，请使用上方的“切换到规则路由”。": "The placeholder is not an automatic choice and will not submit. To leave fixed egress, use Switch to rule routing above.",
   "应用固定出口": "Apply fixed egress",
@@ -159,7 +163,7 @@ const english = {
   "请求策略": "Requested policy",
   "生效策略": "Applied policy",
   "事务阶段": "Transaction phase",
-  "请求策略是目标；生效策略是当前已验证并生效的模式。两者不同表示事务仍在保护模式 C 中验证，不要把请求当成已生效。": "The requested policy is the target; the applied policy is the verified, active mode. If they differ, the transaction is still being verified in protected mode C. Do not treat the request as applied.",
+  "请求策略是目标，生效策略是当前已经过验证并正在运行的模式。两者不同说明事务仍在保护模式 C 中验证，请不要把请求当成已经生效。": "The requested policy is the target. The applied policy is the mode that passed verification and is running now. If they differ, the transaction is still being verified in protected mode C, so do not treat the request as applied.",
   "恢复被阻断的代理": "Recover blocked proxy",
   "可以尝试使用缓存，或请求管理员授权重新下载。": "Try the cached profile, or request administrator authorization to download again.",
   "使用缓存": "Use cache",
@@ -213,7 +217,7 @@ const english = {
   "退出固定出口，切换到规则路由": "Leave fixed egress and switch to rule routing",
   "当前已是规则路由": "Already using rule routing",
   "当前已是该出口": "Already using this egress",
-  "先选择一个固定出口；要退出固定出口请使用“切换到规则路由”。": "Choose a fixed egress first; to leave fixed egress, use Switch to rule routing.",
+  "请先选择一个固定出口。要退出固定出口，请使用上方的“切换到规则路由”。": "Choose a fixed egress first. To leave fixed egress, use Switch to rule routing above.",
   "当前生效的固定出口就是这个节点。": "This node is the active fixed egress.",
   "暂无登记来源，请先导入订阅。": "No sources are registered. Import a subscription first.",
   "已有通过验证的快照": "Has a verified snapshot",
@@ -228,7 +232,7 @@ const english = {
   "撤销来源": "Revoke source",
   "系统窗口将请求管理员确认。若撤销当前运行来源，系统会进入保护模式。": "A system window will ask an administrator to confirm. Revoking the running source puts the system into protected mode.",
   "规则组节点": "Rule-group nodes",
-  "当前订阅没有可用的固定出口；确认订阅已通过验证，或到“订阅”页切换来源。": "The current source has no usable fixed egress. Confirm the source passed verification, or switch sources on the Sources page.",
+  "当前订阅没有可用的固定出口。请确认订阅已通过验证，或到“订阅”页切换来源。": "The current source has no usable fixed egress. Confirm that the source passed verification, or switch sources on the Sources page.",
   "暂无可选择的规则组。": "No selectable rule group.",
   "没有匹配的节点。": "No matching nodes.",
   "已选": "Selected",
@@ -255,8 +259,8 @@ const english = {
   "已提交规则路由事务。": "Rule-routing transaction submitted.",
   "退出固定出口": "Leave fixed egress",
   "应用规则路由": "Apply rule routing",
-  "将取消固定出口，恢复按订阅规则分流；规则允许 DIRECT 的流量会直接出网。系统会经保护模式 C 重新验证，失败会停在 C。": "This removes fixed egress and restores subscription rules; traffic allowed as DIRECT exits locally. The system re-verifies through protected mode C and stays in C on failure.",
-  "将切换到规则路由并按订阅规则分流；规则允许 DIRECT 的流量会直接出网。系统可能要求管理员授权。": "This switches to rule routing and subscription rules; traffic allowed as DIRECT exits locally. Administrator authorization may be required.",
+  "这会取消固定出口，恢复按订阅规则分流。规则允许 DIRECT 的流量会直接出网。系统会通过保护模式 C 重新验证，失败会停在 C。": "This removes fixed egress and restores subscription rules. Traffic allowed as DIRECT exits locally. The system re-verifies through protected mode C and stays in C on failure.",
+  "这会切换到规则路由，并按订阅规则分流。规则允许 DIRECT 的流量会直接出网。系统可能要求管理员授权。": "This switches to rule routing and follows the subscription rules. Traffic allowed as DIRECT exits locally. Administrator authorization may be required.",
   "已提交固定出口事务。": "Fixed-egress transaction submitted.",
   "已尝试从缓存恢复。": "Attempted recovery from the cache.",
   "已提交重新下载请求。": "Download request submitted.",
@@ -284,7 +288,7 @@ const english = {
   "模式 C": "Mode C",
   "未授权": "Not authorized",
   "订阅 {source} · ": "Source {source} · ",
-  "仅显示该订阅中已审核、可用于固定出口的节点；其他订阅请到“订阅”页切换。": "Only reviewed nodes from this subscription that are eligible for fixed egress are shown; switch sources on the Sources page.",
+  "仅显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请到“订阅”页切换。": "Only reviewed nodes from this subscription that are eligible for fixed egress are shown. To use another source, switch to it on the Sources page.",
   "修改订阅": "Edit source",
   "保存修改": "Save changes",
   "更新界面": "Update interface",
@@ -398,6 +402,7 @@ const state = {
   group: "",
   nodeMode: "",
   egress: [],
+  egressBinding: null,
   ruleEgress: null,
   delays: new Map(),
   sourceError: "",
@@ -619,10 +624,12 @@ async function updateSources() {
 async function updateEgress() {
   try {
     const result = await request("/api/egress");
-    state.egress = Array.isArray(result) ? result : [];
+    state.egress = result.nodes;
+    state.egressBinding = result.binding;
     state.nodeError = "";
   } catch (error) {
     state.egress = [];
+    state.egressBinding = null;
     state.nodeError = error.message;
   }
   const select = element("egress-select");
@@ -742,9 +749,9 @@ function renderStatus() {
     : activeRoute === "rules" ? tr("当前已是规则路由") : tr("切换到规则路由"));
   element("rules-action").disabled = state.pending || (mode === "proxy" && activeRoute === "rules" && ready);
   text("fixed-action", sameEgress ? tr("当前已是该出口") : tr("应用固定出口"));
-  element("fixed-action").disabled = state.pending || !chosenEgress || sameEgress;
-  element("fixed-action").title = !chosenEgress
-    ? tr("先选择一个固定出口；要退出固定出口请使用“切换到规则路由”。")
+  element("fixed-action").disabled = state.pending || !chosenEgress || !state.egressBinding || sameEgress || mode === "direct";
+  element("fixed-action").title = mode === "direct" ? errorText("proxy-enable-required") : !chosenEgress
+    ? tr("请先选择一个固定出口。要退出固定出口，请使用上方的“切换到规则路由”。")
     : sameEgress ? tr("当前生效的固定出口就是这个节点。") : "";
   element("egress-select").disabled = state.pending || !state.egress.length;
   element("recover-cached").disabled = state.pending || status.source_recovery_cache !== "eligible";
@@ -801,7 +808,7 @@ function renderNodes() {
   const source = state.sources?.selected;
   text("nodes-title", fixed ? tr("已审核出口") : tr("规则组节点"));
   text("nodes-description", fixed
-    ? (source ? tr("订阅 {source} · ", {source}) : "") + tr("仅显示该订阅中已审核、可用于固定出口的节点；其他订阅请到“订阅”页切换。")
+    ? (source ? tr("订阅 {source} · ", {source}) : "") + tr("仅显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请到“订阅”页切换。")
     : tr("在规则组内切换节点或测试延迟。"));
   hidden("node-group-wrapper", fixed);
   const group = state.groups.find((item) => item.name === state.group);
@@ -812,7 +819,7 @@ function renderNodes() {
   list.replaceChildren();
   hidden("node-empty", Boolean(matches.length));
   text("node-empty", query ? tr("没有匹配的节点。") : (state.nodeError || (fixed
-    ? tr("当前订阅没有可用的固定出口；确认订阅已通过验证，或到“订阅”页切换来源。")
+    ? tr("当前订阅没有可用的固定出口。请确认订阅已通过验证，或到“订阅”页切换来源。")
     : tr("暂无可选择的规则组。"))));
   for (const node of matches) {
     const name = node.name || node.id.slice(0, 12);
@@ -826,7 +833,8 @@ function renderNodes() {
       actions.append(control(tr("测速"), () => measure(name)));
     }
     if (fixed) {
-      actions.append(control(tr("使用出口"), () => change("egress.use", {id: node.id}, tr("已提交固定出口切换。"), {
+      actions.append(control(tr("使用出口"), () => change("egress.use",
+        {id: node.id, binding: state.egressBinding}, tr("已提交固定出口切换。"), {
         title: tr("切换固定出口"),
         copy: tr("所有受管应用和 DNS 将只通过该节点出网，规则中的 DIRECT 不再生效。系统会先进入保护模式 C，验证失败会停在 C。"),
       }), selected));
@@ -1032,12 +1040,12 @@ element("rules-action").addEventListener("click", () => {
     leavingFixed ? tr("已提交退出固定出口的请求。") : tr("已提交规则路由事务。"), {
       title: leavingFixed ? tr("退出固定出口") : tr("应用规则路由"),
       copy: leavingFixed
-        ? tr("将取消固定出口，恢复按订阅规则分流；规则允许 DIRECT 的流量会直接出网。系统会经保护模式 C 重新验证，失败会停在 C。")
-        : tr("将切换到规则路由并按订阅规则分流；规则允许 DIRECT 的流量会直接出网。系统可能要求管理员授权。"),
+        ? tr("这会取消固定出口，恢复按订阅规则分流。规则允许 DIRECT 的流量会直接出网。系统会通过保护模式 C 重新验证，失败会停在 C。")
+        : tr("这会切换到规则路由，并按订阅规则分流。规则允许 DIRECT 的流量会直接出网。系统可能要求管理员授权。"),
     });
 });
 element("fixed-action").addEventListener("click", () => {
-  void change("proxy.routing", {mode: "proxy-only", egress: element("egress-select").value},
+  void change("proxy.routing", {mode: "proxy-only", egress: element("egress-select").value, binding: state.egressBinding},
     tr("已提交固定出口事务。"), {
       title: tr("应用固定出口"),
       copy: tr("所有受管应用和 DNS 将只通过所选节点出网，规则中的 DIRECT 不再生效。系统会先进入保护模式 C，验证失败会停在 C。"),

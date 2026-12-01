@@ -49,7 +49,7 @@ class RegistryTests(unittest.TestCase):
 
         with patch.object(c, 'run_control') as run:
             c.dispatch({}, {'action': 'proxy.routing', 'mode': 'proxy-only', 'egress': egress}, approve)
-            run.assert_called_once_with({}, 'routing', 'proxy-only', egress)
+            run.assert_called_once_with({}, 'desktop-fixed', egress)
             run.reset_mock()
             c.dispatch({}, {'action': 'proxy.routing', 'mode': 'rules'}, approve)
             self.assertEqual(run.call_args.args, ({}, 'routing', 'rules'))
@@ -91,9 +91,41 @@ class RegistryTests(unittest.TestCase):
                                  return_value=subprocess.CompletedProcess([], 0)) as run:
                 with c.authorize({'pkcheck': 'pkcheck'}, Peer(), os.getpid(), uid, 'allow-direct') as confirm:
                     self.assertEqual(confirm(), {'LF_DESKTOP_AUTH_UID': str(uid)})
+                with self.assertRaisesRegex(c.Refused, 'local-session-required'):
+                    with c.authorize({'pkcheck': 'pkcheck'}, Peer(), os.getpid(), uid, 'allow-direct', 'seat-session'):
+                        self.fail('an unbound process cannot authorize a browser session')
             command = run.call_args.args[0]
             self.assertIn('--process', command)
             self.assertIn('--allow-user-interaction', command)
+            self.assertNotIn('unix-session', command)
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
+    def test_desktop_session_authorization_uses_a_session_member(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            class Peer:
+                def getsockopt(self, level, option):
+                    if level == socket.SOL_SOCKET and option == c.SO_PEERPIDFD:
+                        return os.dup(read_fd)
+                    raise OSError
+
+                def fileno(self):
+                    return read_fd
+
+            uid = os.getuid()
+            with patch.object(c, 'active_session', return_value=('4', False)), \
+                    patch.object(c, 'session_process', return_value='4409,2688,1000') as member, \
+                    patch.object(c.subprocess, 'run',
+                                 return_value=subprocess.CompletedProcess([], 0)) as run:
+                with c.authorize({'pkcheck': 'pkcheck'}, Peer(), os.getpid(), uid,
+                                 'allow-direct', '4') as confirm:
+                    self.assertEqual(confirm(), {'LF_DESKTOP_AUTH_UID': str(uid),
+                                                 'LF_DESKTOP_AUTH_SESSION': '4'})
+            member.assert_called_once_with({'pkcheck': 'pkcheck'}, '4', uid)
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index('--process') + 1], '4409,2688,1000')
             self.assertNotIn('unix-session', command)
         finally:
             os.close(read_fd)
@@ -112,13 +144,20 @@ class RegistryTests(unittest.TestCase):
 
     def test_unique_active_login_session_is_still_bound(self):
         uid = os.getuid()
-        properties = {'User': str(uid), 'Remote': 'no', 'Active': 'yes',
-                      'LockedHint': 'no', 'Seat': 'seat0', 'Type': 'wayland'}
         sessions = subprocess.CompletedProcess([], 0, stdout=f'1 {uid} user seat0 tty2\n')
+        properties = dict(User=uid, Remote='no', Active='yes', LockedHint='no', Seat='seat0', Type='wayland')
+
+        def query(command, **kwargs):
+            if command[1] == 'list-sessions':
+                return sessions
+            fields = [value for flag, value in zip(command, command[1:]) if flag == '-p']
+            return subprocess.CompletedProcess(command, 0, stdout='\n'.join(f'{f}={properties[f]}' for f in fields))
+
         with patch.object(c, 'peer_session', return_value=None), \
-                patch.object(c.subprocess, 'run', return_value=sessions), \
-                patch.object(c, 'session_properties', return_value=properties):
+                patch.object(c.subprocess, 'run', side_effect=query):
             self.assertEqual(c.active_session({'loginctl': 'loginctl'}, 0, uid), ('1', False))
+            properties['LockedHint'] = 'yes'
+            self.assertEqual(c.active_session({'loginctl': 'loginctl'}, 0, uid), (None, False))
 
     def test_recovery_flush_failure_leaves_an_invalidated_marker_for_retry(self):
         recovery = b.load_module('source_recovery', os.environ.get('SOURCE_RECOVERY',

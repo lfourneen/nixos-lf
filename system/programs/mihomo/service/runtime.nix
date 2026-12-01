@@ -14,7 +14,8 @@ let
   ];
 
   prerequisites = topologyServices;
-  stage = "${pkgs.python3}/bin/python3 ${./mihomo-stage.py}";
+  stageTool = "${./mihomo-stage.py}";
+  stage = "${pkgs.python3}/bin/python3 ${stageTool}";
 
   coreStart = pkgs.writeShellScript "managed-mihomo-start" ''
     export PATH=${lib.makeBinPath [ pkgs.bash pkgs.coreutils pkgs.util-linux ]}:$PATH
@@ -22,7 +23,7 @@ let
       [ "@python@" "@namespacePath@" "@stageTool@" "@stageSettings@" "@core@" ]
       (map lib.escapeShellArg [
         "${pkgs.python3}/bin/python3" p.coreTopology.namespacePath
-        (toString ./mihomo-stage.py) (toString p.stageSettings) (toString p.coreLauncher)
+        stageTool (toString p.stageSettings) (toString p.coreLauncher)
       ])
       (builtins.readFile ./core-start.sh)}
   '';

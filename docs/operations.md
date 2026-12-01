@@ -4,7 +4,7 @@ English | [简体中文](CN/operations_CN.md) | [Documentation](README.md)
 
 ## WebUI and local authorization
 
-Run `mihomo-ui` in a local terminal; when a graphical environment is available it opens the browser automatically. Otherwise copy the printed loopback address into a browser and enter the one-time pairing code. `mihomo-on` requests administrator authorization to start the proxy and prints the same management entry point. Use `mihomo-on --no-ui` for a terminal-only start. The HTTP listener closes when idle. Niri uses the local Noctalia authentication agent, and GNOME uses the GNOME Shell agent. Enter administrative credentials in that system dialog. The overview shows the selected node and delay of the group targeted by the last `MATCH` rule in `rules`, or the fixed exit in `proxy-only`. Closing the browser leaves the current system mode in effect.
+Run `mihomo-ui` from an active, unlocked local desktop session. If the browser does not open automatically, copy the printed loopback address and enter the one-time pairing code. `mihomo-on` requests administrator authorization to start the proxy and prints the same management entry point. Use `mihomo-on --no-ui` for a terminal-only start. The HTTP listener closes when idle or when its desktop session locks or becomes inactive. Niri uses the local Noctalia authentication agent, and GNOME uses the GNOME Shell agent. Enter administrative credentials in that system dialog. The overview shows the selected node and delay of the group targeted by the last `MATCH` rule in `rules`, or the fixed exit in `proxy-only`. Closing the browser leaves the current system mode in effect.
 
 The Settings page switches between **Valley Yellow / Wuling Cyan** accent palettes, **light / dark** appearance, and **Chinese / English** interface text. Preferences are written to `$XDG_STATE_HOME/mihomo-ui/preferences.json` (falling back to `~/.local/state/mihomo-ui/`, then the runtime directory) with mode `0600`; the defaults are Valley Yellow, light, and Chinese. The Reload interface button at the bottom of Settings reloads the page; for static interface changes the background service reads the latest assets from current system configuration, so no restart is needed. If `console.py` itself changed, the service exits after noticing the current system configuration and you can run `mihomo-ui` again; the new version also replaces a detached server that is still serving assets from an old Nix store path.
 
@@ -53,7 +53,7 @@ mihomo-off
 
 The page displays both **A/B/C** and the requested and applied routing policy. The WebUI Routes page states the difference: `rules` uses the subscription's rules and permits DIRECT; `proxy-only` sends all managed application and DNS egress through one approved fixed exit and never uses DIRECT. `mihomo-on` only enters **B**; it does not choose the routing mode for you.
 
-Selecting `proxy-only` requires a fixed exit from the accepted source. Use `mihomo-node list --fixed` to find its ID. The placeholder in the fixed-exit dropdown is not a submission; leave fixed exit with **Switch to routing rules** on the Routes page or:
+From **A**, authorize `mihomo-on` before selecting `proxy-only`. Use `mihomo-node list --fixed` to find an approved exit ID. If the source or routing changes while the exit list is open, refresh the list and select again. Leave fixed exit with **Switch to routing rules** on the Routes page or run the following command.
 
 ```sh
 mihomo-routing rules

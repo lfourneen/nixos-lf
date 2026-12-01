@@ -661,7 +661,7 @@ pkgs.testers.runNixOSTest {
             raise
         finally:
             machine.execute("systemctl stop egress-capture-host.service egress-capture-core.service egress-capture-remote.service")
-            machine.copy_from_vm("/tmp/egress-evidence")
+            machine.copy_from_machine("/tmp/egress-evidence")
     ''}
     ${pkgs.lib.optionalString (!recoveryOnly) ''
     with subtest("root routing transactions, exact outer transports and proxied real DNS"):

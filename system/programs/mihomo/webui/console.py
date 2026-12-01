@@ -116,7 +116,9 @@ def socket_request(path, data, timeout):
     return json_object(reply)
 
 
-def broker(action, args):
+def broker(action, args, session=None):
+    if session is not None:
+        args = {**args, "_session": session}
     try:
         response = socket_request(BROKER, {"action": action, **args}, BROKER_SECONDS)
     except TimeoutError as error:
@@ -129,6 +131,7 @@ def broker(action, args):
     if not isinstance(error, str) or not ERROR_CODE.fullmatch(error):
         raise RequestError("invalid-backend-response", 502)
     authorization_errors = ("authorization-denied", "authorization-cancelled", "authorization-timeout",
+                            "proxy-enable-required",
                             "local-session-required", "authentication-agent-unavailable")
     raise RequestError(error, 403 if error in authorization_errors else 409)
 
@@ -332,11 +335,12 @@ def validate_action(action, args):
         required = {"id": valid_identifier}
         optional = {"url": https_url, "definition": lambda value: isinstance(value, dict), "revision": valid_digest}
     elif action == "proxy.routing":
-        required, optional = {"mode": lambda value: value in ("rules", "proxy-only")}, {"egress": valid_digest}
+        required, optional = {"mode": lambda value: value in ("rules", "proxy-only")}, {
+            "egress": valid_digest, "binding": valid_digest}
     elif action == "proxy.recover":
         required, optional = {"cached": lambda value: type(value) is bool}, {}
     elif action == "egress.use":
-        required, optional = {"id": valid_digest}, {}
+        required, optional = {"id": valid_digest}, {"binding": valid_digest}
     elif action == "nodes.use":
         required, optional = {"group": node_name, "name": node_name}, {}
     elif action == "nodes.delay":
@@ -353,7 +357,7 @@ def validate_action(action, args):
         raise RequestError("egress-required", 409)
 
 
-def perform(settings, action, args):
+def perform(settings, action, args, *, session=None):
     validate_action(action, args)
     if action == "status":
         return public_status(settings)
@@ -361,7 +365,7 @@ def perform(settings, action, args):
         return rule_egress(settings)
     if action.startswith("nodes."):
         return node_action(settings, action, args)
-    return broker(action, args)
+    return broker(action, args, session)
 
 
 def sanitized_result(action, value):
@@ -383,12 +387,14 @@ def sanitized_result(action, value):
         ]
         return public
     if action == "egress.list":
-        if not isinstance(value, list):
+        if (not isinstance(value, dict) or not valid_digest(value.get("binding"))
+                or not isinstance(value.get("nodes"), list)):
             raise RequestError("invalid-backend-response", 502)
-        return [{"id": item["id"],
-                 "name": item["name"] if node_name(item.get("name")) else None,
-                 "protocol": item["protocol"] if node_name(item.get("protocol")) else None}
-                for item in value if isinstance(item, dict) and valid_digest(item.get("id"))]
+        nodes = [{"id": item["id"],
+                  "name": item["name"] if node_name(item.get("name")) else None,
+                  "protocol": item["protocol"] if node_name(item.get("protocol")) else None}
+                 for item in value["nodes"] if isinstance(item, dict) and valid_digest(item.get("id"))]
+        return {"binding": value["binding"], "nodes": nodes}
     if action == "routing.summary":
         if not isinstance(value, dict):
             raise RequestError("invalid-backend-response", 502)
@@ -597,7 +603,8 @@ class Handler(BaseHTTPRequestHandler):
             if not action:
                 raise RequestError("not-found", 404)
             self.verify_token()
-            result = sanitized_result(action, perform(self.server.settings, action, {}))
+            self.verify_session()
+            result = sanitized_result(action, perform(self.server.settings, action, {}, session=self.server.session))
             self.reply(200, {"ok": True, "result": result})
         except RequestError as error:
             self.reply(error.status, {"ok": False, "error": error.code})
@@ -629,6 +636,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 if self.server.preferences_path is None:
                     raise RequestError("preferences-unavailable", 500)
+                self.verify_session()
                 try:
                     save_preferences(self.server.preferences_path, result)
                 except OSError as error:
@@ -640,8 +648,11 @@ class Handler(BaseHTTPRequestHandler):
                 action = data.pop("action", None)
                 if not isinstance(action, str) or action in READ_ACTIONS.values():
                     raise RequestError("invalid-request")
+                if (action == "egress.use" or action == "proxy.routing" and data.get("mode") == "proxy-only") \
+                        and "binding" not in data:
+                    raise RequestError("egress-selection-changed", 409)
                 self.verify_session()
-                result = sanitized_result(action, perform(self.server.settings, action, data))
+                result = sanitized_result(action, perform(self.server.settings, action, data, session=self.server.session))
             else:
                 raise RequestError("not-found", 404)
             self.reply(200, {"ok": True, "result": result})
@@ -649,7 +660,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(error.status, {"ok": False, "error": error.code})
 
     def verify_session(self):
-        if self.server.session and not local_session_active(self.server.settings, self.server.session):
+        if not self.server.session or not local_session_active(self.server.settings, self.server.session):
+            with self.server.sessions.lock:
+                self.server.sessions.tokens.clear()
+                self.server.sessions.pair_codes.clear()
             raise RequestError("session-required", 401)
 
 
@@ -668,8 +682,8 @@ def session_property(settings, session, key):
 def local_session_active(settings, identity):
     try:
         process = subprocess.run(
-            [settings["loginctl"], "show-session", identity,
-             "--property=Active,Remote,LockedHint,User,Seat"],
+            [settings["loginctl"], "show-session", "-p", "Active", "-p", "Remote", "-p", "LockedHint",
+             "-p", "User", "-p", "Seat", "-p", "Type", "--", identity],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2, check=True, text=True,
         )
     except (OSError, subprocess.SubprocessError):
@@ -677,7 +691,7 @@ def local_session_active(settings, identity):
     fields = dict(line.split("=", 1) for line in process.stdout.splitlines() if "=" in line)
     return (fields.get("User") == str(settings["desktop_uid"]) and bool(fields.get("Seat"))
             and fields.get("Remote") == "no" and fields.get("Active") == "yes"
-            and fields.get("LockedHint") == "no")
+            and fields.get("LockedHint") == "no" and fields.get("Type") in ("wayland", "x11"))
 
 
 def runtime_directory(uid):
@@ -853,11 +867,10 @@ def temporary_session(settings):
                 or not record.get("seat")):
             continue
         identity = record.get("session")
-        if isinstance(identity, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", identity):
+        if (isinstance(identity, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", identity)
+                and local_session_active(settings, identity)):
             choices.append(identity)
-    if len(choices) != 1 or not local_session_active(settings, choices[0]):
-        return None
-    return choices[0]
+    return choices[0] if len(choices) == 1 else None
 
 
 @contextmanager
@@ -944,7 +957,7 @@ def perform_serve(settings, control_path, session):
                         if not settings_are_current(settings):
                             break
                         next_settings = now + 8
-                    if session and now >= next_check:
+                    if now >= next_check:
                         if not local_session_active(settings, session):
                             break
                         next_check = now + 8
@@ -978,8 +991,10 @@ def pair_code(path):
 def launch(settings_file, settings):
     uid = settings["desktop_uid"]
     session = temporary_session(settings)
+    if not session:
+        raise RequestError("local-session-required")
     directory = runtime_directory(uid)
-    key = f"session-{session or 'unbound'}"
+    key = f"session-{session}"
     path = directory / f"{key}.sock"
     lock_fd = os.open(directory / f"{key}.lock", os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(lock_fd, "rb") as lock:
@@ -1000,7 +1015,7 @@ def launch(settings_file, settings):
             # CSS/JS forever. Replace it instead of handing back its code.
             terminate_console_server(path)
         detached = subprocess.Popen(
-            [sys.executable, "-I", __file__, settings_file, "_serve", str(path), session or ""],
+            [sys.executable, "-I", __file__, settings_file, "_serve", str(path), session],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
         )
         deadline = time.monotonic() + 5
@@ -1105,7 +1120,7 @@ def main():
         raise RequestError("desktop-user-required")
     if name == "_serve":
         path, session = argv
-        if session and not local_session_active(settings, session):
+        if not session or not local_session_active(settings, session):
             raise RequestError("local-session-required")
         perform_serve(settings, Path(path), session)
         return
@@ -1117,6 +1132,8 @@ def main():
     validate_action(action, args)
     with terminal_authorization(settings, action, args):
         result = perform(settings, action, args)
+    if action == "egress.list":
+        result = result["nodes"]
     if result is not None:
         print(json.dumps(result, ensure_ascii=True, indent=2))
     if name == "on" and not parsed.no_ui:
@@ -1143,6 +1160,9 @@ if __name__ == "__main__":
             fallback = {"off": "sudo proxy-control off", "on": "sudo proxy-control on"}.get(command)
             if fallback:
                 print(f"Fallback without a desktop agent: {fallback}", file=sys.stderr)
+            elif command == "ui":
+                print("Open mihomo-ui from an active local desktop session, or use the mihomo CLI.",
+                      file=sys.stderr)
             elif command == "ui":
                 print("Run mihomo-ui from an active local desktop session.", file=sys.stderr)
         raise SystemExit(1)

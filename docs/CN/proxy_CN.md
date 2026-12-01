@@ -140,7 +140,7 @@ mihomo-routing rules
 mihomo-routing proxy-only APPROVED_NODE_ID
 ```
 
-两条命令都会请求代理访问（在 **A** 或 **C** 里也能直接跑），只在终端打印成功模式或失败原因，不启动 WebUI、不发桌面通知、也不打印概览；**B** 和 **C** 中可用 `proxy-status` 看路由选择、事务 epoch、观测核心模式和协议覆盖（底层入口是 `sudo proxy-control routing rules` 和 `sudo proxy-control routing proxy-only`）。两者渲染的核心设置都是 `mode: rule`——意思是让 Mihomo 去跑规则表，并不是选 `rules` 还是 `proxy-only`。
+处于 **A** 时，先运行 `mihomo-on` 并授权启动代理，再通过桌面 CLI 或 WebUI 选择固定出口。在 **B** 或保持代理意图的 **C** 中，显式选择固定出口无需管理员弹窗。选用 `rules` 需要系统授权。CLI 在终端显示生效模式或失败原因。在 **B** 和 **C** 中，`proxy-status` 会显示路由选择、事务 epoch、观测核心模式和协议覆盖。两种子模式都将核心设为 `mode: rule`，由 Mihomo 执行渲染后的规则表。
 
 `rules` 保留订阅分流（国内 `DIRECT`、profile `REJECT` 和受管探针规则），而运行时 `proxy-only` 会把所有受支持的应用流量——原生 TCP/UDP、显式代理、严格 Firefox 和两个 DNS 验证器传输——全部绑死到已接受来源远程兜底组里的唯一一个固定叶节点（自动测速、fallback 和规则分组选择都换不掉它，最终适配器仍拒 `DIRECT`/`COMPATIBLE`，原规则、分组和所有固定节点另行保存以便切回 `rules` 时恢复）。
 

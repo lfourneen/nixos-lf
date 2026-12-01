@@ -2,7 +2,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import importlib.util
 import json
 from pathlib import Path
 import runpy
@@ -646,15 +645,10 @@ table inet routing_wire {
     print('Wire evidence: application TCP, source refresh and real DNS used only pinned node transports', counters, flush=True)
 
     # Repeating a ready selection must preserve the core and policy generation.
-    stage_settings = json.loads(Path('/etc/netsec-managed.json').read_text())
-    spec = importlib.util.spec_from_file_location('routing_stage', stage_settings['stage'])
-    stage = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(stage)
-    settings = json.loads(Path(stage_settings['stageSettings']).read_text())
-    pid = stage.service_request(settings, 'GET', '/status')['core_pid']
+    pid = run('systemctl', 'show', 'mihomo.service', '-p', 'MainPID', '--value').stdout
     epoch = status()['routing_epoch']
     route('proxy-only')
-    assert stage.service_request(settings, 'GET', '/status')['core_pid'] == pid
+    assert run('systemctl', 'show', 'mihomo.service', '-p', 'MainPID', '--value').stdout == pid
     assert status()['routing_epoch'] == epoch
     invalid = run('proxy-control', 'routing', '../rules', required=False)
     assert invalid.returncode and status()['routing_epoch'] == epoch

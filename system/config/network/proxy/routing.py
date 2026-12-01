@@ -1,5 +1,5 @@
 """Root-selected immutable routing policies and a verified outer-transport boundary."""
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import fcntl
 import hashlib
 import importlib.util
@@ -131,16 +131,64 @@ def initialize(settings, mode=None):
         egress_requested=None, egress_epoch=egress_epoch))
 
 
+def inherited_source_lock(root):
+    value = os.environ.get('LF_ROUTING_SOURCE_FD')
+    if not value:
+        return False
+    descriptor = int(value)
+    if not os.path.samestat(os.fstat(descriptor), (Path(root) / 'source.lock').stat()):
+        raise ValueError('wrong source lock descriptor')
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return True
+
+
 @contextmanager
 def transition_locks(settings):
     """The operator lock is held by proxy-control; acquire source, auth, policy."""
     source = read(settings['source_settings'])
     with ExitStack() as stack:
-        for path in (Path(source['root']) / 'source.lock',
-                     Path(settings['state']) / 'authorization.lock', Path(settings['state']) / 'lock'):
+        state = Path(settings['state'])
+        paths = [state / 'authorization.lock', state / 'lock']
+        if not inherited_source_lock(source['root']):
+            paths.insert(0, Path(source['root']) / 'source.lock')
+        for path in paths:
             stream = stack.enter_context(path.open('a'))
             fcntl.flock(stream, fcntl.LOCK_EX)
         yield source
+
+
+class EgressSelectionChanged(ValueError):
+    pass
+
+
+def egress_catalog(settings, source_settings):
+    record = binding(settings)
+    broker = module(settings['source_tool'], 'routing_source')
+    root = Path(source_settings['root'])
+    source = broker.selected(root)
+    if broker.pending_revocation(root).get('source_id') == source.name:
+        raise ValueError('source revocation is in progress')
+    worker, base, _, approved, manifest = broker.local_source(source_settings, source, 'proxy-only')
+    selection_binding = sha(json.dumps([
+        record['boot_id'], record['routing_epoch'], record['routing_policy_digest'],
+        source.name, manifest['revision'], approved.name,
+    ]).encode())
+    tunnel = settings.get('ip_tunnel')
+    nodes = worker.egress_nodes(base, tunnel['policy'] if tunnel else None, require_protected=True)
+    return worker, nodes, selection_binding
+
+
+def check_egress(settings, egress_id, expected=None):
+    with transition_locks(settings) as source_settings:
+        try:
+            worker, nodes, current = egress_catalog(settings, source_settings)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            if expected is not None:
+                raise EgressSelectionChanged from error
+            raise
+        if (expected is not None and expected != current
+                or worker.select_pinned_egress(nodes, egress_id) is None):
+            raise EgressSelectionChanged
 
 
 def stop_ip_tunnel(settings):
@@ -484,15 +532,16 @@ def main():
     elif command == 'begin' and len(sys.argv) in (4, 5):
         begin(settings, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None,
               os.environ.get('LF_SOURCE_GENERATION'))
-    elif command == 'egresses' and len(sys.argv) == 3:
+    elif command in ('egresses', 'desktop-egresses') and len(sys.argv) == 3:
         with transition_locks(settings) as source_settings:
-            broker = module(settings['source_tool'], 'routing_source')
-            worker, base, *_ = broker.local_source(source_settings, broker.selected(Path(source_settings['root'])), 'proxy-only')
-            print(json.dumps([dict(id=worker.node_identity(node), name=node['name'], protocol=node['type'],
+            worker, nodes, selection_binding = egress_catalog(settings, source_settings)
+            choices = [dict(id=worker.node_identity(node), name=node['name'], protocol=node['type'],
                 udp=node.get('udp', node['type'] in ('hysteria2', 'tuic')) is True)
-                for node in worker.egress_nodes(base, settings['ip_tunnel']['policy'] if settings.get('ip_tunnel') else None,
-                                                require_protected=True)],
-                ensure_ascii=True))
+                for node in nodes]
+            print(json.dumps(dict(nodes=choices, binding=selection_binding) if command == 'desktop-egresses'
+                             else choices, ensure_ascii=True))
+    elif command == 'check-egress' and len(sys.argv) in (4, 5):
+        check_egress(settings, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None)
     elif command == 'stop-ip-tunnel' and len(sys.argv) == 3:
         stop_ip_tunnel(settings)
     elif command == 'recover' and len(sys.argv) == 3:
@@ -513,7 +562,8 @@ def main():
             raise SystemExit(1)
         stage = module(settings['stage_tool'], 'routing_stage')
         stage_settings = read(settings['stage_settings'])
-        with stage.source_lock(stage_settings):
+        lock = nullcontext() if inherited_source_lock(stage_settings['source_root']) else stage.source_lock(stage_settings)
+        with lock:
             effective = Path(settings['runtime']) / 'effective'
             authority = Path(settings['state']) / 'authorized-config'
             stage.verify(effective, authority.with_name('config-digest'), authority)
@@ -527,6 +577,9 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except EgressSelectionChanged:
+        print('proxy routing: egress-selection-changed', file=sys.stderr)
+        raise SystemExit(65)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         codes = {
             'proxy-only requires an accepted pinned local source': 'accepted-source-required',

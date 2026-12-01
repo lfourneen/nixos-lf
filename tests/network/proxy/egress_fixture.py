@@ -335,6 +335,8 @@ def check():
     evidence['rules_split'] = [EXITS[2][0], EXITS[1][0]]
     choices = json.loads(run('proxy-control', 'egress', 'list').stdout)
     assert len(choices) == 3, choices
+    catalog = json.loads(run('proxy-control', 'egress', 'desktop-list').stdout)
+    assert catalog['nodes'] == choices
     capture_binary = shutil.which('tcpdump')
     assert capture_binary, 'tcpdump missing from the VM package closure'
     core_indexes = {core_index()}
@@ -370,9 +372,17 @@ def check():
             assert all(json.loads(line)['peer'] == EXITS[2][0] for line in received.splitlines()), received
             run('systemctl', 'stop', 'egress-old-flows.service')
             evidence['old_flows'] = 'TCP closed; UDP old exit stopped across concurrent source refresh'
+        elif before['routing_applied'] == 'rules':
+            run('proxy-control', 'desktop-fixed', choice['id'], catalog['binding'])
         else:
             run('proxy-control', 'egress', choice['id'])
         current = status()
+        if before['routing_applied'] == 'rules':
+            pid = run('systemctl', 'show', 'mihomo.service', '-p', 'MainPID', '--value').stdout
+            stale = run('proxy-control', 'desktop-egress', choice['id'], catalog['binding'], required=False)
+            assert stale.returncode == 65, (stale.stdout, stale.stderr)
+            assert run('systemctl', 'show', 'mihomo.service', '-p', 'MainPID', '--value').stdout == pid
+            assert status()['ready'] and status()['routing_epoch'] == current['routing_epoch']
         core_indexes.add(core_index())
         assert current['ready'] and current['egress_requested'] == choice['id'], current
         assert current['egress_epoch'] > before.get('egress_epoch', 0)
@@ -491,6 +501,16 @@ def check():
     run('systemctl', 'stop', 'egress-node-1.service', 'egress-node-2.service')
     run('systemd-run', '--unit=control-node', 'ip', 'netns', 'exec', 'outside',
         Path('/etc/netsec-core').read_text().strip(), '-d', '/run/netsec-node', '-f', '/run/netsec-node.json')
+    wait(lambda: status()['ready'])
+    run('proxy-control', 'off')
+    before = status()
+    assert before['mode'] == 'direct'
+    denied = run('setpriv', '--reuid=1000', '--regid=users', '--clear-groups',
+                 'mihomo-routing', 'proxy-only', choices[0]['id'], required=False)
+    assert denied.returncode and 'proxy-enable-required' in denied.stderr, denied
+    after = status()
+    assert after['mode'] == 'direct' and after['routing_epoch'] == before['routing_epoch'], after
+    run('proxy-control', 'on')
     wait(lambda: status()['ready'])
 
 

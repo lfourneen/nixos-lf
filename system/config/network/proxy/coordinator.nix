@@ -1206,17 +1206,20 @@ NFT_OFF
           if [ "$2" = list ]; then
             exec ${config.my.proxy.routingCommand} egresses
           fi
+          if [ "$2" = desktop-list ]; then
+            exec ${config.my.proxy.routingCommand} desktop-egresses
+          fi
           [[ "$2" =~ ^[a-f0-9]{64}$ ]] || { echo 'Invalid egress ID' >&2; exit 2; }
           exec "$0" routing proxy-only "$2"
           ;;
-        routing|recover|on|desktop-on|desktop-egress)
+        routing|recover|on|desktop-on|desktop-fixed|desktop-egress)
           [ "$EUID" = 0 ] || { echo "Use sudo proxy-control $*" >&2; exit 1; }
           recovery=0
           recovery_source=recover
           keep_selection=0
           explicit_start=0
-          desktop_egress=0
           original_action="$1"
+          egress_binding=()
           if [ "$1" = recover ]; then
             case "$#:''${2:-}" in
               1:) ;;
@@ -1230,9 +1233,9 @@ NFT_OFF
             keep_selection=1
             if [ "$1" = on ]; then explicit_start=1; fi
           else
-            if [ "$1" = desktop-egress ]; then
-              [ "$#" = 2 ] || exit 2
-              desktop_egress=1
+            if [ "$1" = desktop-fixed ] || [ "$1" = desktop-egress ]; then
+              [ "$#" = 2 ] || { [ "$#" = 3 ] && [[ "$3" =~ ^[a-f0-9]{64}$ ]]; } || exit 2
+              if [ "$#" = 3 ]; then egress_binding=("$3"); fi
               set -- routing proxy-only "$2"
             fi
             [ "$#" = 2 ] || { [ "$#" = 3 ] && [ "$2" = proxy-only ] && [[ "$3" =~ ^[a-f0-9]{64}$ ]]; } \
@@ -1243,15 +1246,18 @@ NFT_OFF
           exec 8>/run/proxy-mode/operator.lock
           flock -x -w 30 8 || { echo 'Routing switch failed: another operation holds the control lock'; exit 1; }
           desktop_session_valid || exit 1
-          ${config.my.proxy.routingCommand} initialize
           initial_mode=$(cat /run/proxy-mode/status 2>/dev/null || true)
-          if [ "$desktop_egress" = 1 ]; then
+          if [ "$original_action" = desktop-fixed ] || [ "$original_action" = desktop-egress ]; then
             if { [ "$initial_mode" != proxy ] && [ "$initial_mode" != blocked ]; } \
-              || [ "$(cat /run/proxy-mode/intent 2>/dev/null)" != proxy ] \
-              || [ "$(${config.my.proxy.routingCommand} requested)" != proxy-only ]; then
-              echo 'Fixed egress selection requires an existing proxy-only request.' >&2
-              exit 1
+              || [ "$(cat /run/proxy-mode/intent 2>/dev/null)" != proxy ]; then
+              echo 'Use mihomo-on to authorize proxying before selecting fixed egress.' >&2
+              exit 77
             fi
+          fi
+          ${config.my.proxy.routingCommand} initialize
+          if [ "$original_action" = desktop-egress ] \
+            && [ "$(${config.my.proxy.routingCommand} requested)" != proxy-only ]; then
+            exit 65
           fi
           if [ "$recovery" = 1 ]; then
             [ "$initial_mode" = blocked ] && [ "$(cat /run/proxy-mode/intent)" = proxy ] \
@@ -1293,6 +1299,14 @@ NFT_OFF
           fi
           egress_args=()
           if [ "$#" = 3 ]; then egress_args=("$3"); fi
+          source_lock_fd=""
+          if [ "$#" = 3 ]; then
+            # Hold the source selection through preflight and routing commit.
+            exec 6>>${lib.escapeShellArg config.my.proxy.sourceRoot}/source.lock
+            flock -x -w 5 6 || { echo 'Source selection is busy. Retry in a moment.' >&2; exit 1; }
+            source_lock_fd=6
+            LF_ROUTING_SOURCE_FD=6 ${config.my.proxy.routingCommand} check-egress "$3" "''${egress_binding[@]}"
+          fi
           health_diagnostic() {
             ${pkgs.python3}/bin/python3 ${./state.py} proxy --routing "$transaction_target" --routing-epoch "$transaction_epoch" \
               | jq -r --argjson epoch "$transaction_epoch" '
@@ -1318,6 +1332,7 @@ NFT_OFF
           }
           transaction_failed() {
             trap "" ERR INT TERM HUP
+            if [ -n "$source_lock_fd" ]; then exec 6>&-; source_lock_fd=""; fi
             flock -x -w 30 8 || return 1
             local outcome="''${1:-}" diagnostic=""
             if [ -n "$transaction_epoch" ]; then
@@ -1348,7 +1363,8 @@ NFT_OFF
           trap 'transaction_failed interrupted; exit 130' INT
           trap 'transaction_failed terminated; exit 143' TERM
           trap 'transaction_failed disconnected; exit 129' HUP
-          if [ "$recovery" = 0 ] && [ -z "''${LF_SOURCE_GENERATION:-}" ] && ${config.my.proxy.routingCommand} same-ready "$2" "''${egress_args[@]}"; then
+          if [ "$recovery" = 0 ] && [ -z "''${LF_SOURCE_GENERATION:-}" ] \
+            && LF_ROUTING_SOURCE_FD="$source_lock_fd" ${config.my.proxy.routingCommand} same-ready "$2" "''${egress_args[@]}"; then
             trap - ERR INT TERM HUP
             echo "Routing already active: $2"
             exit 0
@@ -1382,7 +1398,8 @@ NFT_OFF
             systemctl stop mihomo.service
             systemctl restart gost-relay.service
             transaction_step=prepare
-            ${config.my.proxy.routingCommand} begin "$2" "''${egress_args[@]}"
+            LF_ROUTING_SOURCE_FD="$source_lock_fd" ${config.my.proxy.routingCommand} begin "$2" "''${egress_args[@]}"
+            if [ -n "$source_lock_fd" ]; then exec 6>&-; source_lock_fd=""; fi
             transaction_epoch=$(${config.my.proxy.routingCommand} view | jq -r .routing_epoch)
             transaction_step=dns
             systemctl restart dnsmasq.service socket-guest-dns.service
