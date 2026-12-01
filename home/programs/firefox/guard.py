@@ -87,6 +87,21 @@ def arguments(values):
     return result
 
 
+def local_ui(values):
+    """Only a literal loopback page is safe while the host is in Mode C."""
+    urls = [value for value in values if not value.startswith("-")]
+    flags = [value for value in values if value.startswith("-")]
+    if len(urls) != 1 or set(flags) - {"--new-window", "--private-window", "--new-tab"}:
+        return False
+    try:
+        target = urlsplit(urls[0])
+        address = ipaddress.ip_address(target.hostname)
+    except (TypeError, ValueError):
+        return False
+    return (target.scheme in {"http", "https"} and address.is_loopback
+            and not target.username and not target.password)
+
+
 def verify_running_generation(profile, binary):
     # Gecko's Linux lock symlink records the owning PID. Refuse remoting into
     # an older package: checking new files cannot update a running process.
@@ -135,7 +150,7 @@ def prepare(settings, binary, values=(), check=None, check_core=None, check_font
         mode = verdict.get("mode", "unknown")
         if settings.get("requireProxy") and mode != "proxy":
             raise ValueError("this browser requires healthy proxy Mode B")
-        if mode not in {"direct", "proxy"}:
+        if mode not in {"direct", "proxy"} and (mode != "blocked" or not local_ui(values)):
             raise ValueError("network policy is " + mode + "; use mihomo-on/mihomo-off")
         if mode == "proxy":
             if not verdict.get("ready"):

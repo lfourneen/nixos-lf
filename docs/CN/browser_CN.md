@@ -10,7 +10,7 @@
 
 **C**、未知状态和 `unenforced` 都会直接拒绝启动。预检结束时还会再核对一遍策略代次、路由 epoch 和出口 epoch，往已经打开的浏览器实例里传链接也走同样的检查。浏览器跑起来之后，后续的状态变化由 relay 和防火墙负责兜底。
 
-通过预检后，启动器会在严格隐私下检查字体，再把浏览器放进下面的外层沙箱里跑。宿主侧的实例记录会结合进程启动时间和包身份来拒绝复用旧包，stale profile lock 里的命名空间 PID 也不会被当成宿主桌面进程。桌面入口和 MIME 关联都指向它（原来的 Zen/Chrome 入口 ID 也重定到了 Firefox）。策略改动后需要完整重启浏览器；如果只想检查前提条件而不创建 profile 或开窗口，可以跑 `firefox --check` 或 `firefox-identity --check`。
+通过预检后，身份浏览器会在严格隐私下检查字体，再把浏览器放进下面的外层沙箱里跑；日常 Firefox 跳过固定字体清单。宿主侧的实例记录会结合进程启动时间和包身份来拒绝复用旧包，stale profile lock 里的命名空间 PID 也不会被当成宿主桌面进程。桌面入口和 MIME 关联都指向它（原来的 Zen/Chrome 入口 ID 也重定到了 Firefox）。策略改动后需要完整重启浏览器；如果只想检查前提条件而不创建 profile 或开窗口，可以跑 `firefox --check` 或 `firefox-identity --check`。
 
 ## 外层沙箱
 
@@ -28,7 +28,7 @@
 
 系统证书信任使用 `/etc/ssl/certs/ca-certificates.crt` 下的 NixOS CA bundle（包含声明的系统 CA）。启动器会解析它的符号链接，把实际文件只读挂载到对应路径，让 NSS/p11-kit 能读到，同时不暴露 `/etc/static` 或整个宿主证书目录。找不到 CA bundle 就直接拒绝启动，证书校验也始终保持开启。
 
-`my.firefox.nvidiaAcceleration` 默认跟随声明的 NVIDIA 驱动，把渲染需要的 GPU 节点和只读 EGL 配置放进来，藏掉无关设备和 modesetting 接口。设为 `false` 可以把权限进一步收到只留 render 节点；Gecko 沙箱继续生效，锁定隐私策略也依然禁用 WebGL。
+`my.firefox.nvidiaAcceleration` 默认跟随声明的 NVIDIA 驱动，把渲染需要的 GPU 节点和只读 EGL 配置放进来，藏掉无关设备和 modesetting 接口。设为 `false` 可以把权限进一步收到只留 render 节点；Gecko 沙箱继续生效，身份浏览器也依然禁用 WebGL。
 
 ### 系统接口与文件访问
 
@@ -50,11 +50,11 @@
 
 | 入口 | 可用模式 | Profile 与网络 |
 |---|---|---|
-| `firefox` | 默认允许 **A** 和健康 **B** | 持久化日常 profile，本机使用原生 socket |
+| `firefox` | **A**、健康 **B**，以及 **C** 下仅限 loopback 的本机 WebUI | 持久化日常 profile，本机使用原生 socket |
 | `firefox-identity` | 仅健康 **B** | 独立 profile、缓存和下载目录，只允许 uBlock Origin |
 | `firefox-portal URL` | 仅显式 **A** | 临时 profile，只能通过 relay 连接一个字面 IP 的 80/443 端口，最多运行 15 分钟 |
 
-保持 `my.firefox.dailyRequireProxy=false` 时，日常 Firefox 在 **A** 下直连，在 **B** 下按订阅 `Rule` 分流（里面可能包含 `DIRECT`）。如果设为 `true`，日常浏览器也会走跟身份浏览器一样的严格入口（旧选项 `my.firefox.requireProxy` 作为日常设置的兼容别名保留）。
+保持 `my.firefox.dailyRequireProxy=false` 时，日常 Firefox 在 **A** 下直连，在 **B** 下按订阅 `Rule` 分流（里面可能包含 `DIRECT`）。如果设为 `true`，日常浏览器也会走跟身份浏览器一样的严格入口（旧选项 `my.firefox.requireProxy` 作为日常设置的兼容别名保留）。在 **C** 下，使用宿主网络的日常浏览器可以打开字面 loopback HTTP(S) URL，让本机 WebUI 仍可用于恢复；非 loopback URL 仍会被拒绝。
 
 严格入口需要开启 `my.proxy.strictBrowser=true`。浏览器里只有 loopback 网络，通过 `/run/mihomo-strict/proxy.sock` 访问宿主；宿主 relay 只在健康 **B** 下接流量，核对已连接核心 socket 的 UID，一旦失去就绪状态就立刻掐断连接（在监督器检测之外每 100 ms 轮询一次已发布状态），同时 `nftables` 在 **A** 和 **C** 下也会直接封死这个入口。
 
@@ -62,7 +62,7 @@
 
 日常和身份 profile 都锁定了 HTTPS-only 以及反钓鱼、恶意软件和下载保护，禁止绕过证书警告（不过 Safe Browsing 可能会披露查询或下载元信息，具体见 [Mozilla 说明](https://support.mozilla.org/en-US/kb/how-does-phishing-and-malware-protection-work)）。要用门户登录时，先用 `mihomo-off` 显式切到 **A**，再启动临时门户会话：启动器会核对已生效的防火墙策略，保证公网 DNS 离线时也能连上指定的字面 IP；relay 绑定这次直连授权并在结束时断开连接，随后启动器关闭浏览器并清理临时 profile、缓存和下载。
 
-独立 profile 可以把 Cookie 和账号状态隔开，但不会让已经登录的账号变匿名。WebRTC、HTTP/3 和浏览器 DoH 全部关闭，代理域名解析遵循共享的 [DNS 与目标策略](dns_CN.md)。
+独立 profile 可以把 Cookie 和账号状态隔开，但不会让已经登录的账号变匿名。HTTP/3 和浏览器 DoH 在两套 profile 里都关闭，身份 Firefox 另外禁用 WebRTC，代理域名解析遵循共享的 [DNS 与目标策略](dns_CN.md)。
 
 ## ECH 发现与代理兼容
 
@@ -124,18 +124,18 @@ Firefox、NSS 和解析器升级都可能改变 ECH 发现和重试行为，相�
 
 ## 隐私设置
 
-模块固定开启了 `strictPrivacy`。AutoConfig 的 `lockPref` 覆盖了 enterprise policy 锁不住的命名空间，对该包打开的所有 profile 生效，也能顶住冲突的 `user.js`。
+`firefox-identity` 开启 `strictPrivacy`，日常 `firefox` 使用偏兼容的基础防护。两套偏好都由 AutoConfig 的 `lockPref` 锁定，覆盖 enterprise policy 锁不住的命名空间，也能顶住冲突的 `user.js`。
 
 | 层 | 行为与边界 |
 |---|---|
-| 指纹 | RFP 和 letterboxing 减少 Canvas、时区、硬件和窗口尺寸信号；定制桌面仍不同于 Tor Browser |
-| 跟踪与状态 | Strict protection、FPP、Total Cookie Protection 减少脚本和跨站状态关联 |
-| URL 与分析 | 查询参数清理、bounce 清理、跨源 referrer 限制和 GPC；禁用建议、预连接、遥测、studies、赞助内容、Sync 与内置 IP Protection |
-| API 与字体 | 禁用 WebRTC、WebGPU、地理位置、电池和传感器；严格隐私另禁 WebGL，仅暴露固定 DejaVu/Noto/CJK/emoji 字体 |
+| 指纹 | 身份浏览器用 RFP 和 letterboxing 减少 Canvas、时区、硬件和窗口尺寸信号；日常浏览器保留普通跟踪防护，不启用 RFP |
+| 跟踪与状态 | 日常使用标准跟踪防护和 Cookie 分区；身份浏览器使用 Strict protection、FPP 和 Total Cookie Protection |
+| URL 与分析 | 查询参数清理、bounce 清理和 GPC 两者都有；身份浏览器另外限制跨源 referrer，日常浏览器跟随 `videoSiteCompat` |
+| API 与字体 | 日常启用 WebRTC 和 WebGL，使用正常字体可见性；身份浏览器禁用 WebRTC、WebGL、WebGPU、地理位置、电池和传感器，只暴露固定 DejaVu/Noto/CJK/emoji 字体 |
 | ECH / TLS | 启用 ECH 和 GREASE；日常透明路径通过原生 HTTPS 记录发现 ECH |
 | 出口地址 | 共用 A/B/C 与路由策略；默认 **B** 按 Rule 选择 `DIRECT` 或代理节点 |
 
-严格扩展策略会拦住未声明的扩展：日常和身份 Firefox 都强制安装了 uBlock Origin，日常 Firefox 里的 KISS Translator 可以卸载，门户浏览器则禁止所有扩展。签名包及更新在联网时通过当前选定的网络路径从 Mozilla Add-ons 获取，但包策略和 Gecko 防护本身不依赖扩展下载完成。
+日常 Firefox 强制安装 uBlock Origin，同时允许用户自行安装扩展，KISS Translator 也可以卸载；身份 Firefox 会拦住未声明的扩展，门户浏览器则禁止所有扩展。签名包及更新在联网时通过当前选定的网络路径从 Mozilla Add-ons 获取，但包策略和 Gecko 防护本身不依赖扩展下载完成。
 
 Gecko 内容进程沙箱、外层策略和隐私偏好各自守着不同层面，彼此互不取代，也不会改变前面说的路由和解析器信任边界。软件包升级检查见[维护手册](maintenance_CN.md)，解析行为见 [DNS](dns_CN.md)。
 
@@ -149,4 +149,4 @@ my.firefox.windowsUserAgentDomains = [ "example.org" ];
 
 按完整主机名逐个填写，需要的子域名也要单独列出来。这样配置后，Firefox 会在 HTTP `User-Agent` 请求头以及 JavaScript 的 `navigator.userAgent`、`navigator.platform`、`navigator.oscpu` 和 `navigator.appVersion` 里报告 Windows，版本号跟随打包的 Firefox 版本。
 
-列表默认为空。每个写进去的主机名都会触发 Resist Fingerprinting（RFP）例外，同时放宽 Canvas、时区等信号的 RFP 防护，网站也仍有可能通过其他线索判断出真实系统。把列表改回 `[ ]` 并应用配置就能取消例外。
+列表默认为空。只要写入任意主机名，日常 Firefox 就会开启 RFP，让 UA 覆盖只作用于这些主机；同时 Canvas、时区等信号的 RFP 防护也会恢复。把列表改回 `[ ]` 并应用配置，日常 Firefox 就会回到偏兼容的基础防护。

@@ -10,7 +10,7 @@ Before opening the managed profile, the launcher runs [guard.py](../home/program
 
 **C**, unknown state, and `unenforced` all block startup. At the end of preflight, the launcher re-verifies the policy generation along with the routing and exit epochs—opening a link in an already-running instance goes through the exact same checks, and once Firefox is up, the relay and firewall enforce any later state changes.
 
-Next, the launcher checks fonts under strict privacy and starts the browser inside the outer sandbox below. Host-side instance records track process start times and package identity so a new launch won't accidentally attach to a stale package, and namespace PIDs in stale profile locks are never treated as host desktop PIDs. Desktop and MIME entries all point here (former Zen/Chrome entry IDs redirect to Firefox). Policy changes require a full browser restart; if you only want to check prerequisites without creating a profile or opening a window, run `firefox --check` or `firefox-identity --check`.
+Next, the identity launcher checks fonts under strict privacy and starts the browser inside the outer sandbox below; daily Firefox skips the fixed font inventory. Host-side instance records track process start times and package identity so a new launch won't accidentally attach to a stale package, and namespace PIDs in stale profile locks are never treated as host desktop PIDs. Desktop and MIME entries all point here (former Zen/Chrome entry IDs redirect to Firefox). Policy changes require a full browser restart; if you only want to check prerequisites without creating a profile or opening a window, run `firefox --check` or `firefox-identity --check`.
 
 ## Outer sandbox
 
@@ -28,7 +28,7 @@ Next, the launcher checks fonts under strict privacy and starts the browser insi
 
 System certificate trust uses the NixOS CA bundle at `/etc/ssl/certs/ca-certificates.crt` (including declared system CAs). The launcher resolves the symlink and bind-mounts the actual file read-only at that path so NSS/p11-kit can read it without exposing `/etc/static` or the rest of the host certificate directory. If the bundle is missing, launch is refused, and certificate verification always stays on.
 
-`my.firefox.nvidiaAcceleration` follows the declared NVIDIA driver by default, exposing the GPU nodes and read-only EGL configuration needed for rendering while hiding unrelated devices and modesetting interfaces. Set it to `false` to restrict access to render nodes only; Gecko confinement stays on, and strict privacy still disables WebGL.
+`my.firefox.nvidiaAcceleration` follows the declared NVIDIA driver by default, exposing the GPU nodes and read-only EGL configuration needed for rendering while hiding unrelated devices and modesetting interfaces. Set it to `false` to restrict access to render nodes only; Gecko confinement stays on, and the identity browser still disables WebGL.
 
 ### System interfaces and file access
 
@@ -50,11 +50,11 @@ The daily transparent path runs under the desktop UID with system DNS and A/B/C 
 
 | Entry | Available modes | Profile and network |
 |---|---|---|
-| `firefox` | **A** and healthy **B** by default | Persistent daily profile using native sockets on this host |
+| `firefox` | **A**, healthy **B**, and loopback-only local WebUI in **C** | Persistent daily profile using native sockets on this host |
 | `firefox-identity` | Healthy **B** only | Separate profile, cache, and downloads; only uBlock Origin is allowed |
 | `firefox-portal URL` | Explicit **A** only | Temporary profile and a relay restricted to one literal IP on ports 80/443, for up to 15 minutes |
 
-With `my.firefox.dailyRequireProxy=false`, daily Firefox uses direct access in **A** and subscription `Rule` routing in **B** (which can include `DIRECT` rules). Setting it to `true` forces the daily browser through the same strict inlet used by the identity browser (`my.firefox.requireProxy` is kept as an alias for the daily setting).
+With `my.firefox.dailyRequireProxy=false`, daily Firefox uses direct access in **A** and subscription `Rule` routing in **B** (which can include `DIRECT` rules). Setting it to `true` forces the daily browser through the same strict inlet used by the identity browser (`my.firefox.requireProxy` is kept as an alias for the daily setting). In **C**, the host-networked daily browser may open a literal loopback HTTP(S) URL so the local WebUI remains reachable for recovery; non-loopback URLs are still refused.
 
 The strict inlet requires `my.proxy.strictBrowser=true`. Inside it, the browser has only loopback networking and talks to the host over `/run/mihomo-strict/proxy.sock`. The host relay accepts traffic only in healthy **B**, checks the connected core socket's UID, and closes streams as soon as readiness drops (polling published state every 100 ms on top of the supervisor's detection time), while `nftables` also blocks the inlet in **A** and **C**.
 
@@ -62,7 +62,7 @@ Inside the core, the fixed `lf-strict` inlet routes through `lf-remote` and reje
 
 Both daily and identity profiles lock HTTPS-only mode as well as phishing, malware, and download protection, with certificate-warning bypass disabled (note that Safe Browsing can disclose query or download metadata, as [Mozilla explains](https://support.mozilla.org/en-US/kb/how-does-phishing-and-malware-protection-work)). To open a portal session, switch explicitly to **A** with `mihomo-off` first; the launcher checks the applied firewall policy so the chosen literal IP works even when public DNS is offline, binds the relay to that direct authorization, tears down connections when it expires, and exits the browser while wiping the temporary profile, cache, and downloads.
 
-Separate profiles isolate cookies and account state, though they do not anonymize a logged-in account. WebRTC, HTTP/3, and browser DoH are all disabled, and proxy name resolution follows the shared [DNS and target policy](dns.md).
+Separate profiles isolate cookies and account state, though they do not anonymize a logged-in account. HTTP/3 and browser DoH are disabled in both profiles, identity Firefox also disables WebRTC, and proxy name resolution follows the shared [DNS and target policy](dns.md).
 
 ## ECH discovery and proxy compatibility
 
@@ -124,18 +124,18 @@ Firefox, NSS, and resolver updates can alter ECH discovery and retry behavior. S
 
 ## Privacy settings
 
-`strictPrivacy` is enabled in the module, and AutoConfig `lockPref` locks preferences beyond what enterprise policy supports while resisting conflicting `user.js` entries across every profile opened with the package.
+`firefox-identity` enables `strictPrivacy`; daily `firefox` uses a compatibility-oriented baseline. AutoConfig `lockPref` locks both sets beyond what enterprise policy supports while resisting conflicting `user.js` entries across every profile opened with the package.
 
 | Layer | Behavior and boundary |
 |---|---|
-| Fingerprinting | RFP and letterboxing reduce Canvas, timezone, hardware, and window-size signals; a customized desktop still differs from Tor Browser |
-| Tracking and state | Strict protection, FPP, and Total Cookie Protection reduce script and cross-site state correlation |
-| URLs and profiling | Query stripping, bounce cleanup, cross-origin referrer restrictions, and GPC; suggestions, speculation, telemetry, studies, sponsored content, Sync, and built-in IP Protection disabled |
-| APIs and fonts | WebRTC, WebGPU, geolocation, battery, and sensors disabled; strict privacy also disables WebGL and restricts visibility to fixed DejaVu/Noto/CJK/emoji fonts |
+| Fingerprinting | Identity uses RFP and letterboxing to reduce Canvas, timezone, hardware, and window-size signals; daily keeps ordinary tracking protection without RFP |
+| Tracking and state | Daily uses standard tracking protection and cookie partitioning; identity uses strict protection, FPP, and Total Cookie Protection |
+| URLs and profiling | Query stripping, bounce cleanup, and GPC apply to both; identity also restricts cross-origin referrers, while daily follows `videoSiteCompat` |
+| APIs and fonts | Daily enables WebRTC and WebGL with normal font visibility; identity disables WebRTC, WebGL, WebGPU, geolocation, battery, and sensors, and restricts visibility to fixed DejaVu/Noto/CJK/emoji fonts |
 | ECH / TLS | ECH and GREASE enabled; the daily transparent path supports ECH discovery through native HTTPS records |
 | Exit address | Shared A/B/C and routing policy; default **B** `Rule` routing selects `DIRECT` or a proxy node |
 
-Strict extension policy blocks undeclared extensions: both daily and identity Firefox force-install uBlock Origin, KISS Translator is removable in daily Firefox, and the portal browser blocks all extensions. Signed packages and updates come from Mozilla Add-ons over the active network path when online, though package policy and Gecko protections do not wait on extension downloads.
+Daily Firefox force-installs uBlock Origin and allows user-installed extensions; KISS Translator is removable. Identity Firefox blocks undeclared extensions, and the portal browser blocks all extensions. Signed packages and updates come from Mozilla Add-ons over the active network path when online, though package policy and Gecko protections do not wait on extension downloads.
 
 Gecko's content-process sandbox, the outer confinement, and privacy preferences each protect a different layer—none of them changes the routing or resolver trust boundaries above. Package integration and upgrade checks are in [Patch maintenance](maintenance.md), and resolver behavior is in [DNS](dns.md).
 
@@ -149,4 +149,4 @@ my.firefox.windowsUserAgentDomains = [ "example.org" ];
 
 List each exact hostname (including any subdomains you need). Firefox will then report Windows in the HTTP `User-Agent` header and in JavaScript's `navigator.userAgent`, `navigator.platform`, `navigator.oscpu`, and `navigator.appVersion`, with the browser version tracking the packaged Firefox release.
 
-The list is empty by default. Each listed hostname gets a Resist Fingerprinting (RFP) exception, which also relaxes RFP protections for signals like canvas and timezone, and sites can still infer the OS from other clues. Set the list back to `[ ]` and re-apply to remove the exceptions.
+The list is empty by default. Configuring any hostname enables RFP for daily Firefox so the override stays scoped to the listed hosts; this also restores RFP protections for Canvas, timezone, and other signals. Set the list back to `[ ]` and re-apply to return daily Firefox to the compatibility baseline.

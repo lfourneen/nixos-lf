@@ -158,9 +158,27 @@ let
   };
 
   windowsDomains = config.my.firefox.windowsUserAgentDomains;
+  # Per-domain Windows UA overrides rely on RFP to stay scoped to those hosts.
+  dailyStrict = windowsDomains != [ ];
+  dailyPrefs = sharedPrefs // {
+    # Daily browsing keeps tracking protection and HTTPS-only, but avoids the
+    # compatibility costs of the identity browser's anti-fingerprinting mode.
+    "privacy.fingerprintingProtection" = dailyStrict;
+    "privacy.resistFingerprinting" = dailyStrict;
+    "privacy.resistFingerprinting.letterboxing" = dailyStrict;
+    "privacy.spoof_english" = if dailyStrict then 2 else 0;
+    "layout.css.font-visibility.standard" = if dailyStrict then 1 else 3;
+    "layout.css.font-visibility.trackingprotection" = if dailyStrict then 1 else 3;
+    "layout.css.font-visibility.private" = if dailyStrict then 1 else 3;
+    "webgl.disabled" = dailyStrict;
+    "media.peerconnection.enabled" = !dailyStrict;
+    "network.cookie.cookieBehavior" = if dailyStrict then 5 else 4;
+    "browser.contentblocking.category" = if dailyStrict then "strict" else "standard";
+  };
+
   firefoxVersion = "${lib.versions.major pkgs.firefox.version}.0";
   windowsPlatform = "Windows NT 10.0; Win64; x64";
-  prefs = sharedPrefs // {
+  prefs = dailyPrefs // {
     "browser.download.dir" = dailyDownloads;
   } // lib.optionalAttrs compat {
     "network.http.referer.XOriginPolicy" = 0;
@@ -191,7 +209,7 @@ let
     };
 
   policies = {
-    ExtensionSettings = lib.optionalAttrs strictPrivacy blockedExtensions // extensionSettings;
+    ExtensionSettings = extensionSettings;
     DisableTelemetry = true;
     DisableFirefoxStudies = true;
     DisableEncryptedClientHello = false;
@@ -203,7 +221,7 @@ let
       Value = true;
       Locked = true;
       Cryptomining = true;
-      Fingerprinting = true;
+      Fingerprinting = dailyStrict;
     };
 
     Proxy = if transparent then { Mode = "none"; Locked = true; } else {
@@ -278,6 +296,7 @@ let
 
   settings = pkgs.writeText "firefox-launch.json" (builtins.toJSON (settingsData // {
     hiddenDownloads = identityDownloads;
+    strictPrivacy = false;
   }));
 
   # Separate browser packages have their own policies and profile data.
@@ -304,6 +323,12 @@ let
       extraPrefs = lib.concatStringsSep "\n" (lib.mapAttrsToList
         (key: value: "lockPref(${builtins.toJSON key}, ${builtins.toJSON value});") isolatedPrefs);
       extraPolicies = policies // {
+        EnableTrackingProtection = {
+          Value = true;
+          Locked = true;
+          Cryptomining = true;
+          Fingerprinting = true;
+        };
         ExtensionSettings = blockedExtensions // lib.optionalAttrs (!portal) {
           ${uBlockId} = extensionSettings.${uBlockId};
         };

@@ -81,6 +81,30 @@ for name, expected in {
     assert 'lockPref("network.http.referer.XOriginTrimmingPolicy", 2);' in autoconfig, name
     assert "general.useragent.override" not in autoconfig, name
     assert "privacy.resistFingerprinting.exemptedDomains" not in autoconfig, name
+identity_config = (Path(manifest["isolatedBrowsers"]["identity"])
+                   / "lib/firefox/mozilla.cfg").read_text()
+for setting in (
+    'lockPref("privacy.resistFingerprinting", true);',
+    'lockPref("privacy.resistFingerprinting.letterboxing", true);',
+    'lockPref("webgl.disabled", true);',
+    'lockPref("media.peerconnection.enabled", false);',
+    'lockPref("layout.css.font-visibility.standard", 1);',
+    'lockPref("network.cookie.cookieBehavior", 5);',
+    'lockPref("browser.contentblocking.category", "strict");',
+    'lockPref("privacy.fingerprintingProtection", true);',
+):
+    assert setting in identity_config, setting
+daily_values = {
+    "privacy.resistFingerprinting": bool(windows_domains),
+    "privacy.fingerprintingProtection": bool(windows_domains),
+    "webgl.disabled": bool(windows_domains),
+    "media.peerconnection.enabled": not windows_domains,
+    "layout.css.font-visibility.standard": 1 if windows_domains else 3,
+    "network.cookie.cookieBehavior": 5 if windows_domains else 4,
+    "browser.contentblocking.category": "strict" if windows_domains else "standard",
+}
+for name, value in daily_values.items():
+    assert manifest["prefs"][name] == value, (name, manifest["prefs"][name])
 assert not any((p if isinstance(p, str) else p.get("appId")) in
                {"app.zen_browser.zen", "com.google.Chrome"} for p in manifest["flatpaks"])
 for desktop in [manifest["desktop"], *manifest["aliases"]]:
@@ -200,9 +224,9 @@ with tempfile.TemporaryDirectory() as work:
     user = {
         "marionette.port": port, "marionette.prefs.recommended": False,
         "remote.prefs.recommended": False, "browser.startup.homepage": "about:blank",
-        "privacy.resistFingerprinting": False, "network.trr.mode": 3,
+        "privacy.resistFingerprinting": True, "network.trr.mode": 3,
         "network.proxy.type": 0, "network.proxy.http_port": 9,
-        "media.peerconnection.enabled": True, "webgl.disabled": False,
+        "media.peerconnection.enabled": False, "webgl.disabled": True,
     }
     (profile / "user.js").write_text("\n".join(
         "user_pref(" + json.dumps(k) + ", " + json.dumps(v) + ");" for k, v in user.items()))
@@ -241,10 +265,15 @@ return prefs;
             page = "https://privacy-fixture.invalid/watch?video=fixture"
             client.call("WebDriver:Navigate", {"url": page})
             record["web"] = client.execute("return JSON.parse(window.result);")
-            assert record["web"]["changed"] > 0, record["web"]
-            assert record["web"]["timezone"] in {"UTC", "Atlantic/Reykjavik"}
-            assert record["web"]["webRTC"] == "undefined"
-            assert not record["web"]["webgl"] and not record["web"]["webgpu"]
+            if windows_domains:
+                assert record["web"]["changed"] > 0, record["web"]
+                assert record["web"]["webRTC"] == "undefined"
+                assert record["preferences"]["webgl.disabled"] == {"value": True, "locked": True}
+            else:
+                assert record["web"]["changed"] == 0, record["web"]
+                assert record["web"]["webRTC"] == "function"
+                assert record["preferences"]["webgl.disabled"] == {"value": False, "locked": True}
+            assert not record["web"]["webgpu"]
             assert page in requests, requests
             assert record["web"]["userAgent"] == user_agents[page]
             assert "Linux" in record["web"]["userAgent"] and record["web"]["platform"] == "Linux x86_64"

@@ -175,7 +175,7 @@ class LaunchTests(unittest.TestCase):
             self.prepare(good, check_only=True)
         health_settings = Path(profiles["proxy-only"])
         health_settings.write_text(health_settings.read_text().replace("gui.sock", "absent.sock"))
-        with self.assertRaisesRegex(ValueError, "controller reply unavailable"):
+        with self.assertRaisesRegex(ValueError, "controller socket unavailable"):
             self.prepare(good, check_only=True)
 
     def test_direct_admits_offline_portal_but_no_other_mode(self):
@@ -188,6 +188,25 @@ class LaunchTests(unittest.TestCase):
         for mode in ("blocked", "unenforced", "unknown"):
             with self.assertRaisesRegex(ValueError, mode):
                 self.prepare(lambda **_: dict(mode=mode, ready=False))
+
+    def test_blocked_mode_only_opens_literal_loopback_pages(self):
+        blocked = lambda **_: dict(mode="blocked", ready=False, policy_version=8)
+        for values in (
+            ["http://127.0.0.1:37015"],
+            ["http://[::1]:37015/"],
+            ["--new-window", "http://127.0.0.1:37015/"],
+        ):
+            self.assertEqual(self.prepare(blocked, check_only=True, values=values), [])
+        for values in (
+            ["https://example.org/"],
+            ["http://localhost:37015/"],
+            ["http://user@127.0.0.1:37015/"],
+            ["http://127.0.0.1:37015/", "http://127.0.0.1:37016/"],
+            ["--search", "loopback"],
+            ["file:///etc/passwd"],
+        ):
+            with self.assertRaisesRegex(ValueError, "network policy is blocked"):
+                self.prepare(blocked, check_only=True, values=values)
 
     def test_transition_or_generation_change_cannot_authorize_launch(self):
         start = dict(mode="proxy", ready=True, policy_version=7, routing_epoch=4, egress_epoch=2)

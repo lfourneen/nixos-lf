@@ -204,7 +204,7 @@ const english = {
   "状态待确认": "Status unconfirmed",
   "策略验证、TUN 和 DNS 状态由系统服务维护。": "Policy verification, TUN and DNS state are maintained by the system service.",
   "本机流量按系统直连策略发送。": "Local traffic follows the system direct policy.",
-  "系统处于保护状态。可在路由控制中恢复连接。": "The system is in a protected state. Recover connectivity from Routing control.",
+  "系统处于保护状态。请在“路由控制”中选择一个固定出口并应用。验证通过后会恢复代理。": "The system is in a protected state. Choose a fixed egress under Routing control and apply it. Proxying resumes after verification.",
   "系统暂未确认代理策略。": "The system has not confirmed the proxy policy.",
   "出站方式": "Egress type",
   "规则默认出口": "Rule default egress",
@@ -698,7 +698,7 @@ function renderStatus() {
     badge = "模式 A";
   } else if (mode === "blocked") {
     headline = "流量已阻断";
-    description = "系统处于保护状态。可在路由控制中恢复连接。";
+    description = "系统处于保护状态。请在“路由控制”中选择一个固定出口并应用。验证通过后会恢复代理。";
     badge = "模式 C";
   } else if (mode) {
     headline = "状态待确认";

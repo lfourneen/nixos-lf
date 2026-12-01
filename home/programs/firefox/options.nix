@@ -48,8 +48,9 @@
     default = [ ];
     description = ''
       Exact hostnames where daily Firefox presents a Windows Firefox user
-      agent and navigator platform. These hosts are exempt from Firefox's
-      Resist Fingerprinting protections.
+      agent and navigator platform. Configuring any hostname enables Resist
+      Fingerprinting for daily Firefox so these overrides stay scoped to the
+      listed hosts.
     '';
   };
 }
