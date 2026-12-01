@@ -75,6 +75,24 @@ let
 
       # /update must not replace the Nix-owned TUI or upgrade its host. Third
       # party plugin install/remove/enable/disable remain managed by DSH.
+      # The 0.20.2 CLI adapter allowlist is narrower than its own contract;
+      # include the linked host version so headless `dst` commands can run.
+      node - "$out" ${host} <<'JS'
+      const fs = require('node:fs');
+      const [runtime, host] = process.argv.slice(2);
+      const version = JSON.parse(fs.readFileSync(host + '/package.json', 'utf8')).version;
+      const file = runtime + '/node_modules/@deepseek-harness-tui/dsh-tui/cli/adapters/dsh/index.mjs';
+      const text = fs.readFileSync(file, 'utf8');
+      const pattern = /const validated = new Set\(\[([^\]]*)\]\)/;
+      const match = text.match(pattern);
+      if (!match) throw new Error('adapter allowlist not found');
+      const entries = new Set(match[1].split(',').map((entry) => entry.trim().slice(1, -1)).filter((entry) => entry.length));
+      entries.add(version);
+      const replacement = 'const validated = new Set([' + [...entries].map((entry) => "'" + entry + "'").join(', ') + '])';
+      fs.chmodSync(file, 0o644);
+      fs.writeFileSync(file, text.replace(pattern, replacement));
+      JS
+
       substituteInPlace "$out/node_modules/@deepseek-harness-tui/dsh-tui/lib/types/update.js" \
         --replace-fail 'export async function updateTui(profile, plan, signal, options = {}) {' \
         'export async function updateTui(profile, plan, signal, options = {}) { console.error("dsh-tui: update overlays/dsh-tui/dsh-tui.nix / the llm-agents input and rebuild NixOS."); return { code: 1, tuiChanged: false, compatible: true };'
