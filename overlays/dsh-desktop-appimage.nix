@@ -240,10 +240,11 @@ let
       # Electron needs its profile dirs, the Wayland/PipeWire/dbus endpoints in
       # the runtime dir, the device nodes under /dev, and /dev/shm. The agent
       # needs a workspace and a place to land downloads.
+      runtimeDir="/run/user/$("$coreutils/bin/id" -u)"
       writePaths=(
         /tmp
         /dev
-        "/run/user/$("$coreutils/bin/id" -u)"
+        "$runtimeDir"
         "$HOME/.cache"
         "$HOME/.config"
         "$HOME/.local"
@@ -306,11 +307,39 @@ let
         [ -n "$name" ] && envArgs+=(--env "$name")
       done < <("$coreutils/bin/env" -0)
 
+      # Landlock ABI v9 also gates connect(2) on Unix sockets. The filesystem
+      # rules alone are not enough for D-Bus, Wayland or PipeWire.
+      unixArgs=()
+      for path in \
+        "$runtimeDir/bus" \
+        "$runtimeDir/pipewire-0" \
+        "$runtimeDir/pulse/native" \
+        /run/dbus/system_bus_socket; do
+        [ -S "$path" ] && unixArgs+=(--unix "$path")
+      done
+      if [ -n "''${WAYLAND_DISPLAY:-}" ]; then
+        case "$WAYLAND_DISPLAY" in
+          /*) waylandPath=$WAYLAND_DISPLAY ;;
+          *) waylandPath=$runtimeDir/$WAYLAND_DISPLAY ;;
+        esac
+        [ -S "$waylandPath" ] && unixArgs+=(--unix "$waylandPath")
+      fi
+      for path in "$runtimeDir"/wayland-* "$runtimeDir"/niri.wayland-*.sock; do
+        [ -S "$path" ] && unixArgs+=(--unix "$path")
+      done
+      if [ -n "''${NIRI_SOCKET:-}" ] && [ -S "$NIRI_SOCKET" ]; then
+        unixArgs+=(--unix "$NIRI_SOCKET")
+      fi
+      if [ -n "''${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ]; then
+        unixArgs+=(--unix "$SSH_AUTH_SOCK")
+      fi
+
       finish "$landrun" \
         --rox / \
         --rw /proc \
         "''${rwArgs[@]}" \
         "''${envArgs[@]}" \
+        "''${unixArgs[@]}" \
         --unrestricted-network \
         -- "$appBin" "''${appArgs[@]}"
     }
@@ -441,9 +470,14 @@ let
         /dev/ptmx /dev/pts /dev/shm /dev/dri /dev/snd; do
         [ -e "$path" ] && rwArgs+=(--rw "$path")
       done
+      unixArgs=()
+      if [ -n "$waylandDisplay" ] && [ -S "$waylandDisplay" ]; then
+        unixArgs+=(--unix "$waylandDisplay")
+      fi
       if [ -n "$hostRuntime" ]; then
         for path in "$hostRuntime"/wayland-* "$hostRuntime/pipewire-0" "$hostRuntime/pulse/native"; do
           [ -e "$path" ] && rwArgs+=(--rw "$path")
+          [ -S "$path" ] && unixArgs+=(--unix "$path")
         done
       fi
 
@@ -453,6 +487,7 @@ let
         --rox /run/current-system \
         "''${rwArgs[@]}" \
         "''${envArgs[@]}" \
+        "''${unixArgs[@]}" \
         --unrestricted-network \
         -- "$appBin" \
           --class=$pname-strict \
