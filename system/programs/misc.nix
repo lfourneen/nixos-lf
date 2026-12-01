@@ -41,13 +41,16 @@
     };
   };
 
-  #services.comfyui = {
-    #enable = true;
-    #package = pkgs.unstable.comfyui;
-    #listen = [ "127.0.0.1" "::1" ];
-    #port = 8188;
-    #dataDir = "/var/lib/comfyui";
-  #};
+  services.comfyui = {
+    enable = true;
+    package = pkgs.comfyui;
+    listen = [ "127.0.0.1" "::1" ];
+    port = 8188;
+    dataDir = "/var/lib/comfyui";
+    extraPackages = ps: [ ps.comfyui-manager ];
+    extraArgs = [ "--enable-manager" ];
+  };
+  systemd.services.comfyui.serviceConfig.Slice = "untrusted.slice";
 
   # Firmware Updates
   services.fwupd.enable = true;
@@ -60,4 +63,3 @@
     sysprof
   ];
 }
-
