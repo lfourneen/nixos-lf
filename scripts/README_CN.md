@@ -9,7 +9,7 @@
 | 脚本 | 作用 |
 | --- | --- |
 | `rebuild-deployed.sh` | 持有部署锁重建部署副本 |
-| `push-to-dir.sh` | 经暂存、校验、加锁和备份后，把构建载荷复制到 `/etc/nixos` |
+| `push-to-dir.sh` | 将本地构建输入同步到 `/etc/nixos` |
 | `sync-to-git.sh` | 把 `/etc/nixos` 复制到私有 Git 工作目录，不覆盖已有仓库 |
 | `refresh-dns-blocklist.py` | 获取、校验并发布 DNS 黑名单快照与 manifest |
 | `verify-network.py` | 运行组件检查并记录准确的输入与输出 |
@@ -22,26 +22,20 @@
 
 ## push-to-dir.sh
 
-把构建载荷目录（`home/`、`overlays/`、`system/`、`tests/`、`scripts/`、`maintenance/`、`local-data/`、flake 文件和 `.sops.yaml`）复制进 `/etc/nixos`。测试临时 `DEST_DIR` 时须传入 `--test-mode`。脚本先取得独占锁，建立私有暂存副本，检查权限与符号链接，用 `nix eval --offline` 求值暂存 flake，然后才同步目录树。旧目录树会连同恢复日志完整备份。安装失败时自动恢复，下一次部署会先恢复尚未结束的事务。最终的目录树替换不是原子操作。重建部署副本时使用 `sudo bash scripts/rebuild-deployed.sh switch`，在求值与重建期间持有同一把锁。
-
-目标目录非空且没有 `.nixos-lf-deploy` 标记时，脚本会拒绝执行。已有的 `/etc/nixos` 需要先显式接管一次：
+在仓库根目录依次执行下面的命令。
 
 ```sh
-sudo ./scripts/push-to-dir.sh --adopt-existing
-sudo ./scripts/push-to-dir.sh
+./scripts/push-to-dir.sh
+sudo bash scripts/rebuild-deployed.sh switch
 ```
 
-目标目录为空时不需要该参数。第一次带标记的部署成功后，后续运行可以省略 `--adopt-existing`。备份和恢复日志位于 `/var/lib/nixos-lf-deploy`，该目录会跨重启持久化。
+第一条命令用本地 `rsync` 复制 flake 文件、`.sops.yaml` 及 `home/`、`overlays/`、
+`system/`、`tests/`、`scripts/`、`maintenance/` 和 `local-data/` 目录。
+同步会清理这些目录里的旧文件，并保留 `/etc/nixos` 的挂载点和其他顶层条目。
+第二条命令负责求值、构建和切换。两条命令共用部署锁。
 
-`--skip-eval` 会跳过暂存的 `nix eval`。离线复制可信 checkout，或本机缺少 flake 输入时可以使用。文件权限、manifest、lock 和备份仍会执行，`nixos-rebuild` 在切换前仍会求值部署后的目录树。
-
-| 变量 | 含义 |
-| --- | --- |
-| `DEST_DIR` | 目标目录，默认 `/etc/nixos` |
-| `SUDO` | 提权前缀；留空时以普通用户身份操作临时目标 |
-| `DEPLOY_STATE_DIR` | 暂存与备份根目录，默认 `/var/lib/nixos-lf-deploy`；非 root 时使用按用户隔离的临时目录 |
-| `DEPLOY_LOCK_FILE` | 锁文件，默认 `/run/lock/nixos-lf-deploy.lock`；非 root 时位于状态目录内 |
-| `DEPLOY_SKIP_EVAL` | 设为 `1` 时跳过暂存求值，等价于 `--skip-eval` |
+临时复制可用 `DEST_DIR` 指定另一个绝对路径。复制到 `/etc/nixos` 默认使用 `sudo`，
+也可以通过 `SUDO` 指定其他提权命令。
 
 ## USBGuard 策略
 
@@ -302,8 +296,7 @@ sudo ./scripts/system-age-key.py --adopt /path/to/age.txt
 group/other 权限；如果复制时权限变宽，先执行 `chmod 600`。recipient 没有
 变化，因此不需要修改 `.sops.yaml`，不需要改密文，也不需要运行
 `sops updatekeys`。选项默认开启，所以应在下一次重建前完成接管。
-`push-to-dir.sh` 会在改动 `/etc/nixos` 前检查配置中的密钥，缺失或属主不对时
-拒绝部署；密钥缺失、属主或权限不对时，激活脚本也会给出明确错误并停止。
+密钥缺失、属主或权限不正确时，激活脚本会给出错误并停止。
 重新构建并确认服务正常，然后删除桌面的旧副本。保留旧副本意味着桌面身份仍能
 读取该密钥。
 

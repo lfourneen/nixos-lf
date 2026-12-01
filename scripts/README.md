@@ -15,7 +15,7 @@ from the checkout.
 | Script | Purpose |
 | --- | --- |
 | `rebuild-deployed.sh` | Rebuild the deployed flake under the deployment lock |
-| `push-to-dir.sh` | Copy the build payload into `/etc/nixos` with staging, validation, locking and a backup |
+| `push-to-dir.sh` | Sync local build inputs to `/etc/nixos` |
 | `sync-to-git.sh` | Copy `/etc/nixos` into a private Git checkout without overwriting it |
 | `refresh-dns-blocklist.py` | Fetch, validate and publish the DNS blocklist snapshot and manifest |
 | `verify-network.py` | Run component checks and record exact inputs and outputs |
@@ -28,40 +28,22 @@ from the checkout.
 
 ## push-to-dir.sh
 
-Copies the payload trees (`home/`, `overlays/`, `system/`, `tests/`,
-`scripts/`, `maintenance/`, `local-data/`, the flake files and `.sops.yaml`)
-into `/etc/nixos`. `--test-mode` permits a disposable `DEST_DIR`. It holds an exclusive lock,
-builds a private staging copy, checks permissions and symlinks, evaluates the
-staged flake with `nix eval --offline`, and only then syncs the tree. Files
-are backed up as a complete tree with a recovery log. Failed installs restore
-the previous tree, and the next deployment recovers interrupted transactions.
-The final tree replacement is not atomic. Rebuild the deployed copy through
-`sudo bash scripts/rebuild-deployed.sh switch` to hold the same lock.
-
-A non-empty destination without the `.nixos-lf-deploy` marker is refused. An
-existing `/etc/nixos` must be adopted once:
+Run these commands from the checkout:
 
 ```sh
-sudo ./scripts/push-to-dir.sh --adopt-existing
-sudo ./scripts/push-to-dir.sh
+./scripts/push-to-dir.sh
+sudo bash scripts/rebuild-deployed.sh switch
 ```
 
-An empty destination does not need the flag. After the first successful marked
-deployment, later runs can omit `--adopt-existing`. The backup and recovery log
-live under `/var/lib/nixos-lf-deploy`, which is persisted across reboots.
+The first command copies the flake files, `.sops.yaml`, and the `home/`,
+`overlays/`, `system/`, `tests/`, `scripts/`, `maintenance/` and `local-data/`
+trees with local `rsync`. It removes stale files within those trees and keeps
+the existing `/etc/nixos` mount and other top-level entries. The second command
+evaluates, builds and activates the configuration. Both share the deployment lock.
 
-`--skip-eval` omits the staged `nix eval`. Use it for an offline copy of a
-trusted checkout or when the flake inputs are not available locally. The file
-permissions, manifest, lock and backup still run, and `nixos-rebuild` evaluates
-the deployed tree before switching.
-
-| Variable | Meaning |
-| --- | --- |
-| `DEST_DIR` | Destination tree; default `/etc/nixos` |
-| `SUDO` | Privilege prefix; empty runs unprivileged against a throwaway destination |
-| `DEPLOY_STATE_DIR` | Staging and backup root; default `/var/lib/nixos-lf-deploy`, or a per-user temporary directory when unprivileged |
-| `DEPLOY_LOCK_FILE` | Lock file; default `/run/lock/nixos-lf-deploy.lock`, or a file under the state directory when unprivileged |
-| `DEPLOY_SKIP_EVAL` | Set to `1` to skip the staged evaluation, equivalent to `--skip-eval` |
+Set `DEST_DIR` to another absolute path for a disposable copy. The script uses
+`sudo` for `/etc/nixos` by default. Set `SUDO` to choose a different privilege
+command.
 
 ## USBGuard policy
 
@@ -403,10 +385,8 @@ source must be a regular file with no group or other permissions; run
 `chmod 600` first if it was copied loosely. The recipient does not
 change, so `.sops.yaml` and the ciphertext files need no edit and no
 `sops updatekeys` run. The option is enabled by default, so adopt the identity
-before the next rebuild. `push-to-dir.sh` checks the configured key before it
-touches `/etc/nixos` and refuses a missing or wrongly-owned key. The activation
-script also stops with a clear error when the key is missing or has the wrong
-owner or mode. Rebuild, verify the services start, then remove the old desktop
+before the next rebuild. Activation reports a missing key or incorrect ownership
+or permissions. Rebuild, verify the services start, then remove the old desktop
 copy. Keeping that copy leaves the key readable by the desktop identity.
 
 The same copy can be done directly, but the script checks the source mode,

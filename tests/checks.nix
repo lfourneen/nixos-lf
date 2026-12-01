@@ -634,7 +634,6 @@ let
       assert pkgs.lib.hasInfix "--managed-file" activation;
       assert pkgs.lib.hasInfix "skills/agently-mail/SKILL.md" activation;
       assert !pkgs.lib.hasInfix "find /var/lib/hermes/home" activation;
-      assert pkgs.lib.hasInfix "/home/config/agent-skills/" (builtins.readFile ../scripts/push-to-dir.sh);
       assert builtins.pathExists ../local-data/dns-blocklist.manifest.json;
       pkgs.runCommand "security-policy-config" { } ''
         touch "$out"
@@ -645,9 +644,8 @@ let
           python3 bash rsync coreutils findutils util-linux git
         ];
       } ''
-        export PYTHONDONTWRITEBYTECODE=1 DEPLOY_SKIP_EVAL=1
+        export PYTHONDONTWRITEBYTECODE=1
         python3 ${repoSource}/tests/deployment/test_deployment.py ${repoSource}/scripts/push-to-dir.sh
-        python3 ${repoSource}/tests/deployment/test_deployment_safety.py ${repoSource}/scripts/push-to-dir.sh
         python3 ${repoSource}/tests/deployment/test_sync_to_git.py ${repoSource}/scripts/sync-to-git.sh
         python3 ${repoSource}/tests/deployment/test_verify_network.py ${repoSource}/scripts/verify-network.py
         touch "$out"
