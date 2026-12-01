@@ -80,7 +80,7 @@
 
   # Stop stuck user services 10s after SIGTERM instead of the 90s default
   # (was the "Stopping User Manager" hang).
-  systemd.user.extraConfig = "DefaultTimeoutStopSec=10s";
+  systemd.user.settings.Manager.DefaultTimeoutStopSec = "10s";
 
   # Valid font config
   fonts = {

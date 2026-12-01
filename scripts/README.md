@@ -23,6 +23,7 @@ from the checkout.
 | `check-maintenance.py` | Validate the maintenance ledger against files, `flake.lock` and network sources |
 | `libvirt-qemu-migrate.sh` | Give the unprivileged QEMU user ownership of VM images and state |
 | `system-age-key.py` | Create or adopt the root-only Age identity for system secrets |
+| `tpm2-enroll.sh` | Rebind the root and swap LUKS2 TPM2 keyslots (no PCR binding by default) |
 | `usbguard-policy-migrate.py` | Copy the installed USBGuard policy into private persistent storage |
 
 ## push-to-dir.sh
@@ -119,10 +120,10 @@ when USBGuard has never been configured.
    sudo usbguard list-devices
    ```
 
-The module applies the policy to devices already present at daemon startup
-and to newly inserted devices. Devices without a matching allow rule are
-blocked. Use the commands below for later additions; regenerating the initial
-policy would replace prior decisions.
+The module allows devices already present at daemon startup and applies the
+policy to newly inserted devices. New devices without a matching allow rule
+are blocked. Use the commands below for later additions; regenerating the
+initial policy would replace prior decisions.
 
 ### Add a device or a custom rule
 
@@ -183,6 +184,29 @@ Removing a rule updates the saved policy; blocking the device also revokes its
 current access. Check for other matching allow rules when removing an exception.
 Keep device identifiers in the private policy rather than adding them to
 `services.usbguard.rules`, which would put them in the Nix store.
+
+## tpm2-enroll.sh
+
+Replaces the TPM2 keyslot on the root and swap LUKS2 containers. The default
+enrollment binds to no PCRs, so auto-unlock survives kernel, initrd, firmware,
+and BIOS changes. Run it as root; each container prompts for its existing LUKS
+passphrase.
+
+```sh
+sudo ./scripts/tpm2-enroll.sh
+```
+
+The default devices are `/dev/disk/by-partlabel/disk-main-nixos` and
+`/dev/disk/by-partlabel/disk-main-swap`. Pass other device paths as arguments.
+Set `TPM2_PCRS=7` to bind to PCR 7 instead.
+
+PCR 7 tracks the Secure Boot policy and stays stable across NixOS upgrades,
+but changes when the Secure Boot policy or firmware changes. PCR 0 and 1 track
+firmware code and configuration, so binding to them breaks auto-unlock after a
+firmware update or BIOS setting change. Without PCR binding, any OS booted on
+this machine can unseal the volume; the TPM still binds the disk to this
+machine. Enable Secure Boot and use PCR 7 or a measured UKI if boot-chain
+verification is required.
 
 ## sync-to-git.sh
 

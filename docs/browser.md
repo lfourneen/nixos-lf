@@ -73,9 +73,9 @@ ECH encrypts the inner TLS ClientHello, including the origin SNI. In this setup,
 | `my.firefox.networkPath` | Name discovery and transport | ECH behavior |
 |---|---|---|
 | `"transparent"`, host default | System DNS and native HTTPS-RR queries; **A** uses direct sockets, **B** uses the host TUN/firewall path | NSS can use the returned `ECHConfig` for a real ECH handshake with compatible origins |
-| `"http-proxy"` | Strict local relay or compatibility Gost HTTP proxy; target resolution is delegated to the core | Pinned Firefox 160.0 excludes HTTPS `CONNECT` from HTTPS-RR discovery; GREASE stays enabled |
+| `"http-proxy"` | Strict local relay or compatibility Gost HTTP proxy; target resolution is delegated to the core | Pinned Firefox 161.0 excludes HTTPS `CONNECT` from HTTPS-RR discovery; GREASE stays enabled |
 
-Firefox's [connection gate](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_160_0_RELEASE/netwerk/protocol/http/nsHttpChannel.cpp) checks both the proxy DNS strategy and `UsingConnect()`, so changing DNS transport alone does not open it. This package keeps the test-only `force_use_https_rr` override disabled, and the transparent path uses the packaged browser without patching Gecko.
+Firefox's [connection gate](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_161_0_RELEASE/netwerk/protocol/http/nsHttpChannel.cpp) checks both the proxy DNS strategy and `UsingConnect()`, so changing DNS transport alone does not open it. This package keeps the test-only `force_use_https_rr` override disabled, and the transparent path uses the packaged browser without patching Gecko.
 
 Daily Firefox defaults to `"transparent"` when `my.proxy.transparentApplications = true` and `dailyRequireProxy = false`, and `"http-proxy"` in compatibility setups. To enable the transparent path explicitly:
 
@@ -104,7 +104,7 @@ Firefox/NSS builds the encrypted ClientHello
   -> B: managed TUN/core -> Rule DIRECT or selected proxy -> origin
 ```
 
-On Unix, Firefox uses the [native resolver API](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_160_0_RELEASE/netwerk/dns/PlatformDNSUnix.cpp) for type 65 records. Browser DoH stays disabled and locked—the existing resolver chain already carries HTTPS records as ordinary DNS messages without needing another local DoH endpoint.
+On Unix, Firefox uses the [native resolver API](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_161_0_RELEASE/netwerk/dns/PlatformDNSUnix.cpp) for type 65 records. Browser DoH stays disabled and locked—the existing resolver chain already carries HTTPS records as ordinary DNS messages without needing another local DoH endpoint.
 
 Inside the core, address records still get fake-IP responses while HTTPS and SVCB records pass through the normal resolver. The shared filter runs first, returning local NXDOMAIN instead of an `ECHConfig` for blocked domains; record parameters (including the ECH public name) go back to the browser, and the core never consumes the browser's `ECHConfig` or terminates origin TLS. **A** validates DNSSEC locally, and **B** does too when `localDnssec=true`, while encrypted transport, unsigned zones, approved split DNS, and MagicDNS keep their [separate boundaries](dns.md#responsibilities).
 

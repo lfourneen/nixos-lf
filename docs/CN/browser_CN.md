@@ -73,9 +73,9 @@ ECH 会加密 TLS ClientHello 的内部内容（包括站点 SNI）。这套配�
 | `my.firefox.networkPath` | 名称发现与传输 | ECH 行为 |
 |---|---|---|
 | `"transparent"`，本机默认 | 系统 DNS 与原生 HTTPS-RR 查询。**A** 使用直连 socket，**B** 使用宿主 TUN/防火墙路径 | NSS 可使用返回的 `ECHConfig`，与支持的站点进行真实 ECH 握手 |
-| `"http-proxy"` | 严格本地 relay 或兼容 Gost HTTP 代理，目标解析委托核心 | 锁定的 Firefox 160.0 将 HTTPS `CONNECT` 排除在 HTTPS-RR 发现之外，保留 GREASE |
+| `"http-proxy"` | 严格本地 relay 或兼容 Gost HTTP 代理，目标解析委托核心 | 锁定的 Firefox 161.0 将 HTTPS `CONNECT` 排除在 HTTPS-RR 发现之外，保留 GREASE |
 
-Firefox 的[连接门](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_160_0_RELEASE/netwerk/protocol/http/nsHttpChannel.cpp)会同时检查代理 DNS 策略和 `UsingConnect()`，单改 DNS 传输没法绕开它。本包把仅供测试的 `force_use_https_rr` override 保持关闭，透明路径直接复用打包好的浏览器，不改 Gecko 源码。
+Firefox 的[连接门](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_161_0_RELEASE/netwerk/protocol/http/nsHttpChannel.cpp)会同时检查代理 DNS 策略和 `UsingConnect()`，单改 DNS 传输没法绕开它。本包把仅供测试的 `force_use_https_rr` override 保持关闭，透明路径直接复用打包好的浏览器，不改 Gecko 源码。
 
 当 `my.proxy.transparentApplications = true` 且 `dailyRequireProxy = false` 时，日常 Firefox 默认用 `"transparent"`，兼容配置则默认用 `"http-proxy"`。如果想单独启用透明路径：
 
@@ -104,7 +104,7 @@ Firefox/NSS 构造加密 ClientHello
   -> B: 受管 TUN/核心 -> Rule DIRECT 或选定代理 -> 站点
 ```
 
-Unix 下的浏览器通过[原生解析 API](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_160_0_RELEASE/netwerk/dns/PlatformDNSUnix.cpp)查询 type 65 记录，浏览器 DoH 保持关闭并锁定——现有解析链路本来就能传递 HTTPS DNS 消息，没必要再开一个本地 DoH 入口。
+Unix 下的浏览器通过[原生解析 API](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_161_0_RELEASE/netwerk/dns/PlatformDNSUnix.cpp)查询 type 65 记录，浏览器 DoH 保持关闭并锁定——现有解析链路本来就能传递 HTTPS DNS 消息，没必要再开一个本地 DoH 入口。
 
 核心在保留地址记录 fake-IP 行为的同时，会让 HTTPS 和 SVCB 记录穿过正常解析器。共享过滤会先跑，被阻断的域名直接返回本地 NXDOMAIN、不交付 `ECHConfig`；记录参数连同 ECH public name 一起返回给浏览器，核心既不使用浏览器的 `ECHConfig`，也不终止站点 TLS。**A** 会在本地验证 DNSSEC，**B** 在 `localDnssec=true` 时同样本地验证，而加密传输、未签名区域、已批准 split DNS 和 MagicDNS 各自保持[独立边界](dns_CN.md#各路径的责任)。
 

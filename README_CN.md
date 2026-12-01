@@ -12,7 +12,7 @@
 
 这是一套用 Nix flakes 和 Home Manager 管理的个人 NixOS 工作站配置，涵盖 Niri 桌面、日常软件、开发环境和加密存储。网络部分把 `nftables` 防火墙、基于 Mihomo（Clash）的系统级透明代理和带本地 DNSSEC 验证的加密 DNS 整合到了一起。
 
-系统面向 `x86_64-linux`，基于 NixOS 26.05，部分软件取自 Unstable，构建入口为 `nixosConfigurations.lfour`。
+系统面向 `x86_64-linux`，基于 NixOS 26.11 分支，部分软件取自 Unstable，构建入口为 `nixosConfigurations.lfour`。
 
 ## 网络安全与架构
 
@@ -82,7 +82,7 @@ sudo nixos-rebuild switch --flake .#lfour
 
 如果你改了 flake 输出名，把命令里的 `lfour` 换成自己的名字，之后重建也都指向自己维护的那份仓库就行。
 
-NixOS 发行分支和共用的 `stateVersion` 在 [flake.nix](flake.nix) 里。升级版本时记得同步更新 Nixpkgs 和 Home Manager 的 input 分支；`stateVersion` 保持不动就行，除非你确认过不兼容变更并完成了应用数据迁移。
+NixOS 发行分支和共用的 `stateVersion` 在 [flake.nix](flake.nix) 里。升级版本时先确认不兼容变更并迁移受影响的应用程序数据，再把 Nixpkgs 和 Home Manager 的 input 分支与 `stateVersion` 一起更新。
 
 ## 日常网络操作
 

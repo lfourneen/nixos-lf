@@ -28,7 +28,7 @@ Gost 监听在宿主命名空间，宿主回环到核心端口的流量通过私
 
 `user.slice` 用 `SocketBindDeny` 把固定代理端口和本地 DNS 端口保留下来（覆盖 TCP/UDP 和 IPv4/IPv6），桌面会话和用户管理器都会继承这条限制，其他开发端口照常可用。`ip_local_reserved_ports` 也把这些端口连同固定的 Tailscale UDP 端口排除在自动分配范围外，覆盖 `bind(0)` 和客户端隐式绑定。同时，宿主 Gost 应答要求匹配预期的 root/Gost socket UID，核心应答必须经由受管 `veth` 和已跟踪的入口连接回来，就绪检查则会核对监听地址、UID、cgroup 和网络命名空间。
 
-端口保留依赖 systemd 的 cgroup `bind4`/`bind6` hook 和内核 cgroup-BPF 支持。桌面进程继承 `user.slice`，Hermes 使用 `hermes.slice`，其他非 root 系统服务也必须放在受保护 slice 里，或者显式审核其基础设施监听。Root 和受管服务身份构成信任边界：应答 UID 检查用来认证回包 socket 的身份，绑定限制则防止数据落到未授权的 UDP 监听者手里（机制见 [systemd 绑定策略](https://www.freedesktop.org/software/systemd/man/260/systemd.resource-control.html#SocketBindAllow=bind-rule)）。
+端口保留依赖 systemd 的 cgroup `bind4`/`bind6` hook 和内核 cgroup-BPF 支持。桌面进程继承 `user.slice`，Hermes 使用 `hermes.slice`，其他非 root 系统服务也必须放在受保护 slice 里，或者显式审核其基础设施监听。Root 和受管服务身份构成信任边界：应答 UID 检查用来认证回包 socket 的身份，绑定限制则防止数据落到未授权的 UDP 监听者手里（机制见 [systemd 绑定策略](https://www.freedesktop.org/software/systemd/man/262/systemd.resource-control.html#SocketBindAllow=bind-rule)）。
 
 ### 路由与 DNS
 

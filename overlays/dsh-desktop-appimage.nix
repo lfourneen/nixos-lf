@@ -525,7 +525,7 @@ pkgs.buildFHSEnv {
 
     # Tray support: Electron dlopens libappindicator3, which NEEDs
     # libdbusmenu-gtk3.
-    libappindicator-gtk3
+    libappindicator
     libdbusmenu-gtk3
 
     # Runtime helpers: `git` for git+https plugin installs, `nodejs` so the

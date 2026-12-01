@@ -14,6 +14,9 @@
   services.ananicy = {
     enable = true;
     package = pkgs.ananicy-cpp;
+
+    # ananicy-cpp ships no rules; use the CachyOS set.
+    rulesProvider = pkgs.ananicy-rules-cachyos;
   };
 
   # WireShark
@@ -31,12 +34,11 @@
   # KMSCon
   services.kmscon = {
     enable = true;
-    fonts = [ { name = "Maple Mono NF CN"; package = pkgs.maple-mono.NF-CN; } ];
-
-    extraConfig = ''
-      font-engine=pango
-      font-size=12
-    '';
+    config = {
+      font-name = "Maple Mono NF CN";
+      font-engine = "pango";
+      font-size = 12;
+    };
   };
 
   #services.comfyui = {

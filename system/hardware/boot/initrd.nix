@@ -1,9 +1,6 @@
 { pkgs, ... }:
 
 {
-  # SystemD initrd
-  boot.initrd.systemd.enable = true;
-
   # /var/tmp is left to systemd's tmp.conf (30d): a top-level rule here applies
   # to the main system too, and the duplicate won, silently cutting it to 7d.
 

@@ -2,16 +2,16 @@
   "schema": 1,
   "sources": {
     "bubblewrap": {
-      "version": "0.12.0",
-      "source": "sha256-VnhJ5bej3/GTHcU8+AkyR7f3J0KKDuoc94SFxo4grhk=",
+      "version": "0.13.1",
+      "source": "sha256-sgIATYiBYbHaftA+ShIqfxS3OScz7VurjPciL2WB1oQ=",
       "dependencies": null,
-      "recipe": "92bd0bece01982b66186414684e3a580df26facabceedbd517bea0610550b51e"
+      "recipe": "de6c3e8b206aaacfce7af541f81663de6428db9502d3047cfaeeadb4367c0707"
     },
     "chrony": {
-      "version": "4.8",
-      "source": "sha256-M+qOsqTa6qUG6Pyv1dbYkCftby8GCWRcbxSbVg0wFwY=",
+      "version": "4.9",
+      "source": "sha256-SSTG9TAQW81bnp4zxIoq4b/YiSIshIC8QWAREO/IZNA=",
       "dependencies": null,
-      "recipe": "92d91c07f9885805804c647b9b1a77c81f6eba3c393d1ee811f53aa9964b8a4e"
+      "recipe": "be6c39907f1b77783c4b5b6022962aa703d603e3342e4b2cf7f0987bfb86f86c"
     },
     "dbusProxy": {
       "version": "0.1.9",
@@ -23,19 +23,19 @@
       "version": "2.93",
       "source": "sha256-DADU5cl8gwbl+5MrNIs0JpycKaDn3w6OgpWLQHCSvBk=",
       "dependencies": null,
-      "recipe": "aeca5c0793629f3936f980896ce2a6e01502005160e05e895879061891f3d86d"
+      "recipe": "e02d7c3ac191f72aac78d816c76583d92ccab499dd1de279965ad6cf241e9b36"
     },
     "firefox": {
-      "version": "160.0.1",
-      "source": "e7a272b85aef9610b9e83d7b934ae1ac041a4bb2eec449e6671336f98c0986d5cf93e57efc23371f3665b0e7fa1bc9ff7448e9dabdc0d96aca0589fdaecea370",
+      "version": "161.0",
+      "source": "d456b1cb9d514f5be90ec9b4104dc5545dfc3a4a8626e2d862fdc60b6e8c769abfb37045ffc7abd1f8afcdef4eecba67f7ab367d8496fbae374626abd756631d",
       "dependencies": null,
-      "recipe": "74b94641d963dac50dff0c2b7b791a8703573590cdf2618f56477dd7fcaa949a"
+      "recipe": "a1b75ae3646bab91a7b0ccba912be85f02daaf7b6a8733d85ee2254ba559d59d"
     },
     "gost": {
-      "version": "3.3.2",
-      "source": "sha256-5B2uMhbrgSsSq1AJJPs2P5huwe6NTPMVyjgIA2cxOVE=",
-      "dependencies": "sha256-bydm+h0DY/e3hHPrZVMV9mdAOXyTRKZodps7tJ6yAIw=",
-      "recipe": "62b8b3914ffc52df924145f5d7040bc0d80ae5978598b542a5cbddf5866b6ff8"
+      "version": "3.3.3",
+      "source": "sha256-HJydNHPjp89N8KgNBw/VuvkXlm0UEl3jsWOq6+83rPQ=",
+      "dependencies": "sha256-txwNfFrm3/3HJ2vW3fBkmTKWXGDQUta5rWPl6DZjkBA=",
+      "recipe": "a9dddb3b0292ecd8b3d3f57c28a9c793eeef0080aaf7581902b67e17423917f2"
     },
     "gui": {
       "version": "2.5.2",
@@ -56,16 +56,16 @@
       "recipe": "865274fe298ad2c87394d7edf2a82fbd0aafe58f3739c799694e8871af3a1311"
     },
     "networkmanager": {
-      "version": "1.56.0",
-      "source": "sha256-WaMtOFzB564m5DeYxvEtB/9hmKvQQewGILOgjPwCHMw=",
+      "version": "1.58.1",
+      "source": "sha256-Jihkz9GYEj0+Xb6Rk3RBuX7pBZ1tcS4aW/uxxUZo0U0=",
       "dependencies": null,
-      "recipe": "8e938a6ce7e55c9a9d51caacebf09bb579d8765cb287c704f658edee25679611"
+      "recipe": "4ea27b0d5edb406c5e66ddb236b4953e75794ea2880ac8bb16024f42fb3ae37e"
     },
     "nftables": {
-      "version": "1.1.6",
-      "source": "sha256-NykxvahVazEGNqL5AgrccQ+bq2b0fv4M6Qv/gArCUww=",
+      "version": "1.1.7",
+      "source": "sha256-pvvwYNjU//ABUXorlPNWu0Nmv78Lo2Y2b50nzDjKpY8=",
       "dependencies": null,
-      "recipe": "1e00286be11e10462717220bf8632f9b29b452dffc394094dbf7ec56969de3b4"
+      "recipe": "fc28cb86ff573b8c0108bad7f5a354d75c735667e84d51cedadb569f9cee404e"
     },
     "seccomp": {
       "version": "2.6.1",
@@ -74,28 +74,28 @@
       "recipe": "d88036a861ce8e5e2c4c6d634e4d89222de39ec5a966399fdccbda207d609625"
     },
     "systemd": {
-      "version": "260.5",
-      "source": "sha256-QLQad4pKkaf99k+ABOaooKi5TSX0iHH9XtMn/fy1rfE=",
+      "version": "262.2",
+      "source": "sha256-BNL7ah1mtw4G94Sbuj9RL7/XDliI3lZFi0XBeQcMtqg=",
       "dependencies": null,
-      "recipe": "fbc3938beb4106418ebe7e3899b4d27fe6b0d435e07b1b79da8427d6d096286b"
+      "recipe": "edde35a704d080e1e67c0084aff0b057589222fc6302cc2c4d37af84322c5d4f"
     },
     "tailscale": {
-      "version": "1.104.6",
-      "source": "sha256-oF3izFlknJRuEYp3rw1urN4XKZPvjtda6lsIw9arRvs=",
+      "version": "1.104.7",
+      "source": "sha256-6bCZpWZY4IYF5Vz/a65naqAa83IIPvmk2yuqet317n8=",
       "dependencies": "sha256-IJ0m56UP0RyMBE5eQeQ082EMJZfvrgE37lfPHE2ujCA=",
-      "recipe": "b94a5077e5ebff3d0f414f0697bf4acb85aeae1e6f01b3fd9d05f09855690e20"
+      "recipe": "847d6d3925f1a99b5260ff0fea2ae34423625a3d1bf855ae3facdc7758b4a9a8"
     },
     "unbound": {
       "version": "1.26.2",
       "source": "sha256-2CcDPUwzBRjRFzkXVinc7N956Cieb5QSS3BqDfFGgz0=",
       "dependencies": null,
-      "recipe": "f24c6e487749d3f5895b34ab5faf00dcdea7d12f6456fa29629ee6632a0b6119"
+      "recipe": "70d7ace831abe8a930b707978aa4caf59aa4e18a12345e6782d48ccea2362493"
     },
     "dhcpcd": {
-      "version": "10.3.1",
-      "source": "sha256-L2rR6/qMHWVth2GR3VAoBZmhA6lmCLddbi0VvEG5r70=",
+      "version": "10.5.2",
+      "source": "sha256-lrV6SaB/HmTptZigZ1Lf28eUPz0igxyT6omZwXDSuGM=",
       "dependencies": null,
-      "recipe": "ca67411a01099742bc280e214e9929beb05a8744f0265c167ec20927eac13a41"
+      "recipe": "fc0722ebebebdea0ca628311ca9480e6715fe8948ef691a592ca897b08bd0147"
     }
   },
   "components": {

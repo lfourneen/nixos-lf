@@ -4,10 +4,11 @@ let
   nvidiaDriver =
     (pkgs.unstable.linuxPackagesFor config.boot.kernelPackages.kernel).nvidiaPackages.latest;
 
-  # Backport NVIDIA/open-gpu-kernel-modules#1525 for the affected driver.
-  # Recheck the atomic-state allocation when updating the driver version.
+  # Backport NVIDIA/open-gpu-kernel-modules#1525 for the driver releases that
+  # still allocate the atomic state with nv_drm_calloc. Recheck the allocation
+  # when updating the driver version.
   nvidiaPackage =
-    if nvidiaDriver.version == "615.78.08" then
+    if builtins.elem nvidiaDriver.version [ "615.78.08" "620.73.04" ] then
       nvidiaDriver.overrideAttrs (previous: {
         passthru = previous.passthru // {
           open = previous.passthru.open.overrideAttrs (module: {

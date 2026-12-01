@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static checks for USB device, input, and crash-dump policy."""
+"""Static checks for USB device, storage, input, and crash-dump policy."""
 
 from pathlib import Path
 import re
@@ -34,10 +34,20 @@ class DevicePolicyTest(unittest.TestCase):
         self.assertRegex(text, r"adbusers\s*=\s*\{\s*\}")
         self.assertRegex(text, r'"usbguard-admin"\s*=\s*\{\s*\}')
 
-    def test_usbguard_applies_the_policy_to_present_devices(self):
+    def test_usbguard_allows_present_devices_and_policies_inserted_devices(self):
         text = self.read("system/hardware/usbguard/usbguard.nix")
-        self.assertRegex(text, r'presentDevicePolicy\s*=\s*"apply-policy"')
-        self.assertNotRegex(text, r'presentDevicePolicy\s*=\s*"allow"')
+        self.assertIn('"usbcore.authorized_default=1"', text)
+        self.assertNotIn("usbcore.authorized_default=2", text)
+        self.assertRegex(text, r'presentDevicePolicy\s*=\s*"allow"')
+        self.assertRegex(text, r'insertedDevicePolicy\s*=\s*"apply-policy"')
+        self.assertRegex(text, r'implicitPolicyTarget\s*=\s*"block"')
+
+    def test_tpm_enrollment_defaults_to_no_pcr_binding(self):
+        text = self.read("scripts/tpm2-enroll.sh")
+        self.assertIn("--wipe-slot=tpm2", text)
+        self.assertIn("--tpm2-pcrs=", text)
+        self.assertIn("TPM2_PCRS", text)
+        self.assertNotIn("TPM2_PCRS:-7", text)
 
     def test_usbguard_ipc_excludes_the_desktop_user(self):
         text = self.read("system/hardware/usbguard/usbguard.nix")

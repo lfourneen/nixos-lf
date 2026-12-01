@@ -618,7 +618,9 @@ let
       assert !(policyAssertion withSsh noSsh);
       assert !(policyAssertion withTailnetSsh noSshIngress);
       assert !(policyAssertion withGuestSsh noSshIngress);
-      assert c.services.usbguard.presentDevicePolicy == "apply-policy";
+      assert c.services.usbguard.presentDevicePolicy == "allow";
+      assert c.services.usbguard.insertedDevicePolicy == "apply-policy";
+      assert c.services.usbguard.implicitPolicyTarget == "block";
       assert c.services.usbguard.IPCAllowedUsers == [ "root" ];
       assert c.services.usbguard.IPCAllowedGroups == [ "usbguard-admin" ];
       assert builtins.hasAttr "usbguard-admin" c.users.groups;

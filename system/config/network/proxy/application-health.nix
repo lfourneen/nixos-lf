@@ -10,7 +10,7 @@ let
     python = lib.getExe pkgs.python3;
     setpriv = "${pkgs.util-linux}/bin/setpriv";
     curl = lib.getExe pkgs.curl;
-    getent = "${pkgs.glibc.bin}/bin/getent";
+    getent = "${pkgs.glibc.getent}/bin/getent";
     uid = desktop.uid;
     gid = config.users.groups.${desktop.group}.gid;
     group_socket = "/run/clash-verge-rev/core/mihomo.sock";

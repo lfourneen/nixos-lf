@@ -83,7 +83,7 @@ Loopback proxies and synthetic or known translation destinations cannot be grant
 
 ## Optional time destination pins
 
-Leaving `timeServerCidrs=[]` keeps changing NTS addresses working under the UID, uplink, and port limits. Setting canonical IPv4/IPv6 CIDRs pins Chrony's original NTP/NTS-KE targets in **A and B** before TUN/NAT—make sure to populate them with actual provider endpoints (documentation addresses will not work) and include both the NTS-KE endpoint and the NTP server returned by key exchange. Address changes fail closed without automatic widening or plaintext fallback; see [Chrony's server options](https://chrony-project.org/doc/4.8/chrony.conf.html).
+Leaving `timeServerCidrs=[]` keeps changing NTS addresses working under the UID, uplink, and port limits. Setting canonical IPv4/IPv6 CIDRs pins Chrony's original NTP/NTS-KE targets in **A and B** before TUN/NAT—make sure to populate them with actual provider endpoints (documentation addresses will not work) and include both the NTS-KE endpoint and the NTP server returned by key exchange. Address changes fail closed without automatic widening or plaintext fallback; see [Chrony's server options](https://chrony-project.org/doc/4.9/chrony.conf.html).
 
 Managed DNS returns real addresses for the configured NTS-KE names so Chrony can reach them on the physical uplink. If key exchange returns a different hostname, add it to `timeServerNames` (and include its addresses in `timeServerCidrs` when pinning is enabled). Gost's TCP fallback preserves the scoped NTS-KE exception; valid targets follow the configured route, and the direct exception additionally requires a physical uplink. Disabling host Unbound DoT in **B** still leaves **A** recovery and managed **B** DNS intact.
 

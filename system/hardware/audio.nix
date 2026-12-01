@@ -10,11 +10,11 @@
     alsa.enable = true;
     alsa.support32Bit = true;
     pulse.enable = true;
-    jack.enable = true;
   };
 
   environment.systemPackages = with pkgs; [
+    # JACK clients start through the `pw-jack` wrapper instead of a global LD_LIBRARY_PATH.
+    pipewire.jack
     pwvucontrol
   ];
 }
-

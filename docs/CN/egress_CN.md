@@ -83,7 +83,7 @@ my.hardening.directEgress = {
 
 ## 可选的时间服务器目标限制
 
-保持 `timeServerCidrs=[]` 时，系统只按 UID、物理口和端口约束 Chrony，能兼容 NTS 服务器地址变化。如果填上规范的 IPv4/IPv6 CIDR，就会在 **A 和 B** 的透明代理之前把 Chrony 原始的 NTP/NTS-KE 目标锁死在清单里——记得填实际服务商的端点（文档里的示例地址不能用），而且要同时包含 NTS-KE 端点和密钥交换返回的那台 NTP 服务器。一旦地址对不上就会直接拒绝，不会自动扩大白名单，也不会退回明文时间协议。选项用法可以参考 [Chrony server 选项](https://chrony-project.org/doc/4.8/chrony.conf.html)。
+保持 `timeServerCidrs=[]` 时，系统只按 UID、物理口和端口约束 Chrony，能兼容 NTS 服务器地址变化。如果填上规范的 IPv4/IPv6 CIDR，就会在 **A 和 B** 的透明代理之前把 Chrony 原始的 NTP/NTS-KE 目标锁死在清单里——记得填实际服务商的端点（文档里的示例地址不能用），而且要同时包含 NTS-KE 端点和密钥交换返回的那台 NTP 服务器。一旦地址对不上就会直接拒绝，不会自动扩大白名单，也不会退回明文时间协议。选项用法可以参考 [Chrony server 选项](https://chrony-project.org/doc/4.9/chrony.conf.html)。
 
 受管 DNS 会为配置好的 NTS-KE 主机名返回真实地址，Chrony 才能通过物理上行连过去。如果密钥交换返回了另一个主机名，把它加进 `timeServerNames`；同时启用 `timeServerCidrs` 的话，也别忘了把那台服务器的地址加进允许的 CIDR。Gost 的 TCP 后备同样保留了限定后的 NTS-KE 例外：合法目标按配置选路，走直连例外还额外要求从物理上行口出去。在 **B** 下关闭宿主 Unbound DoT 不会影响独立的 **A** 恢复策略和 **B** 受管 DNS。
 

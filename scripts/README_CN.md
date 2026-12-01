@@ -17,6 +17,7 @@
 | `check-maintenance.py` | 用文件、`flake.lock` 和网络来源校验维护台账 |
 | `libvirt-qemu-migrate.sh` | 把 VM 镜像和状态的属主交给非特权 QEMU 用户 |
 | `system-age-key.py` | 创建或接管用于系统秘密的 root 专属 Age 身份 |
+| `tpm2-enroll.sh` | 重新绑定 root 与 swap 的 LUKS2 TPM2 keyslot，默认不绑定 PCR |
 | `usbguard-policy-migrate.py` | 把已安装的 USBGuard 策略复制到私有持久目录 |
 
 ## push-to-dir.sh
@@ -89,7 +90,7 @@ activation 也会在替换 `/etc` 前执行这项接管。
    sudo usbguard list-devices
    ```
 
-模块会对 daemon 启动时已经连接的设备和之后新插入的设备应用策略。没有匹配允许规则的设备会被阻断。后续添加设备使用下一节的命令，重新生成初始策略会替换此前的决定。
+模块会放行 daemon 启动时已经连接的设备，并对之后新插入的设备应用策略。没有匹配允许规则的新设备会被阻断。后续添加设备使用下一节的命令，重新生成初始策略会替换此前的决定。
 
 ### 添加设备或自定义规则
 
@@ -145,6 +146,18 @@ sudo usbguard block-device 42
 删除规则会更新保存的策略，阻断设备会同时撤销当前访问。
 移除例外时，还要检查是否存在其它匹配的允许规则。
 设备标识应保留在私有策略中，不要写入 `services.usbguard.rules`，否则会进入 Nix store。
+
+## tpm2-enroll.sh
+
+替换 root 和 swap 的 LUKS2 容器中的 TPM2 keyslot。默认不绑定 PCR，因此内核、initrd、固件和 BIOS 变化都不会导致自动解锁失效。以 root 运行，每个容器都会要求输入原有的 LUKS 密码。
+
+```sh
+sudo ./scripts/tpm2-enroll.sh
+```
+
+默认设备是 `/dev/disk/by-partlabel/disk-main-nixos` 和 `/dev/disk/by-partlabel/disk-main-swap`。可以通过参数指定其他设备路径，设置 `TPM2_PCRS=7` 可以改为绑定 PCR 7。
+
+PCR 7 记录 Secure Boot 策略，在 NixOS 升级后保持稳定，但 Secure Boot 策略或固件变化时仍会改变。PCR 0 和 1 记录固件代码与配置，绑定它们会在固件更新或 BIOS 设置变化后使自动解锁失效。不绑定 PCR 时，任何在这台机器上启动的系统都可以解封卷；TPM 仍然把磁盘绑定到这台机器。如果需要验证启动链，应启用 Secure Boot 并使用 PCR 7 或经过度量的 UKI。
 
 ## sync-to-git.sh
 

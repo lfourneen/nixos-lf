@@ -621,7 +621,7 @@ in
     nssmdns6 = true;
     # The wireless interface is trusted only while it *is* the AP: as a client of a
     # foreign network it must not announce, so it is wired to the hotspot opt-in.
-    allowInterfaces = [ "lo" ] ++ lib.optional tailnetEnabled tailnetIface
+    settings.server."allow-interfaces" = [ "lo" ] ++ lib.optional tailnetEnabled tailnetIface
       ++ lib.optional hotspotEnable hotspotIface;
   };
 

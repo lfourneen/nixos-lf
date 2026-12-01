@@ -6,7 +6,7 @@
       type = "github";
       owner = "NixOS";
       repo = "nixpkgs";
-      ref = "nixos-26.05";
+      ref = "nixos-26.11";
     };
 
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -25,7 +25,7 @@
       type = "github";
       owner = "nix-community";
       repo = "home-manager";
-      ref = "release-26.05";
+      ref = "release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -58,8 +58,9 @@
   let
     system = "x86_64-linux";
 
-    # Data compatibility baseline. Keep this when upgrading input branches.
-    stateVersion = "26.05";
+    # Data compatibility baseline. Bump with the release branches after
+    # reviewing breaking changes and migrating application data.
+    stateVersion = "26.11";
 
   in
   {

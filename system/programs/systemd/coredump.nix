@@ -7,6 +7,7 @@
     Storage = "none";
     ProcessSizeMax = "0";
   };
+
   systemd.settings.Manager.DefaultLimitCORE = "0";
-  systemd.user.extraConfig = "DefaultLimitCORE=0";
+  systemd.user.settings.Manager.DefaultLimitCORE = "0";
 }

@@ -81,7 +81,7 @@ my.hardening.wired.clonedMacAddress = "random";
 # 默认值为 "permanent"。
 ```
 
-选 `"random"` 时，udev 会在初始配置时先设一个地址，之后由 `dhcpcd` 原生逻辑在接口启用或载波丢失时负责随机化；写死字面地址则直接通过 `.link` 文件配置。只要不是 `"permanent"`，系统就会同时启用 DHCP 匿名化和基于当前 MAC 的 SLAAC：客户端标识跟随当前 MAC、抑制主机名发送，并且每次都从头协商而不复用旧租约的 REBOOT 流程。具体参考锁定版本的 [dhcpcd 配置手册](https://raw.githubusercontent.com/NetworkConfiguration/dhcpcd/v10.3.1/src/dhcpcd.conf.5.in)和 [systemd.link 匹配与地址策略](https://www.freedesktop.org/software/systemd/man/latest/systemd.link.html)。
+选 `"random"` 时，udev 会在初始配置时先设一个地址，之后由 `dhcpcd` 原生逻辑在接口启用或载波丢失时负责随机化；写死字面地址则直接通过 `.link` 文件配置。只要不是 `"permanent"`，系统就会同时启用 DHCP 匿名化和基于当前 MAC 的 SLAAC：客户端标识跟随当前 MAC、抑制主机名发送，并且每次都从头协商而不复用旧租约的 REBOOT 流程。具体参考锁定版本的 [dhcpcd 配置手册](https://raw.githubusercontent.com/NetworkConfiguration/dhcpcd/v10.5.2/src/dhcpcd.conf.5.in)和 [systemd.link 匹配与地址策略](https://www.freedesktop.org/software/systemd/man/latest/systemd.link.html)。
 
 有线 `dhcpcd` 以专用用户运行在原生单接口模式下，把 DHCPv6 监听绑定到有线链路本地地址，这样就能和 NetworkManager 的 Wi-Fi DHCPv6 客户端同时工作，同时保留上游生成的配置和服务加固。修改有线策略时，建议先构建好新启动 generation 再安排重启，重连前确认门户、MAC 白名单或 DHCP 预约已经放行了目标地址。有线策略统一作用于主上行，没有 NetworkManager 那种按网络区分的 profile 选择器。
 

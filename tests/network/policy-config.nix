@@ -27,6 +27,11 @@ let
         User = "nobody";
         ExecStart = "${pkgs.coreutils}/bin/true";
       };
+      systemd.services.dynamic-fixture.serviceConfig = {
+        User = "";
+        DynamicUser = true;
+        ExecStart = "${pkgs.coreutils}/bin/true";
+      };
     } ];
   }).config;
 
@@ -35,6 +40,15 @@ let
       systemd.services.reviewed-fixture.serviceConfig = {
         User = "nobody";
         Slice = "untrusted.slice";
+        ExecStart = "${pkgs.coreutils}/bin/true";
+      };
+    } ];
+  }).config;
+
+  emptyUser = (self.nixosConfigurations.lfour.extendModules {
+    modules = [ {
+      systemd.services.root-fixture.serviceConfig = {
+        User = "";
         ExecStart = "${pkgs.coreutils}/bin/true";
       };
     } ];
@@ -52,7 +66,9 @@ assert alternate.programs.clash-verge.package.desktopIdentity.name == "fixture-u
 assert alternate.programs.clash-verge.package.desktopIdentity.uid == 1100;
 assert alternate.programs.clash-verge.package.desktopIdentity.guiData == "${alternate.users.users.fixture-user.home}/.local/share/io.github.clash-verge-rev.clash-verge-rev";
 assert builtins.any (a: pkgs.lib.hasInfix "unreviewed-fixture" a.message) (failed rejected);
+assert builtins.any (a: pkgs.lib.hasInfix "dynamic-fixture" a.message) (failed rejected);
 assert failed accepted == [ ];
+assert failed emptyUser == [ ];
 pkgs.runCommand "network-policy-config" { } ''
   touch "$out"
 ''

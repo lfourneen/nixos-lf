@@ -12,7 +12,7 @@
 
 This is my personal NixOS workstation configuration, managed with Nix flakes and Home Manager. It sets up a Niri desktop, daily apps, development tools, and encrypted storage, with a network stack built around an nftables firewall, system-wide transparent proxying via Mihomo (Clash), and encrypted DNS with local DNSSEC validation.
 
-The system builds from `nixosConfigurations.lfour` for `x86_64-linux`, tracking NixOS 26.05 with selected packages pulled from Unstable.
+The system builds from `nixosConfigurations.lfour` for `x86_64-linux`, tracking the NixOS 26.11 branch with selected packages pulled from Unstable.
 
 ## Network security and architecture
 
@@ -82,7 +82,7 @@ sudo nixos-rebuild switch --flake .#lfour
 
 If you rename the flake output, replace `lfour` in both commands accordingly, and point future rebuilds at your own checkout.
 
-Release branches and the shared `stateVersion` live in [flake.nix](flake.nix). When upgrading NixOS, bump the Nixpkgs and Home Manager input branches together, and leave `stateVersion` alone unless you have reviewed the breaking changes and migrated the affected application data.
+Release branches and the shared `stateVersion` live in [flake.nix](flake.nix). When upgrading NixOS, review the breaking changes and migrate affected application data, then bump the Nixpkgs and Home Manager input branches together with `stateVersion`.
 
 ## Daily networking
 

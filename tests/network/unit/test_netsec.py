@@ -1941,6 +1941,16 @@ class RulesTests(unittest.TestCase):
         live["policy"] = "accept"
         with self.assertRaises(ValueError): rules.compare(expected, actual)
 
+    def test_live_set_element_count_is_not_policy(self):
+        expected, actual = policy_document(), policy_document()
+        definition = {"family": "inet", "table": "lf_filter", "name": "magic_dns_link",
+                      "type": "iface_index", "flags": ["timeout"], "timeout": 135, "size": 1}
+        expected["nftables"].append({"set": definition})
+        live = dict(definition, count=1)
+        live["elem"] = [{"elem": {"val": "eth0", "timeout": 135000, "expires": 1000}}]
+        actual["nftables"].append({"set": live})
+        rules.compare(expected, actual)
+
     def test_authorization_lease_keeps_family_and_lifetime_bounds(self):
         definition = {"family": "inet", "table": "lf_filter", "name": "b_authorization",
                       "type": "nf_proto", "flags": ["timeout"], "timeout": 120000, "size": 2}

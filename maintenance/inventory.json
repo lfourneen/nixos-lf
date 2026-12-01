@@ -15,7 +15,7 @@
       "id": "flake-nixpkgs",
       "owner": "lfour",
       "kind": "nix-flake-pin",
-      "upstream": "NixOS/nixpkgs stable branch (nixos-26.05)",
+      "upstream": "NixOS/nixpkgs release branch (nixos-26.11)",
       "update_mode": "nix flake update nixpkgs, review the lock diff and package recipe changes, then rebuild",
       "current": {
         "summary": "root flake input nixpkgs; checker compares its locked revision with flake.lock"
@@ -27,7 +27,7 @@
       "pins": [],
       "flake": {
         "input": "nixpkgs",
-        "rev": "3457b69ac4aba6d9ea9a743370af160fb502db29"
+        "rev": "113c61690ba6e41a3ad5d24e97c0e34f87667543"
       }
     },
     {
@@ -46,14 +46,14 @@
       "pins": [],
       "flake": {
         "input": "nixpkgs-unstable",
-        "rev": "0bb8272318b4ca41bf0edc6224df3e3e3046b70d"
+        "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea"
       }
     },
     {
       "id": "flake-home-manager",
       "owner": "lfour",
       "kind": "nix-flake-pin",
-      "upstream": "nix-community/home-manager release branch",
+      "upstream": "nix-community/home-manager release branch (release-26.11)",
       "update_mode": "nix flake update home-manager with the matching nixpkgs branch, review activation changes",
       "current": {
         "summary": "root flake input home-manager; checker compares its locked revision with flake.lock"
@@ -65,7 +65,7 @@
       "pins": [],
       "flake": {
         "input": "home-manager",
-        "rev": "5643e73425b85ac359ba2aaf83deae8ce1cd7968"
+        "rev": "475da2fb56cd614867ca5609822d0423463df245"
       }
     },
     {
@@ -84,7 +84,7 @@
       "pins": [],
       "flake": {
         "input": "llm-agents",
-        "rev": "5161ea9d342c3acecb24bf1509ca0aedd52db6fb"
+        "rev": "541bbe7336b8a40a5ed2908887fc18d983015441"
       }
     },
     {
@@ -103,7 +103,7 @@
       "pins": [],
       "flake": {
         "input": "noctalia",
-        "rev": "230768446cd5073308de92f8f8e599be2ab2e629"
+        "rev": "9821cc37407a6e74579c0dd99533aa8d6d11740e"
       }
     },
     {
@@ -198,7 +198,7 @@
       "pins": [],
       "flake": {
         "input": "sops-nix",
-        "rev": "7c637afdccdf9bcf35c4a2d67b58a77c1fd843a4"
+        "rev": "d5abe5e53200ad48254e8e6bd95e6cef94e66577"
       }
     },
     {
@@ -690,5 +690,5 @@
       "network_ref": "browser-isolation"
     }
   ],
-  "lock_graph_sha256": "abe6d0ced9727367315b560bdbef9241d61c9ee0689dda17bd9705d444dfc47b"
+  "lock_graph_sha256": "355d360f73169ef6c4a3056be04d415170e247cfdd985393dcebc87368f7e8f3"
 }

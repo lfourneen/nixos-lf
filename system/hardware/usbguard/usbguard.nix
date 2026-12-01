@@ -1,14 +1,16 @@
 { pkgs, lib, ... }:
 
 {
-  # The kernel authorizes internal USB ports while external devices await policy.
-  boot.kernelParams = [ "usbcore.authorized_default=2" ];
+  # Authorize all USB devices at boot; USBGuard applies the policy to devices
+  # inserted later.
+  boot.kernelParams = [ "usbcore.authorized_default=1" ];
 
   services.usbguard = {
     enable = true;
     dbus.enable = true;
 
-    presentDevicePolicy = "apply-policy";
+    # Allow devices present at startup; the policy governs devices inserted later.
+    presentDevicePolicy = "allow";
     presentControllerPolicy = "allow";
     insertedDevicePolicy = "apply-policy";
     implicitPolicyTarget = "block";

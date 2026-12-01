@@ -140,6 +140,9 @@ def policy(document):
         if kind == "rule":
             bucket["rules"].setdefault(obj["chain"], []).append(normalize(obj))
         else:
+            if kind == "set":
+                # `count` is the live element count, not part of the set definition.
+                obj = {field: item for field, item in obj.items() if field != "count"}
             if kind == "set" and key == ("inet", "lf_filter") and obj.get("name") in LEASE_SETS:
                 obj = lease_set(obj)
             if kind == "set" and key == ("arp", "lf_arp") and obj.get("name") in {

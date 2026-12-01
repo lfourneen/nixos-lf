@@ -24,6 +24,12 @@ let
     inherited = config.systemd.slices.${lib.removeSuffix ".slice" slice}.sliceConfig.SocketBindDeny or [ ];
   in lib.all (p: builtins.elem p (deny ++ inherited)) ports;
 
+  # An empty User= resets to the default account. DynamicUser= can make that
+  # account a transient user, which also needs the reserved-port restrictions.
+  rootService = service:
+    let user = service.serviceConfig.User or "";
+    in user == "root" || (user == "" && (service.serviceConfig.DynamicUser or false) == false);
+
 in
 {
   systemd.slices.untrusted.sliceConfig.SocketBindDeny = ports;
@@ -32,7 +38,7 @@ in
   });
 
   assertions = lib.mapAttrsToList (name: service: {
-    assertion = (service.serviceConfig.User or "root") == "root"
+    assertion = rootService service
       || builtins.elem name infrastructure || covered service;
     message = "Review network bind policy for system service ${name}: use untrusted.slice or explicitly review its infrastructure listeners.";
   }) config.systemd.services;
