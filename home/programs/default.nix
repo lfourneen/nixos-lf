@@ -10,10 +10,9 @@
     ./easyeda-bridge.nix
     ./kitty.nix
     ./llm.nix
-    # ./opencode.nix
+    ./opencode.nix
     ./onlyoffice.nix
     ./vscode.nix
     ./zed-editor.nix
   ];
 }
-
