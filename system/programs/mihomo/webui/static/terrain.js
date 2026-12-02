@@ -51,7 +51,6 @@
     return {
       major: style.getPropertyValue("--terrain-major").trim() || "rgba(55, 91, 71, .63)",
       minor: style.getPropertyValue("--terrain-minor").trim() || "rgba(52, 81, 67, .41)",
-      fiducial: style.getPropertyValue("--terrain-fiducial").trim() || "rgba(55, 91, 71, .53)",
     };
   }
 
@@ -109,14 +108,6 @@
     }
   }
 
-  function fiducial(x, y, label) {
-    context.moveTo(x - 5, y);
-    context.lineTo(x + 5, y);
-    context.moveTo(x, y - 5);
-    context.lineTo(x, y + 5);
-    context.fillText(label, x + 8, y - 6);
-  }
-
   function draw(now) {
     if (!heights || width < 1 || height < 1) return;
     const started = performance.now();
@@ -159,16 +150,6 @@
       context.lineWidth = major ? 1.5 : .9;
       context.stroke();
     }
-
-    context.strokeStyle = palette.fiducial;
-    context.fillStyle = palette.fiducial;
-    context.lineWidth = 1;
-    context.font = "9px ui-monospace, SFMono-Regular, monospace";
-    context.beginPath();
-    for (const [x, y, label] of [[.18, .3, "A-04"], [.54, .57, "B-17"], [.82, .79, "C-09"]]) {
-      fiducial(((x + shiftX) % 1) * width, ((y + shift) % 1) * height, label);
-    }
-    context.stroke();
 
     const cost = performance.now() - started;
     interval = Math.min(1000 / 12, Math.max(1000 / 24, cost * 2.4));
