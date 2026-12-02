@@ -88,8 +88,8 @@ NixOS 发行分支和共用的 `stateVersion` 在 [flake.nix](flake.nix) 里。�
 
 | 命令 | 用途 |
 |---|---|
-| `mihomo-on [--no-ui]` | 启动受管代理并显示本机 WebUI 地址 |
-| `mihomo-ui` | 独立打开本机管理会话 |
+| `mihomo-on [--no-ui]` | 启动受管代理，可同时打开 WebUI 和托盘 |
+| `mihomo-ui [--revoke]` | 打开本机 WebUI 和托盘，或撤销会话并关闭两者 |
 | `mihomo-off` | 授权并恢复直连模式 |
 | `mihomo-routing rules\|proxy-only [EXIT_ID]` | 请求订阅规则分流或固定代理出口 |
 | `mihomo-source list\|import\|use\|refresh` | 管理存于本机的订阅 |

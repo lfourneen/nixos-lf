@@ -88,8 +88,8 @@ Release branches and the shared `stateVersion` live in [flake.nix](flake.nix). W
 
 | Command | Purpose |
 |---|---|
-| `mihomo-on [--no-ui]` | Start the managed proxy and show the local WebUI address |
-| `mihomo-ui` | Open the local management session independently of the proxy |
+| `mihomo-on [--no-ui]` | Start the managed proxy with an optional WebUI and tray icon |
+| `mihomo-ui [--revoke]` | Open the local WebUI and tray, or revoke the session and close them |
 | `mihomo-off` | Authorize a return to direct mode |
 | `mihomo-routing rules\|proxy-only [EXIT_ID]` | Request subscription rules or a fixed proxy exit |
 | `mihomo-source list\|import\|use\|refresh` | Manage subscriptions stored on this host |

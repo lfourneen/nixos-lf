@@ -32,7 +32,7 @@ BROKER = "/run/mihomo-control/control.sock"
 REQUEST_LIMIT = 32768
 REPLY_LIMIT = 2 * 1024 * 1024
 CONTROLLER_REPLY_LIMIT = 8 * 1024 * 1024
-ACTIVE_SECONDS = 1800
+STARTUP_SECONDS = 5
 SESSION_SECONDS = 6 * 60 * 60
 PAIR_SECONDS = 120
 BROKER_SECONDS = 565
@@ -458,13 +458,18 @@ def sanitized_result(action, value):
     return {"result": item} if item is not None else {}
 
 
+def session_time():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 class Sessions:
     def __init__(self):
         self.lock = threading.Lock()
         self.pair_codes = {}
         self.tokens = {}
         self.failures = collections.deque(maxlen=15)
-        self.last_active = time.monotonic()
+        self.starting_until = session_time() + STARTUP_SECONDS
+        self.stopped = False
 
     def prune(self, now):
         self.pair_codes = {key: until for key, until in self.pair_codes.items() if until > now}
@@ -474,31 +479,36 @@ class Sessions:
 
     def live(self):
         with self.lock:
-            now = time.monotonic()
-            self.prune(now)
-            return self.last_active + ACTIVE_SECONDS > now
+            return self._live(session_time())
+
+    def _live(self, now):
+        self.prune(now)
+        if not (self.starting_until > now or self.pair_codes or self.tokens):
+            self.stopped = True
+        return not self.stopped
 
     def new_pair(self):
         with self.lock:
-            now = time.monotonic()
-            self.prune(now)
+            now = session_time()
+            if not self._live(now):
+                raise RequestError("console-stopped")
             code = secrets.token_urlsafe(24)
             self.pair_codes = {code: now + PAIR_SECONDS}
             # Only the newest generated code and the single token it later
             # produces may remain valid.
             self.tokens.clear()
-            self.last_active = now
+            self.starting_until = 0
             return code
 
     def revoke(self):
         with self.lock:
             self.pair_codes.clear()
             self.tokens.clear()
-            self.last_active = time.monotonic()
+            self.stopped = True
 
     def pair(self, code):
         with self.lock:
-            now = time.monotonic()
+            now = session_time()
             self.prune(now)
             if len(self.failures) == self.failures.maxlen:
                 raise RequestError("pair-rate-limit", 429)
@@ -507,17 +517,14 @@ class Sessions:
                 self.failures.append(now)
                 raise RequestError("invalid-pairing-code", 401)
             del self.pair_codes[match]
-            self.last_active = now
             self.tokens = {secrets.token_urlsafe(32): now + SESSION_SECONDS}
             return next(iter(self.tokens))
 
     def authorize(self, token):
         with self.lock:
-            now = time.monotonic()
-            self.prune(now)
+            self.prune(session_time())
             if not any(hmac.compare_digest(key, token) for key in self.tokens):
                 raise RequestError("session-required", 401)
-            self.last_active = now
 
 
 class LimitedThreads(socketserver.ThreadingMixIn):
@@ -554,7 +561,7 @@ class LocalHTTP(LimitedThreads, HTTPServer):
 
 
 class PairSocket(LimitedThreads, socketserver.UnixStreamServer):
-    pass
+    daemon_threads = False
 
 
 class PairHandler(socketserver.BaseRequestHandler):
@@ -571,8 +578,12 @@ class PairHandler(socketserver.BaseRequestHandler):
             return
         if command != b"pair\n":
             return
-        code = self.server.sessions.new_pair()
-        response = {"url": self.server.origin, "code": code}
+        try:
+            code = self.server.sessions.new_pair()
+        except RequestError as error:
+            self.request.sendall(json_bytes({"error": error.code}) + b"\n")
+            return
+        response = {"url": self.server.origin, "code": code, "console": os.path.realpath(__file__)}
         assets = getattr(self.server, "assets_path", None)
         if assets:
             response["assets"] = assets
@@ -683,7 +694,7 @@ class Handler(BaseHTTPRequestHandler):
                 if data.keys() != {"code"} or not isinstance(code, str) or not SECRET.fullmatch(code):
                     raise RequestError("invalid-pairing-code", 401)
                 self.verify_session()
-                result = {"token": self.server.sessions.pair(code)}
+                result = {"token": self.server.sessions.pair(code), "expires_in": SESSION_SECONDS}
             elif self.path == "/api/preferences":
                 self.verify_token()
                 data = self.post_data()
@@ -724,9 +735,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def verify_session(self):
         if not self.server.session or not local_session_active(self.server.settings, self.server.session):
-            with self.server.sessions.lock:
-                self.server.sessions.tokens.clear()
-                self.server.sessions.pair_codes.clear()
+            self.server.sessions.revoke()
             raise RequestError("session-required", 401)
 
 
@@ -982,6 +991,99 @@ def terminal_authorization(settings, action, args):
                     agent.wait()
 
 
+def open_browser(settings, url):
+    browser = settings.get("browser")
+    if browser and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        try:
+            subprocess.Popen([browser, url], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        except OSError:
+            pass
+
+
+@contextmanager
+def console_tray(web):
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("AyatanaAppIndicator3", "0.1")
+        from gi.repository import AyatanaAppIndicator3, GLib, Gtk
+    except (ImportError, ValueError):
+        yield None
+        return
+    if not Gtk.init_check()[0]:
+        yield None
+        return
+
+    def open_webui(_item):
+        if not local_session_active(web.settings, web.session):
+            web.sessions.revoke()
+        if web.sessions.live():
+            open_browser(web.settings, web.origin)
+
+    menu = Gtk.Menu()
+    for label, callback in (("Open WebUI", open_webui), ("Exit", lambda _item: web.sessions.revoke())):
+        item = Gtk.MenuItem.new_with_label(label)
+        item.connect("activate", callback)
+        menu.append(item)
+    menu.show_all()
+
+    indicator = AyatanaAppIndicator3.Indicator.new(
+        "mihomo-webui", "network-vpn-symbolic", AyatanaAppIndicator3.IndicatorCategory.APPLICATION_STATUS,
+    )
+    indicator.set_title("Mihomo WebUI")
+    indicator.set_menu(menu)
+    indicator.set_status(AyatanaAppIndicator3.IndicatorStatus.ACTIVE)
+    try:
+        yield GLib
+    finally:
+        indicator.set_status(AyatanaAppIndicator3.IndicatorStatus.PASSIVE)
+
+
+def run_console(web):
+    next_check = 0
+
+    def live():
+        nonlocal next_check
+        now = time.monotonic()
+        if now >= next_check:
+            if not settings_are_current(web.settings) or not local_session_active(web.settings, web.session):
+                web.sessions.revoke()
+            next_check = now + 8
+        return web.sessions.live()
+
+    with console_tray(web) as glib:
+        if glib is None:
+            while live():
+                web.handle_request()
+            return
+
+        loop = glib.MainLoop()
+
+        def check_lifetime():
+            if not live():
+                loop.quit()
+            return glib.SOURCE_CONTINUE
+
+        def handle_http(_channel, _condition):
+            if web.sessions.live():
+                web.handle_request()
+            else:
+                loop.quit()
+            return glib.SOURCE_CONTINUE
+
+        channel = glib.IOChannel.unix_new(web.fileno())
+        listener = glib.io_add_watch(channel, glib.PRIORITY_DEFAULT, glib.IO_IN, handle_http)
+        watchdog = glib.timeout_add(250, check_lifetime)
+        try:
+            if live():
+                loop.run()
+        finally:
+            glib.source_remove(watchdog)
+            glib.source_remove(listener)
+
+
 def perform_serve(settings, control_path, session):
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
@@ -1006,32 +1108,26 @@ def perform_serve(settings, control_path, session):
             web.preferences = dict(DEFAULT_PREFERENCES)
         with PairSocket(str(control_path), PairHandler, limit=2) as ipc:
             identity = control_path.lstat()
+            serving = False
             try:
                 control_path.chmod(0o600)
                 ipc.origin = web.origin
                 ipc.sessions = web.sessions
                 ipc.assets_path = os.path.realpath(settings["assets"])
-                threading.Thread(target=ipc.serve_forever, daemon=True).start()
-                next_check = 0
-                next_settings = 0
-                while web.sessions.live():
-                    now = time.monotonic()
-                    if now >= next_settings:
-                        if not settings_are_current(settings):
-                            break
-                        next_settings = now + 8
-                    if now >= next_check:
-                        if not local_session_active(settings, session):
-                            break
-                        next_check = now + 8
-                    web.handle_request()
+                threading.Thread(target=ipc.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+                serving = True
+                run_console(web)
             finally:
+                web.sessions.revoke()
                 try:
                     current = control_path.lstat()
                     if (current.st_ino, current.st_dev) == (identity.st_ino, identity.st_dev):
                         control_path.unlink()
                 except FileNotFoundError:
                     pass
+                finally:
+                    if serving:
+                        ipc.shutdown()
 
 
 def pair_code(path):
@@ -1044,6 +1140,8 @@ def pair_code(path):
         sock.sendall(b"pair\n")
         with sock.makefile("rb") as reader:
             response = json_object(reader.readline(1024))
+        if response.get("error") == "console-stopped":
+            raise RequestError("console-stopped")
         if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", response.get("url", "")):
             raise RequestError("invalid-backend-response")
         if not SECRET.fullmatch(response.get("code", "")):
@@ -1096,26 +1194,36 @@ def launch(settings_file, settings):
     lock_fd = os.open(directory / f"{key}.lock", os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(lock_fd, "rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            credentials = pair_code(path)
-        except FileNotFoundError:
-            pass
-        except ConnectionRefusedError:
-            info = path.lstat()
-            if not stat.S_ISSOCK(info.st_mode) or info.st_uid != uid:
-                raise RequestError("unsafe-runtime-directory")
-            path.unlink()
-        else:
-            if credentials.get("assets") == os.path.realpath(settings["assets"]):
-                return credentials
-            # A server left over from an older store would keep serving old
-            # CSS/JS forever. Replace it instead of handing back its code.
-            terminate_console_server(path)
+        deadline = time.monotonic() + STARTUP_SECONDS
+        while True:
+            try:
+                credentials = pair_code(path)
+            except FileNotFoundError:
+                break
+            except ConnectionRefusedError:
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    break
+                if not stat.S_ISSOCK(info.st_mode) or info.st_uid != uid:
+                    raise RequestError("unsafe-runtime-directory")
+                path.unlink(missing_ok=True)
+                break
+            except RequestError as error:
+                if error.code != "console-stopped" or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+            else:
+                if (credentials.get("console") == os.path.realpath(__file__)
+                        and credentials.get("assets") == os.path.realpath(settings["assets"])):
+                    return credentials
+                terminate_console_server(path)
+                break
         detached = subprocess.Popen(
-            [sys.executable, "-I", __file__, settings_file, "_serve", str(path), session],
+            [settings["server"], settings_file, "_serve", str(path), session],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
         )
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + STARTUP_SECONDS
         while time.monotonic() < deadline:
             if detached.poll() is not None:
                 break
@@ -1130,14 +1238,7 @@ def display_console(settings_file, settings):
     credentials = launch(settings_file, settings)
     print("Mihomo WebUI: " + credentials["url"])
     print("Pairing code: " + credentials["code"])
-    browser = settings.get("browser")
-    if browser and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
-        try:
-            subprocess.Popen([browser, credentials["url"]], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True)
-        except OSError:
-            pass
+    open_browser(settings, credentials["url"])
 
 
 def cli_args(name):

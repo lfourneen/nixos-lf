@@ -131,7 +131,9 @@ class ConsoleTests(unittest.TestCase):
                                       headers={"Host": "fixture.invalid"})[0], 421)
         self.assertEqual(self.request("/api/pair", {"code": code},
                                       headers={"Origin": "https://fixture.invalid"})[0], 403)
-        self.assertEqual(self.request("/api/pair", {"code": code})[0], 200)
+        status, _, data = self.request("/api/pair", {"code": code})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["result"]["expires_in"], 6 * 60 * 60)
         self.assertEqual(self.request("/api/pair", {"code": code})[0], 401)
 
     def test_lock_invalidates_token_even_after_unlock(self):
@@ -139,6 +141,9 @@ class ConsoleTests(unittest.TestCase):
         with patch.object(console, "local_session_active", return_value=False):
             self.assertEqual(self.request("/api/status", headers=token)[0], 401)
         self.assertEqual(self.request("/api/status", headers=token)[0], 401)
+        self.assertFalse(self.web.sessions.live())
+
+    def test_lock_rejects_actions(self):
         _, token = self.pair()
         with patch.object(console, "local_session_active", return_value=False):
             self.assertEqual(self.request("/api/action", {"action": "proxy.on"}, headers=token)[0], 401)
@@ -165,6 +170,36 @@ class ConsoleTests(unittest.TestCase):
             sessions.authorize(token)
         with self.assertRaises(console.RequestError):
             sessions.pair(code)
+        self.assertFalse(sessions.live())
+        with self.assertRaisesRegex(console.RequestError, "console-stopped"):
+            sessions.new_pair()
+
+    def test_unpaired_console_exits_when_its_code_expires(self):
+        with patch.object(console, "session_time", return_value=100) as clock:
+            sessions = console.Sessions()
+            code = sessions.new_pair()
+            clock.return_value += console.PAIR_SECONDS - 1
+            self.assertTrue(sessions.live())
+            clock.return_value += 1
+            with self.assertRaisesRegex(console.RequestError, "invalid-pairing-code"):
+                sessions.pair(code)
+            self.assertFalse(sessions.live())
+
+    def test_paired_console_lives_for_six_hours_without_idle_timeout(self):
+        with patch.object(console, "session_time", return_value=100) as clock:
+            sessions = console.Sessions()
+            code = sessions.new_pair()
+            clock.return_value += console.PAIR_SECONDS - 1
+            token = sessions.pair(code)
+            clock.return_value += console.SESSION_SECONDS - 1
+            self.assertTrue(sessions.live())
+            sessions.authorize(token)
+            clock.return_value += 1
+            with self.assertRaisesRegex(console.RequestError, "session-required"):
+                sessions.authorize(token)
+            with self.assertRaisesRegex(console.RequestError, "console-stopped"):
+                sessions.new_pair()
+            self.assertFalse(sessions.live())
 
     def test_pair_socket_revoke_clears_sessions(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -180,6 +215,8 @@ class ConsoleTests(unittest.TestCase):
                 console.revoke_code(path)
                 with self.assertRaises(console.RequestError):
                     sessions.authorize(token)
+                with self.assertRaisesRegex(console.RequestError, "console-stopped"):
+                    console.pair_code(path)
             finally:
                 server.shutdown()
                 thread.join()

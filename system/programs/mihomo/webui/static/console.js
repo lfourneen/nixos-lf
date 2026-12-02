@@ -428,6 +428,7 @@ function applyLanguage(next) {
 
 const state = {
   token: null,
+  sessionExpiry: null,
   view: "overview",
   status: null,
   sources: null,
@@ -594,18 +595,20 @@ const SESSION_KEY = "mihomo-ui-session";
 
 function readSession() {
   try {
-    return window.sessionStorage.getItem(SESSION_KEY);
+    const session = JSON.parse(window.localStorage.getItem(SESSION_KEY));
+    if (typeof session?.token === "string" && session.expiresAt > Date.now()) return session;
+    if (session !== null) window.localStorage.removeItem(SESSION_KEY);
   } catch {
-    return null;
+    // Storage can be unavailable in a restricted browser profile.
   }
+  return null;
 }
 
-function writeSession(token) {
+function writeSession(session) {
   try {
-    if (token) window.sessionStorage.setItem(SESSION_KEY, token);
-    else window.sessionStorage.removeItem(SESSION_KEY);
+    window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
   } catch {
-    // A disabled storage API only means this tab cannot survive a reload.
+    // The current tab can still use the token in memory.
   }
 }
 
@@ -621,9 +624,16 @@ function stopPolling() {
   state.poll = null;
 }
 
-function setSession(token) {
+function setSession(token, expiresAt) {
+  window.clearTimeout(state.sessionExpiry);
+  if (!token && state.token && readSession()?.token === state.token) {
+    try { window.localStorage.removeItem(SESSION_KEY); } catch {}
+  }
   state.token = token;
-  writeSession(token);
+  state.sessionExpiry = token ? window.setTimeout(() => {
+    setSession(null);
+    text("pair-message", errorText("session-required"));
+  }, Math.max(0, expiresAt - Date.now())) : null;
   document.body.dataset.session = token ? "active" : "";
   text("session-label", token ? tr("会话已配对") : tr("待配对"));
   hidden("pair-screen", Boolean(token));
@@ -644,7 +654,8 @@ function setSession(token) {
 
 async function request(path, data, retries = data ? 0 : 2) {
   const headers = {"Accept": "application/json"};
-  if (state.token) headers.Authorization = "Bearer " + state.token;
+  const token = state.token;
+  if (token) headers.Authorization = "Bearer " + token;
   if (data) headers["Content-Type"] = "application/json";
   let response;
   try {
@@ -671,7 +682,7 @@ async function request(path, data, retries = data ? 0 : 2) {
   } catch {
     throw new Error(tr("控制台返回了无法识别的数据。"));
   }
-  if (body.error === "session-required" && state.token) {
+  if (body.error === "session-required" && token && state.token === token) {
     setSession(null);
     text("pair-message", errorText("session-required"));
   }
@@ -1186,7 +1197,9 @@ element("pair-form").addEventListener("submit", async (event) => {
   text("pair-message", "");
   try {
     const session = await request("/api/pair", {code: input.value.trim()});
-    setSession(session.token);
+    const expiresAt = Date.now() + session.expires_in * 1000;
+    writeSession({token: session.token, expiresAt});
+    setSession(session.token, expiresAt);
     showView();
     element("main").focus();
     void refresh();
@@ -1261,6 +1274,6 @@ document.addEventListener("visibilitychange", () => {
 });
 syncPreferenceControls();
 const stored = readSession();
-if (stored) setSession(stored);
+if (stored) setSession(stored.token, stored.expiresAt);
 showView();
 if (stored) void refresh();
