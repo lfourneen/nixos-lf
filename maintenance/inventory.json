@@ -27,7 +27,7 @@
       "pins": [],
       "flake": {
         "input": "nixpkgs",
-        "rev": "113c61690ba6e41a3ad5d24e97c0e34f87667543"
+        "rev": "3fa8acbc070dd90e4fca0ddf94ed5d7a891c889b"
       }
     },
     {
@@ -46,7 +46,7 @@
       "pins": [],
       "flake": {
         "input": "nixpkgs-unstable",
-        "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea"
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c"
       }
     },
     {
@@ -84,7 +84,7 @@
       "pins": [],
       "flake": {
         "input": "llm-agents",
-        "rev": "541bbe7336b8a40a5ed2908887fc18d983015441"
+        "rev": "557a17f7b72887c309f03487a8085bbf349127ba"
       }
     },
     {
@@ -103,7 +103,7 @@
       "pins": [],
       "flake": {
         "input": "noctalia",
-        "rev": "9821cc37407a6e74579c0dd99533aa8d6d11740e"
+        "rev": "08c4d509483e66b83da15a3db511307bb5b8ffad"
       }
     },
     {
@@ -141,7 +141,7 @@
       "pins": [],
       "flake": {
         "input": "disko",
-        "rev": "44761d4f745b95e037458a0e57133c5700c8e320"
+        "rev": "b4b178f363e2e301a6137d734414b1c0182690aa"
       }
     },
     {
@@ -179,7 +179,7 @@
       "pins": [],
       "flake": {
         "input": "hermes-agent",
-        "rev": "a428f5344f777ccafe389c79d5b09384abef1437"
+        "rev": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
       }
     },
     {
@@ -671,5 +671,5 @@
       "network_ref": "browser-isolation"
     }
   ],
-  "lock_graph_sha256": "355d360f73169ef6c4a3056be04d415170e247cfdd985393dcebc87368f7e8f3"
+  "lock_graph_sha256": "db4312990c0e0991813321669a56724cc7995628ae35f901735e83834f618f1d"
 }

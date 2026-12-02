@@ -392,8 +392,8 @@ in
         # Fail closed: a broken/timed-out scanner blocks instead of allowing.
         tirith_fail_open = false;
 
-        # No on-demand pip/npm installs (supply-chain surface; Nix owns deps).
-        allow_lazy_installs = false;
+        # Catalog plugins install on first use; Python deps stay in the package.
+        allow_lazy_installs = true;
 
         # Allow Mihomo's TUN fake-IP pool through Hermes' SSRF guard.
         fake_ip_ranges =
@@ -431,6 +431,7 @@ in
         "git-ops"
         "cron-tasks"
         "code-analyzer"
+        "qqbot"
       ];
     };
 
