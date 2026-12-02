@@ -787,15 +787,16 @@ class ManifestTests(unittest.TestCase):
                 cwd=ROOT, capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(names.read_bytes(), lzma.decompress(DATA.read_bytes()))
+            expected = lzma.decompress(DATA.read_bytes())
+            self.assertEqual(names.read_bytes(), expected)
             lines = rules.read_text().splitlines()
-            self.assertEqual(lines[0], "address=/0--foodwarez.da.ru/")
+            self.assertEqual(
+                lines[0], "address=/" + expected.splitlines()[0].decode("ascii") + "/"
+            )
             self.assertTrue(all(
                 re.fullmatch(r"address=/[a-z0-9_.-]+/", line) for line in lines
             ))
-            self.assertEqual(len(lines), len(bl.validate_snapshot_bytes(
-                lzma.decompress(DATA.read_bytes())
-            )))
+            self.assertEqual(len(lines), len(bl.validate_snapshot_bytes(expected)))
 
     def test_publication_rolls_back_when_a_rename_fails(self):
         targets = [self.root / f"target-{index}" for index in range(3)]
