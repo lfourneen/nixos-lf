@@ -73,11 +73,11 @@
       "owner": "lfour",
       "kind": "nix-flake-pin",
       "upstream": "numtide/llm-agents.nix DSH packages",
-      "update_mode": "nix flake update llm-agents, rebuild dsh and dsh-tui together, and keep the TUI host peer range satisfied",
+      "update_mode": "nix flake update llm-agents, review the DSH packages it supplies, then rebuild",
       "current": {
         "summary": "root flake input llm-agents; checker compares its locked revision with flake.lock"
       },
-      "signature": "GitHub revision and NAR hash in flake.lock; the dsh-tui build also checks the host peer range",
+      "signature": "GitHub revision and NAR hash in flake.lock",
       "fallback": "restore the previous flake.lock and switch to the recorded generation",
       "max_patch_delay_days": 14,
       "review_command": "nix flake update llm-agents && git diff -- flake.lock",
@@ -430,25 +430,6 @@
       "nix_release": {
         "file": "overlays/dsh-desktop-appimage.nix",
         "hash_count": 1
-      }
-    },
-    {
-      "id": "dsh-tui-release",
-      "owner": "lfour",
-      "kind": "appimage-pin",
-      "upstream": "ccch1mneyyy/dsh-TUI GitHub release standalone Linux runtime",
-      "update_mode": "bump version and per-platform hashes in overlays/dsh-tui/dsh-tui.nix, then rebuild against the locked DSH host",
-      "current": {
-        "summary": "standalone JavaScript runtime; /update and updateTui are disabled, and the host peer range is checked at build"
-      },
-      "signature": "Per-platform SHA-256 pinned in Nix; the upstream release has no publisher signature checked by this repository",
-      "fallback": "restore the previous version and hashes in the overlay and switch to the recorded generation",
-      "max_patch_delay_days": 30,
-      "review_command": "nixos-rebuild build --flake .#lfour; verify the host peer-range and Cordis identity checks",
-      "pins": [],
-      "nix_release": {
-        "file": "overlays/dsh-tui/dsh-tui.nix",
-        "hash_count": 2
       }
     },
     {

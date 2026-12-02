@@ -6,8 +6,6 @@ final: prev:
 
   dsh-desktop = final.callPackage ./dsh-desktop-appimage.nix { };
 
-  dsh-tui = final.callPackage ./dsh-tui/dsh-tui.nix { };
-
   waywallen = final.callPackage ./waywallen-appimage.nix { };
 
   wemeet-cursor-hook = final.callPackage ./wemeet-cursor-hook.nix { };

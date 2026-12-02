@@ -28,7 +28,6 @@ let
       links = managed;
     }) // lib.genAttrs [
       "${home}/.agents/skills"
-      "${home}/.local/share/dsh-tui/skills"
       "${home}/.config/opencode/skill"
       "${home}/.claude/skills"
       "/etc/codex/skills"
@@ -40,7 +39,6 @@ let
       CODEX_HOME = "${home}/.codex";
       DSH_HOME = "${home}/.dsh";
       DSH_AGENTS_HOME = "${home}/.agents";
-      DSH_TUI_HOME = "${home}/.local/share/dsh-tui";
       XDG_CONFIG_HOME = "${home}/.config";
       XDG_DATA_HOME = "${home}/.local/share";
       OPENCODE_CONFIG_DIR = "${home}/.config/opencode";
