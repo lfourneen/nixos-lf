@@ -111,7 +111,6 @@ let
 
     in
     {
-      openidea-tools = self.nixosConfigurations.lfour.pkgs.openidea.tests.repair-tools;
       flatpak-proxy-migration = let
         c = self.nixosConfigurations.lfour.config;
       in assert pkgs.lib.any (pkgs.lib.hasInfix "migrate-proxy-override.py")

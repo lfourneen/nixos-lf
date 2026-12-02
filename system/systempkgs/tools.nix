@@ -60,7 +60,6 @@
 
     # Editors
     neovim
-    openidea
 
     # MCP
     context7-mcp

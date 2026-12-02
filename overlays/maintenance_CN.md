@@ -13,7 +13,6 @@
 | [bilibili-appimage.nix](bilibili-appimage.nix) | 桌面命令替换与 Wayland 启动器；核对 desktop 布局和沙箱参数 |
 | [waywallen-appimage.nix](waywallen-appimage.nix) | AppImage 自带插件浏览器 helper，包装器提供 WebKitGTK 4.1 和 GIO TLS。升级时核对 helper 可用性，移除启动回退前用已失效的壁纸记录验证自动恢复 |
 | [wemeet-cursor-hook.nix](wemeet-cursor-hook.nix) | 固定外部 cursor hook，源码构建；合成器更新后检查 preload/光标 |
-| [openidea-appimage.nix](openidea/openidea-appimage.nix) | Tauri AppImage 提取与包装，WebKit 沙箱辅助与 GIO/XCURSOR 环境修正，启动时修复受管工具中已被回收的 Nix 加载器。逐版本检查资产布局、desktop 项和图标、repair-tools 测试及受管工具启动 |
 
 相关的 Rime 包 override 位于 [layout.nix](../system/config/layout.nix)：将 Rime Ice
 suggestion YAML 安装为默认，升级时核对上游数据文件名。

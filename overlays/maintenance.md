@@ -14,7 +14,6 @@ follow their supplying input in [flake.lock](../flake.lock).
 | [bilibili-appimage.nix](bilibili-appimage.nix) | Desktop command replacement and Wayland launcher; verify changed desktop layout and sandbox flags |
 | [waywallen-appimage.nix](waywallen-appimage.nix) | The AppImage includes the plugin browser helper. The wrapper supplies WebKitGTK 4.1 and GIO TLS. Check the helper's availability and display recall with a missing saved wallpaper before retiring the startup fallback |
 | [wemeet-cursor-hook.nix](wemeet-cursor-hook.nix) | Pinned external cursor-hook library, built from source; verify preload/cursor behavior with compositor updates |
-| [openidea-appimage.nix](openidea/openidea-appimage.nix) | Tauri AppImage extraction and wrapper, WebKit sandbox helpers, GIO/XCURSOR environment fixes, and a launch-time repair for managed tools whose Nix loader was garbage-collected. Check the asset layout, desktop entry and icons, the repair-tools test and managed tool startup on each bump |
 
 The related Rime package override lives in [layout.nix](../system/config/layout.nix): it installs
 the Rime Ice suggestion YAML as the default. Check upstream data filenames on upgrades.

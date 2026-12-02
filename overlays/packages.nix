@@ -8,8 +8,6 @@ final: prev:
 
   dsh-tui = final.callPackage ./dsh-tui/dsh-tui.nix { };
 
-  openidea = final.callPackage ./openidea/openidea-appimage.nix { };
-
   waywallen = final.callPackage ./waywallen-appimage.nix { };
 
   wemeet-cursor-hook = final.callPackage ./wemeet-cursor-hook.nix { };
