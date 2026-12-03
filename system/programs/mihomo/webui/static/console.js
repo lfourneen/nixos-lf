@@ -187,7 +187,7 @@ const english = {
   "配色和外观保存在本机，重新打开控制台后仍然生效。": "Palette and appearance are stored locally and persist after reopening the console.",
   "本机偏好": "Local preference",
   "配色": "Palette",
-  "强调色与等高线会一起切换。": "The accent color and contour lines switch together.",
+  "强调色与轨道标线会一起切换。": "The accent color and orbit markings switch together.",
   "谷地黄": "Valley Yellow",
   "武陵青": "Wuling Cyan",
   "外观": "Appearance",
@@ -815,6 +815,7 @@ function renderStatus() {
   const status = state.status || {};
   const activeRoute = status.routing_applied;
   const mode = status.mode;
+  document.body.dataset.mode = mode === "direct" || mode === "proxy" || mode === "blocked" ? mode : "";
   const ready = status.ready;
   let headline = "读取中";
   let description = "";
@@ -1010,16 +1011,33 @@ function renderNodes() {
   }
 }
 
+let viewAnimationTimer = 0;
+
 function showView() {
   const hash = window.location.hash.slice(1);
   const view = Object.hasOwn(titles, hash) ? hash : "overview";
   state.view = view;
   text("page-title", tr(titles[view]));
+  let currentView = null;
   for (const link of document.querySelectorAll("[data-view]")) {
     const current = link.dataset.view === view;
     if (current) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
     hidden("view-" + link.dataset.view, !current);
+    if (current) currentView = element("view-" + link.dataset.view);
+  }
+  const title = element("page-title");
+  if (currentView) {
+    currentView.classList.remove("view-enter");
+    if (title) title.classList.remove("title-enter");
+    void currentView.offsetWidth;
+    currentView.classList.add("view-enter");
+    if (title) title.classList.add("title-enter");
+    window.clearTimeout(viewAnimationTimer);
+    viewAnimationTimer = window.setTimeout(() => {
+      currentView.classList.remove("view-enter");
+      if (title) title.classList.remove("title-enter");
+    }, 720);
   }
   if (!state.token) return;
   if (view === "settings") {

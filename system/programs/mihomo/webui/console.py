@@ -53,7 +53,9 @@ ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/console.css": ("console.css", "text/css; charset=utf-8"),
     "/console.js": ("console.js", "text/javascript; charset=utf-8"),
-    "/terrain.js": ("terrain.js", "text/javascript; charset=utf-8"),
+    "/vessel.js": ("vessel.js", "text/javascript; charset=utf-8"),
+    "/sketches.js": ("sketches.js", "text/javascript; charset=utf-8"),
+    "/radar.js": ("radar.js", "text/javascript; charset=utf-8"),
 }
 READ_ACTIONS = {
     "/api/status": "status",

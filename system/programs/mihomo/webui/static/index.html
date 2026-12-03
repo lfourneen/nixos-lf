@@ -6,7 +6,9 @@
   <meta name="color-scheme" content="light dark">
   <title>Mihomo 控制台</title>
   <link rel="stylesheet" href="/console.css">
-  <script src="/terrain.js" defer></script>
+  <script src="/vessel.js" defer></script>
+  <script src="/sketches.js" defer></script>
+  <script src="/radar.js" defer></script>
   <script src="/console.js" defer></script>
 </head>
 <body>
@@ -51,9 +53,10 @@
     </aside>
 
     <main id="main" tabindex="-1">
-      <div class="terrain-stage" aria-hidden="true">
-        <canvas class="terrain"></canvas>
-        <span class="terrain-scan"></span>
+      <div class="vessel-stage" aria-hidden="true">
+        <canvas class="vessel"></canvas>
+        <canvas class="sketches"></canvas>
+        <canvas class="radar"></canvas>
       </div>
       <div class="draft-layer" aria-hidden="true">
         <span class="draft-frame"></span>
@@ -62,13 +65,17 @@
         <span class="draft-zone draft-zone-bottom"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span></span>
         <span class="draft-zone draft-zone-left"><span>A</span><span>B</span><span>C</span><span>D</span></span>
         <span class="draft-zone draft-zone-right"><span>A</span><span>B</span><span>C</span><span>D</span></span>
-        <span class="draft-notes"><span class="draft-notes-title">NOTES</span><span>1. ALL DIMENSIONS IN PX</span><span>2. DO NOT SCALE DRAWING</span></span>
-        <span class="draft-title">
-          <span class="draft-title-name">MIHOMO / LOCAL CONTROL</span>
-          <span class="draft-title-label">DWG NO.</span><span class="draft-title-value">F-07</span>
-          <span class="draft-title-label">REV</span><span class="draft-title-value">02</span>
-          <span class="draft-title-label">SCALE</span><span class="draft-title-value">1:50</span>
-          <span class="draft-title-label">SHEET</span><span class="draft-title-value">03 / 03</span>
+        <span class="draft-notes-block">
+          <span class="draft-notes"><span class="draft-notes-title">NOTES</span><span>1. ALL DIMENSIONS IN PX</span><span>2. DO NOT SCALE DRAWING</span></span>
+        </span>
+        <span class="draft-title-block">
+          <span class="draft-title">
+            <span class="draft-title-name">MIHOMO / LOCAL CONTROL</span>
+            <span class="draft-title-label">DWG NO.</span><span class="draft-title-value">F-07</span>
+            <span class="draft-title-label">REV</span><span class="draft-title-value">02</span>
+            <span class="draft-title-label">SCALE</span><span class="draft-title-value">1:50</span>
+            <span class="draft-title-label">SHEET</span><span class="draft-title-value">03 / 03</span>
+          </span>
         </span>
       </div>
       <span class="ghost-word" aria-hidden="true">MIHOMO</span>
@@ -112,6 +119,7 @@
           <section id="view-overview" class="view" aria-label="网络概览" data-i18n-aria="网络概览">
             <div class="hero">
               <div class="hero-main">
+                <canvas class="hero-vessel" aria-hidden="true"></canvas>
                 <div class="hero-top"><span>系统网络模式</span><span id="mode-badge" class="mode-badge">—</span></div>
                 <p id="mode-title" class="mode-title">读取中</p>
                 <p id="mode-detail" class="mode-detail"></p>
@@ -141,7 +149,7 @@
               <div class="metric"><span class="metric-label">授权租约</span><strong id="metric-lease">—</strong></div>
             </div>
             <div class="panels">
-              <section class="panel" aria-labelledby="active-title">
+              <section class="panel" aria-labelledby="active-title" data-draft="arm">
                 <h2 id="active-title">订阅状态</h2>
                 <dl class="properties">
                   <dt>当前请求</dt><dd id="overview-source-requested">—</dd>
@@ -151,7 +159,7 @@
                 <p id="source-rollback" class="hint" hidden>请求的来源未通过健康验证，系统仍在使用运行来源。可在“路由控制”中选择该来源的固定出口重试。</p>
                 <a class="text-link" href="#sources">管理订阅 <span aria-hidden="true">↗</span></a>
               </section>
-              <section class="panel" aria-labelledby="network-title">
+              <section class="panel" aria-labelledby="network-title" data-draft="mecha">
                 <h2 id="network-title">网络诊断</h2>
                 <dl class="properties">
                   <dt>解析模式</dt><dd id="overview-dns">—</dd>
@@ -268,7 +276,7 @@
               <div class="settings-grid">
                 <fieldset class="theme-fieldset">
                   <legend>配色</legend>
-                  <p class="hint">强调色与等高线会一起切换。</p>
+                  <p class="hint">强调色与轨道标线会一起切换。</p>
                   <div class="theme-options">
                     <label class="theme-option">
                       <input type="radio" name="palette" value="valley">
