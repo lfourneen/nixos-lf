@@ -15,6 +15,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, quote, urlsplit
 
 
 HERE = Path(__file__).parent
@@ -221,6 +222,45 @@ class ConsoleTests(unittest.TestCase):
                 server.shutdown()
                 thread.join()
                 server.server_close()
+
+    def test_group_delay_uses_one_managed_request_and_reports_missing_results(self):
+        _, token = self.pair()
+        group = "测试 / 规则组"
+        catalog = {**NODES, group: NODES["lf-remote"]}
+        self.web.settings["delay_url"] = "https://fixture.invalid/generate_204"
+        action = {"action": "nodes.delay-group", "group": group}
+        with patch.object(console, "node_catalog", return_value=catalog), \
+                patch.object(console, "ControllerConnection") as connection:
+            reply = connection.return_value.getresponse.return_value
+            reply.status = 200
+            reply.read.return_value = console.json_bytes({"东京 · 01": 21, SECRET_URL: 200})
+            status, _, body = self.request("/api/action", action, headers=token)
+            self.assertEqual(status, 200)
+            self.assertEqual(body["result"], {"delays": {"东京 · 01": 21, "香港 · 02": None}})
+            connection.assert_called_once_with(os.getuid(), 40)
+            request = connection.return_value.request
+            request.assert_called_once()
+            method, url = request.call_args.args
+            self.assertEqual(method, "GET")
+            self.assertEqual(urlsplit(url).path, f"/group/{quote(group, safe='')}/delay")
+            self.assertEqual(parse_qs(urlsplit(url).query),
+                             {"timeout": ["4500"], "url": [self.web.settings["delay_url"]]})
+
+            reply.status = 504
+            reply.read.return_value = b'{"message":"all proxies timeout"}'
+            status, _, body = self.request("/api/action", action, headers=token)
+            self.assertEqual(status, 200)
+            self.assertEqual(body["result"], {"delays": {"东京 · 01": None, "香港 · 02": None}})
+
+    def test_group_delay_requires_a_paired_session_and_a_selector(self):
+        _, token = self.pair()
+        with patch.object(console, "controller") as controller:
+            action = {"action": "nodes.delay-group", "group": "lf-remote"}
+            self.assertEqual(self.request("/api/action", action)[0], 401)
+            action["group"] = "东京 · 01"
+            _, _, body = self.request("/api/action", action, headers=token)
+            self.assertEqual(body["error"], "node-not-in-group")
+            controller.assert_not_called()
 
     def test_fixed_egress_forwards_the_catalog_binding_and_session(self):
         _, token = self.pair()

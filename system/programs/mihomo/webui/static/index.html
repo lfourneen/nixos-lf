@@ -181,7 +181,10 @@
             <div class="panel">
               <div class="section-toolbar">
                 <div><h2 id="nodes-title">规则组</h2><p id="nodes-description">在规则组内切换节点或测试延迟。</p></div>
-                <button id="reload-nodes" type="button" class="button outline">重新读取</button>
+                <div class="button-group">
+                  <button id="test-all-nodes" type="button" class="button outline" disabled>全部测速</button>
+                  <button id="reload-nodes" type="button" class="button outline">重新读取</button>
+                </div>
               </div>
               <div class="node-filters">
                 <label id="node-group-wrapper">规则组 <select id="node-group"></select></label>

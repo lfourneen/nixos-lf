@@ -116,6 +116,11 @@ const english = {
   "设置": "Settings",
   "本机管理": "Local admin",
   "刷新状态": "Refresh status",
+  "正在刷新…": "Refreshing…",
+  "状态已刷新。": "Status refreshed.",
+  "状态刷新失败。{error}": "Status refresh failed. {error}",
+  "部分状态未能更新。{errors}": "Some status details could not be updated. {errors}",
+  "无法读取当前节点和延迟。": "Could not read the current node and latency.",
   "连接本机会话": "Connect to the local session",
   "在终端运行": "Run",
   "，再输入显示的一次性配对码。": ", then enter the one-time pairing code shown there.",
@@ -260,6 +265,9 @@ const english = {
   "没有匹配的节点。": "No matching nodes.",
   "已选": "Selected",
   "测速": "Test",
+  "全部测速": "Test all",
+  "正在测量「{group}」的节点延迟。": "Measuring node latency in {group}.",
+  "「{group}」测速完成，{count}/{total} 个节点返回延迟。": "Latency tests in {group} finished. {count} of {total} nodes returned a result.",
   "使用出口": "Use egress",
   "选择": "Choose",
   "切换固定出口": "Switch fixed egress",
@@ -431,13 +439,18 @@ const state = {
   sessionExpiry: null,
   view: "overview",
   status: null,
+  statusRead: 0,
+  refreshing: false,
   sources: null,
+  sourcesRead: 0,
   groups: [],
   group: "",
   nodeMode: "",
   egress: [],
   egressBinding: null,
+  egressError: "",
   ruleEgress: null,
+  ruleEgressRead: 0,
   delays: new Map(),
   sourceError: "",
   nodeError: "",
@@ -615,7 +628,7 @@ function writeSession(session) {
 function startPolling() {
   if (state.poll) window.clearInterval(state.poll);
   state.poll = window.setInterval(() => {
-    if (state.token) void Promise.all([updateStatus(), updateSources(), updateRuleEgress()]).catch(() => {});
+    if (state.token && !state.refreshing) void refresh({foreground: false, full: false});
   }, 10000);
 }
 
@@ -695,20 +708,36 @@ async function request(path, data, retries = data ? 0 : 2) {
 }
 
 async function updateStatus() {
+  const token = state.token;
+  const read = ++state.statusRead;
   const status = await request("/api/status");
+  if (token !== state.token || read !== state.statusRead) return;
+  const previous = state.status;
+  if (previous?.routing_epoch !== status.routing_epoch || previous?.routing_applied !== status.routing_applied
+      || previous?.egress_requested !== status.egress_requested || status.mode !== "proxy" || !status.ready) {
+    state.ruleEgress = null;
+    state.ruleEgressRead += 1;
+  }
   state.status = status;
   renderStatus();
 }
 
 async function updateSources() {
+  const token = state.token;
+  const read = ++state.sourcesRead;
+  let result;
+  let issue = "";
   try {
-    state.sources = await request("/api/sources");
-    state.sourceError = "";
+    result = await request("/api/sources");
   } catch (error) {
-    state.sourceError = error.message;
+    issue = error.message;
   }
+  if (token !== state.token || read !== state.sourcesRead) return "";
+  if (!issue) state.sources = result;
+  state.sourceError = issue;
   renderSources();
   renderStatus();
+  return issue;
 }
 
 async function updateEgress() {
@@ -716,11 +745,11 @@ async function updateEgress() {
     const result = await request("/api/egress");
     state.egress = result.nodes;
     state.egressBinding = result.binding;
-    state.nodeError = "";
+    state.egressError = "";
   } catch (error) {
     state.egress = [];
     state.egressBinding = null;
-    state.nodeError = error.message;
+    state.egressError = error.message;
   }
   const select = element("egress-select");
   const prior = select.value;
@@ -732,15 +761,24 @@ async function updateEgress() {
   const choice = prior || state.status?.egress_requested;
   select.value = state.egress.some((node) => node.id === choice) ? choice : "";
   renderStatus();
+  return state.egressError;
 }
 
 async function updateRuleEgress() {
+  const token = state.token;
+  const read = ++state.ruleEgressRead;
+  if (state.status?.mode !== "proxy" || !state.status.ready) return "";
+  let result = null;
+  let issue = "";
   try {
-    state.ruleEgress = await request("/api/rule-egress");
+    result = await request("/api/rule-egress");
   } catch {
-    state.ruleEgress = null;
+    issue = tr("无法读取当前节点和延迟。");
   }
+  if (token !== state.token || read !== state.ruleEgressRead) return "";
+  state.ruleEgress = result;
   renderStatus();
+  return issue;
 }
 
 async function updateNodes() {
@@ -750,17 +788,19 @@ async function updateNodes() {
     element("node-filter").value = "";
     state.nodeMode = mode;
   }
-  state.nodeError = "";
   if (fixed) {
-    await updateEgress();
-  } else {
-    try {
-      const result = await request("/api/nodes");
-      state.groups = Array.isArray(result?.groups) ? result.groups : [];
-    } catch (error) {
-      state.groups = [];
-      state.nodeError = error.message;
-    }
+    const error = await updateEgress();
+    renderNodes();
+    return error;
+  }
+  state.nodeError = "";
+  state.delays.clear();
+  try {
+    const result = await request("/api/nodes");
+    state.groups = Array.isArray(result?.groups) ? result.groups : [];
+  } catch (error) {
+    state.groups = [];
+    state.nodeError = error.message;
   }
   const select = element("node-group");
   select.replaceChildren(...state.groups.map((group) => option(group.name, group.name)));
@@ -768,6 +808,7 @@ async function updateNodes() {
     ? state.group : (state.groups[0]?.name || "");
   select.value = state.group;
   renderNodes();
+  return state.nodeError;
 }
 
 function renderStatus() {
@@ -822,13 +863,14 @@ function renderStatus() {
   const fixed = state.egress.find((item) => item.id === status.egress_requested);
   const activeFixed = activeRoute === "proxy-only";
   const rule = state.ruleEgress;
+  const fixedDelay = !fixed?.name || fixed.name === rule?.node ? rule?.delay : null;
   text("egress-head", mode === "direct" ? tr("出站方式")
     : activeFixed ? tr("固定出口") : activeRoute === "rules" ? tr("规则默认出口") : tr("当前出口"));
   text("current-egress", mode === "direct" ? tr("系统直连")
     : activeFixed ? (fixed?.name || rule?.node || tr("已审核节点"))
     : activeRoute === "rules" ? (rule?.node || tr("规则分流")) : "—");
   text("current-egress-meta", mode === "direct" ? tr("不经过代理核心")
-    : activeFixed ? [fixed?.protocol || rule?.type, rule?.delay ? rule.delay + " ms" : null, tr("固定出口")]
+    : activeFixed ? [fixed?.protocol || rule?.type, fixedDelay ? fixedDelay + " ms" : tr("延迟未测"), tr("固定出口")]
         .filter(Boolean).join(" · ")
     : activeRoute === "rules" ? (rule?.node
         ? [rule.group || tr("规则组"), rule.delay ? rule.delay + " ms" : tr("延迟未测"), rule.type]
@@ -919,6 +961,10 @@ function renderSources() {
   }
 }
 
+function selectedNodeGroup() {
+  return state.groups.find((item) => item.name === state.group);
+}
+
 function renderNodes() {
   const fixed = state.status?.routing_applied === "proxy-only";
   const source = state.sources?.selected;
@@ -927,14 +973,17 @@ function renderNodes() {
     ? (source ? tr("订阅 {source} · ", {source}) : "") + tr("仅显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请到“订阅”页切换。")
     : tr("在规则组内切换节点或测试延迟。"));
   hidden("node-group-wrapper", fixed);
-  const group = state.groups.find((item) => item.name === state.group);
+  const group = selectedNodeGroup();
+  hidden("test-all-nodes", fixed);
+  element("test-all-nodes").disabled = !state.token || state.pending || !group?.members.length;
   const nodes = fixed ? state.egress : (group?.members || []);
   const query = element("node-filter").value.trim().toLocaleLowerCase();
   const matches = nodes.filter((node) => ((node.name || node.id) + " " + (node.protocol || node.type || "")).toLocaleLowerCase().includes(query));
   const list = element("node-list");
   list.replaceChildren();
   hidden("node-empty", Boolean(matches.length));
-  text("node-empty", query ? tr("没有匹配的节点。") : (state.nodeError || (fixed
+  const issue = fixed ? state.egressError : state.nodeError;
+  text("node-empty", query ? tr("没有匹配的节点。") : (issue || (fixed
     ? tr("当前订阅没有可用的固定出口。请确认订阅已通过验证，或到“订阅”页切换来源。")
     : tr("暂无可选择的规则组。"))));
   for (const node of matches) {
@@ -944,7 +993,7 @@ function renderNodes() {
     const {item, label, actions} = row(name, description);
     if (selected) label.append(tag(fixed ? tr("当前出口") : tr("已选"), true));
     if (!fixed) {
-      const delay = state.delays.get(name) ?? node.delay;
+      const delay = state.delays.has(name) ? state.delays.get(name) : node.delay;
       actions.append(make("span", "data-latency", delay ? delay + " ms" : "—"));
       actions.append(control(tr("测速"), () => measure(name)));
     }
@@ -1055,14 +1104,43 @@ async function settle(generation, timeout = 300000) {
   return state.status;
 }
 
-async function refresh({foreground = true} = {}) {
+async function refresh({foreground = true, full = true} = {}) {
+  const token = state.token;
+  if (!token) return {};
   try {
     await updateStatus();
-    const details = [updateSources(), updateEgress(), updateRuleEgress()];
-    if (state.view === "nodes") details.push(updateNodes());
-    await Promise.all(details);
+    if (token !== state.token) return {};
+    const details = [updateSources(), updateRuleEgress()];
+    if (full) {
+      const nodes = state.view === "nodes";
+      if (nodes) details.push(updateNodes());
+      if (!nodes || state.status?.routing_applied !== "proxy-only") details.push(updateEgress());
+    }
+    const issues = [...new Set((await Promise.all(details)).filter(Boolean))];
+    return {issues};
   } catch (error) {
-    if (foreground && state.token) notice(error.message, "error");
+    if (foreground && token === state.token) notice(error.message, "error");
+    return {error: error.message};
+  }
+}
+
+async function refreshStatus() {
+  const token = state.token;
+  if (!token || state.refreshing) return;
+  state.refreshing = true;
+  const button = element("reload");
+  button.disabled = true;
+  text("reload", tr("正在刷新…"));
+  try {
+    const {error, issues} = await refresh({foreground: false});
+    if (token !== state.token) return;
+    if (error) notice(tr("状态刷新失败。{error}", {error}), "error");
+    else if (issues?.length) notice(tr("部分状态未能更新。{errors}", {errors: issues.join(" · ")}), "error");
+    else notice(tr("状态已刷新。"));
+  } finally {
+    state.refreshing = false;
+    button.disabled = false;
+    text("reload", tr("刷新状态"));
   }
 }
 
@@ -1127,6 +1205,30 @@ async function measure(name) {
     const value = await request("/api/action", {action: "nodes.delay", name});
     state.delays.set(name, value.delay);
     notice(value.delay ? tr("已更新节点延迟。") : tr("该节点未返回有效延迟。"));
+  } catch (error) {
+    notice(error.message, "error");
+  } finally {
+    setPending(false);
+  }
+}
+
+async function measureGroup() {
+  const token = state.token;
+  const group = selectedNodeGroup();
+  if (!token || state.pending || !group?.members.length || state.status?.routing_applied === "proxy-only") return;
+  setPending(true);
+  notice(tr("正在测量「{group}」的节点延迟。", {group: group.name}));
+  try {
+    const {delays} = await request("/api/action", {action: "nodes.delay-group", group: group.name});
+    if (state.token !== token) return;
+    const results = Object.entries(delays);
+    let count = 0;
+    for (const [name, delay] of results) {
+      state.delays.set(name, delay);
+      if (delay) count += 1;
+    }
+    notice(tr("「{group}」测速完成，{count}/{total} 个节点返回延迟。",
+      {group: group.name, count, total: results.length}), count ? "" : "error");
   } catch (error) {
     notice(error.message, "error");
   } finally {
@@ -1212,7 +1314,7 @@ element("pair-form").addEventListener("submit", async (event) => {
 });
 
 window.addEventListener("hashchange", showView);
-element("reload").addEventListener("click", () => { void refresh(); });
+element("reload").addEventListener("click", () => { void refreshStatus(); });
 element("add-source").addEventListener("click", () => openSource());
 element("refresh-source").addEventListener("click", () => {
   void change("source.refresh", {}, tr("已处理刷新请求。"));
@@ -1222,6 +1324,7 @@ element("node-group").addEventListener("change", (event) => {
   renderNodes();
 });
 element("node-filter").addEventListener("input", renderNodes);
+element("test-all-nodes").addEventListener("click", () => { void measureGroup(); });
 element("reload-nodes").addEventListener("click", () => { void updateNodes(); });
 element("egress-select").addEventListener("change", renderStatus);
 element("proxy-toggle").addEventListener("click", () => {

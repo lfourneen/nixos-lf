@@ -32,6 +32,8 @@ BROKER = "/run/mihomo-control/control.sock"
 REQUEST_LIMIT = 32768
 REPLY_LIMIT = 2 * 1024 * 1024
 CONTROLLER_REPLY_LIMIT = 8 * 1024 * 1024
+DELAY_PROBE_MS = 4500
+GROUP_DELAY_SECONDS = 40
 STARTUP_SECONDS = 5
 SESSION_SECONDS = 6 * 60 * 60
 PAIR_SECONDS = 120
@@ -146,8 +148,8 @@ def broker(action, args, session=None):
 
 
 class ControllerConnection(http.client.HTTPConnection):
-    def __init__(self, uid):
-        super().__init__("localhost", timeout=8)
+    def __init__(self, uid, timeout):
+        super().__init__("localhost", timeout=timeout)
         self.path = f"/run/user/{uid}/mihomo/controller.sock"
 
     def connect(self):
@@ -156,8 +158,8 @@ class ControllerConnection(http.client.HTTPConnection):
         self.sock.connect(self.path)
 
 
-def controller(settings, method, path, body=None):
-    connection = ControllerConnection(settings["desktop_uid"])
+def controller(settings, method, path, body=None, *, timeout=8, empty_status=None):
+    connection = ControllerConnection(settings["desktop_uid"], timeout)
     try:
         connection.request(method, path, body=json_bytes(body) if body is not None else None,
                            headers={"Content-Type": "application/json"})
@@ -167,6 +169,8 @@ def controller(settings, method, path, body=None):
             raise RequestError("controller-denied", 403)
         if reply.status == 429:
             raise RequestError("controller-busy", 409)
+        if reply.status == empty_status:
+            return {}
         if reply.status >= 400:
             raise RequestError("controller-request-failed", 409)
         if not payload:
@@ -220,6 +224,10 @@ def public_nodes(settings):
 def node_name(value):
     return (isinstance(value, str) and 0 < len(value) <= 256
             and all(ord(char) >= 32 and ord(char) != 127 for char in value))
+
+
+def delay_ms(value):
+    return value if type(value) is int and 0 < value <= 60000 else None
 
 
 def node_summary(node):
@@ -290,22 +298,33 @@ def node_action(settings, action, args):
         return public_nodes(settings)
 
     catalog = node_catalog(settings)
-    if action == "nodes.use":
+    if action in ("nodes.use", "nodes.delay-group"):
         group = args["group"]
-        name = args["name"]
         record = catalog.get(group)
-        if not isinstance(record, dict) or record.get("type") != "Selector" or name not in record.get("all", ()):
+        members = record.get("all") if isinstance(record, dict) and record.get("type") == "Selector" else None
+        if not isinstance(members, list):
             raise RequestError("node-not-in-group")
-        controller(settings, "PUT", "/proxies/" + quote(group, safe=""), {"name": name})
-        return {"selected": name}
+        if action == "nodes.use":
+            name = args["name"]
+            if name not in members:
+                raise RequestError("node-not-in-group")
+            controller(settings, "PUT", "/proxies/" + quote(group, safe=""), {"name": name})
+            return {"selected": name}
+
+        query = urlencode({"timeout": DELAY_PROBE_MS, "url": settings["delay_url"]})
+        # The managed core budgets up to 30 additional seconds for queued probes.
+        # Its group endpoint returns 504 when no member produces a result.
+        delays = controller(settings, "GET", f"/group/{quote(group, safe='')}/delay?{query}",
+                            timeout=GROUP_DELAY_SECONDS, empty_status=504)
+        return {"delays": {name: delay_ms(delays.get(name)) for name in members
+                           if node_name(name) and isinstance(catalog.get(name), dict)}}
 
     name = args["name"]
     if name not in catalog:
         raise RequestError("node-not-found")
-    query = urlencode({"timeout": 4500, "url": settings["delay_url"]})
+    query = urlencode({"timeout": DELAY_PROBE_MS, "url": settings["delay_url"]})
     value = controller(settings, "GET", f"/proxies/{quote(name, safe='')}/delay?{query}")
-    delay = value.get("delay")
-    return {"delay": delay if type(delay) is int and 0 < delay <= 60000 else None}
+    return {"delay": delay_ms(value.get("delay"))}
 
 
 def public_status(settings):
@@ -396,6 +415,8 @@ def validate_action(action, args):
         required, optional = {"group": node_name, "name": node_name}, {}
     elif action == "nodes.delay":
         required, optional = {"name": node_name}, {}
+    elif action == "nodes.delay-group":
+        required, optional = {"group": node_name}, {}
     else:
         raise RequestError("unknown-action", 404)
 
@@ -420,7 +441,7 @@ def perform(settings, action, args, *, session=None):
 
 
 def sanitized_result(action, value):
-    if action in ("status", "nodes.list", "nodes.use", "nodes.delay"):
+    if action in ("status", "nodes.list", "nodes.use", "nodes.delay", "nodes.delay-group"):
         return value
     if action == "source.list":
         if not isinstance(value, dict) or not isinstance(value.get("sources"), list):

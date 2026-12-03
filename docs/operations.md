@@ -12,6 +12,10 @@ After pairing, the tray icon and local HTTP listener stay up for six hours from 
 
 Niri uses the Noctalia authentication agent, and GNOME uses the GNOME Shell agent. Enter administrative credentials in that system dialog. The overview shows the selected node and delay of the group targeted by the last `MATCH` rule in `rules`, or the fixed exit in `proxy-only`.
 
+Use **Refresh status** to read the current proxy mode, subscription status, active node, and latest measured latency from the local services. The page reports when the refresh finishes and identifies any read failures. Use **Reload interface** in Settings to reload the browser page.
+
+In `rules`, choose a group on the Nodes page and click **Test all** next to **Reload** to measure every eligible member of that group, including nodes hidden by the search filter. Nodes that return a delay show it in milliseconds. The current node selection stays in effect.
+
 The Settings page switches between **Valley Yellow / Wuling Cyan** accent palettes, **light / dark** appearance, and **Chinese / English** interface text. Preferences are written to `$XDG_STATE_HOME/mihomo-ui/preferences.json` (falling back to `~/.local/state/mihomo-ui/`, then the runtime directory) with mode `0600`; the defaults are Valley Yellow, light, and Chinese. The Reload interface button at the bottom of Settings reloads the page; for static interface changes the background service reads the latest assets from current system configuration, so no restart is needed. If `console.py` itself changed, the service exits after noticing the current system configuration and you can run `mihomo-ui` again; the new version also replaces a detached server that is still serving assets from an old Nix store path.
 
 ## Source registration
