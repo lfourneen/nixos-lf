@@ -1,7 +1,25 @@
 { pkgs, config, ... }:
 
+let
+  mapleFontRule = pkgs.writeTextDir "etc/fonts/conf.d/54-maple-medium-italic.conf" ''
+    <?xml version="1.0"?>
+    <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+    <fontconfig>
+      <match target="pattern">
+        <test qual="first" name="family"><string>Maple Mono NF CN</string></test>
+        <test qual="all" name="style"><string>Regular</string></test>
+        <test qual="all" name="weight"><const>regular</const></test>
+        <test qual="all" name="slant"><const>roman</const></test>
+        <edit name="style" mode="assign"><string>Medium Italic</string></edit>
+        <edit name="weight" mode="assign"><const>medium</const></edit>
+        <edit name="slant" mode="assign"><const>italic</const></edit>
+      </match>
+    </fontconfig>
+  '';
+
+in
 {
-  # Nix settings 
+  # Nix settings
   nix.settings = {
     # Deduplicate store links as paths are added.
     auto-optimise-store = true;
@@ -10,18 +28,18 @@
     max-jobs = 4;
     cores = 4;
 
-    experimental-features = [ 
-      "nix-command" 
-      "flakes" 
+    experimental-features = [
+      "nix-command"
+      "flakes"
     ];
 
-    system-features = [ 
+    system-features = [
       "gccarch-znver4"
-      "gccarch-znver3" 
-      "gccarch-x86-64-v4" 
-      "gccarch-x86-64-v3" 
-      "gccarch-x86-64-v2" 
-      "gccarch-x86-64" 
+      "gccarch-znver3"
+      "gccarch-x86-64-v4"
+      "gccarch-x86-64-v3"
+      "gccarch-x86-64-v2"
+      "gccarch-x86-64"
     ];
 
     # Daemon trust grants root-equivalent rights. Ordinary users retain normal
@@ -106,17 +124,10 @@
     emoji     = [ "Twitter Color Emoji" ];
   };
 
-  # Match Maple Mono NF CN to its Medium Italic face by default. This also
-  # applies when an application only asks for the family or a generic alias.
-  fonts.fontconfig.localConf = ''
-    <?xml version="1.0"?>
-    <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
-    <fontconfig>
-      <match target="pattern">
-        <test qual="any" name="family"><string>Maple Mono NF CN</string></test>
-        <edit name="style" mode="assign"><string>Medium Italic</string></edit>
-      </match>
-    </fontconfig>
+  # Apply the default face after Fontconfig expands the generic families.
+  fonts.fontconfig.confPackages = [ mapleFontRule ];
+  security.apparmor.includes."abstractions/fonts" = ''
+    r ${mapleFontRule}/etc/fonts/conf.d/54-maple-medium-italic.conf,
   '';
 
   # Large repos plus editors/browsers can exhaust inotify watches; raise the
@@ -126,4 +137,3 @@
     "fs.inotify.max_user_instances" = 1024;
   };
 }
-

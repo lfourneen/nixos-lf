@@ -3,6 +3,26 @@
 let
   defaultApplications = import ./mimeapps.nix;
 
+  kittyLauncher = pkgs.writeShellScript "kitty" ''
+    font='font_family=family="Maple Mono NF CN" style="Medium Italic"'
+    case "''${1:-}" in
+      +open)
+        shift
+        set -- +open --override "$font" "$@"
+        ;;
+      [+@]*|icat|list-fonts) ;;
+      *) set -- --override "$font" "$@" ;;
+    esac
+    exec ${lib.getExe pkgs.kitty} "$@"
+  '';
+
+  kittyWithFont = pkgs.symlinkJoin {
+    name = "${pkgs.kitty.name}-maple";
+    inherit (pkgs.kitty) meta;
+    paths = [ pkgs.kitty ];
+    postBuild = ''ln -sfn ${kittyLauncher} "$out/bin/kitty"'';
+  };
+
 in
 {
   # Dconf
@@ -26,20 +46,20 @@ in
     "[Default Applications]\n"
     + lib.concatStrings (lib.mapAttrsToList (type: app: "${type}=${app}\n") defaultApplications);
 
-  # Desktop Evironment 
+  # Desktop Evironment
   services = {
     # Gnome
     gnome.gnome-keyring.enable = true;
 
     desktopManager = {
-      # GNOME 
+      # GNOME
       gnome.enable = true;
     };
 
     displayManager = {
       defaultSession = "niri";
 
-      # GDM 
+      # GDM
       gdm = {
         enable = true;
       };
@@ -75,7 +95,7 @@ in
     };
   };
 
-  services.udev.packages = with pkgs; [ 
+  services.udev.packages = with pkgs; [
     pkgs.gnome-settings-daemon
   ];
 
@@ -89,7 +109,7 @@ in
   programs.niri.enable = true;
   programs.xwayland.enable = true;
 
-  environment.systemPackages = with pkgs; [ 
+  environment.systemPackages = with pkgs; [
     # Gnome extensions
     gnomeExtensions.advanced-weather-companion
     gnomeExtensions.astra-monitor
@@ -125,7 +145,7 @@ in
 
 
     # Niri
-    kitty
+    kittyWithFont
     lswt
     pkgs.unstable.linux-wallpaperengine
     pkgs.unstable.mpvpaper
@@ -136,4 +156,3 @@ in
     wlr-randr
   ];
 }
-
