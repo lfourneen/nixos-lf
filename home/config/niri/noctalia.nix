@@ -1,4 +1,4 @@
-{ config, inputs, pkgs, ... }:
+{ config, inputs, lib, pkgs, ... }:
 
 let
   homeDir = config.home.homeDirectory;
@@ -266,7 +266,8 @@ let
       screenshot = { directory = "${homeDir}/Pictures/Screenshots"; };
     };
     theme = {
-      mode = "light";
+      mode = "dark";
+      shell_mode = "follow";
       builtin = "Noctalia";
       # Palette/templates/lockscreen follow whatever wallpaper Noctalia holds.
       # waywallen-bridge feeds the live wallpaper's still frame in through
@@ -356,9 +357,51 @@ in
   ];
 
   # config.toml is Nix-managed: copy the generated directory on every
-  # activation, leaving runtime plugins/colors and the state settings intact.
-  home.activation.setupNoctaliaConfig = inputs.home-manager.lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+  # activation. Home Manager must remove the old Kitty symlink before
+  # Noctalia's template can create a writable Kitty config.
+  home.activation.setupNoctaliaConfig = inputs.home-manager.lib.hm.dag.entryAfter [ "linkGeneration" ] ''
     TARGET_DIR="$HOME/.config/noctalia"
+    STATE_DIR="''${NOCTALIA_STATE_HOME:-''${XDG_STATE_HOME:-$HOME/.local/state}}/noctalia"
+
+    # Migrate the old light overrides once, while the previous managed config
+    # is still in place. Later settings changes survive subsequent rebuilds.
+    $DRY_RUN_CMD ${lib.getExe pkgs.python3} - "$TARGET_DIR/config.toml" "$STATE_DIR/settings.toml" <<'PY'
+    import re
+    import sys
+    import tomllib
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    previous_config, settings = map(Path, sys.argv[1:])
+    try:
+        previous_theme = tomllib.loads(previous_config.read_text()).get("theme", {})
+        if previous_theme.get("mode") != "light":
+            sys.exit()
+
+        settings = settings.resolve()
+        original = settings.read_text()
+        expected = tomllib.loads(original)
+    except (FileNotFoundError, tomllib.TOMLDecodeError):
+        sys.exit()
+
+    theme = expected.get("theme", {})
+    for key in ("mode", "shell_mode"):
+        if theme.get(key) == "light":
+            del theme[key]
+
+    def clear_light_modes(section):
+        body = re.sub(r'(?m)^[ \t]*(?:mode|shell_mode)[ \t]*=[ \t]*"light"[ \t]*(?:#[^\n]*)?$\n?', "", section[2])
+        return section[1] + body
+
+    updated = re.sub(r"(?ms)^(\[theme\][ \t]*\n)(.*?)(?=^[ \t]*\[|\Z)", clear_light_modes, original)
+    if updated != original and tomllib.loads(updated) == expected:
+        with TemporaryDirectory(dir=settings.parent) as workdir:
+            replacement = Path(workdir) / settings.name
+            replacement.write_text(updated)
+            replacement.chmod(settings.stat().st_mode & 0o777)
+            if settings.read_text() == original:
+                replacement.replace(settings)
+    PY
 
     $DRY_RUN_CMD mkdir -p "$TARGET_DIR"
     $DRY_RUN_CMD cp -r --no-preserve=mode "${noctaliaConfigDir}/." "$TARGET_DIR/"

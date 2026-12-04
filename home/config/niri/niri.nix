@@ -423,21 +423,14 @@ let
     window-rule {
       geometry-corner-radius 16
       clip-to-geometry true
+      opacity 1.0
+      background-effect {
+        blur true
+      }
     }
     window-rule {
-      geometry-corner-radius 16
-      clip-to-geometry true
+      match is-focused=false
       opacity 0.9
-      background-effect {
-        blur true
-      }
-    }
-    window-rule {
-      match is-active=false
-      opacity 0.8
-      background-effect {
-        blur true
-      }
     }
 
     // OnlyOffice
@@ -447,7 +440,6 @@ let
       open-maximized true
       geometry-corner-radius 0
       clip-to-geometry true
-      opacity 1.0
       background-effect { blur false; }
       shadow { off; }
       focus-ring { off; }
@@ -458,15 +450,7 @@ let
     window-rule {
       match app-id=r#"^dsh-desktop"#
       open-maximized true
-      opacity 1.0
       background-effect { blur false; }
-    }
-
-    // Kitty
-    window-rule {
-      match app-id=r#"^kitty$"#
-      opacity 1.0
-      background-effect { blur true; }
     }
 
     window-rule {
@@ -474,7 +458,6 @@ let
       open-floating true
       open-focused false
       default-floating-position x=24 y=24 relative-to="bottom-right"
-      opacity 1.0
       geometry-corner-radius 0
       clip-to-geometry false
       draw-border-with-background false
@@ -627,7 +610,7 @@ let
   # target. Valid ids are left untouched, so the last applied wallpaper is
   # preserved. Upstream display recall passes the saved ID to apply_wallpaper,
   # which returns WallpaperNotFound for a removed library item.
-  waywallenFallbackWallpaper = "timeless-nascence.mp4"; # basename to prefer; "" = any video
+  waywallenFallbackWallpaper = ""; # basename to prefer; "" = any video
   waywallenFixRestore = pkgs.writeText "waywallen-fix-restore.py" ''
     import os, re, sqlite3, sys
 

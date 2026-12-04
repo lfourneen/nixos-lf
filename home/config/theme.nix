@@ -1,9 +1,9 @@
-{ config, pkgs, ... }: 
+{ config, pkgs, ... }:
 
 {
   gtk = {
     enable = true;
-    colorScheme = "light";
+    colorScheme = "dark";
     font = {
       name = "Maple Mono NF CN Medium Italic";
       size = 10;
@@ -30,7 +30,7 @@
 
     gtk4 = {
       enable = true;
-      theme = config.gtk.theme;
+      # Use GTK 4's built-in Adwaita and its dark preference.
       extraConfig = {
         gtk-cursor-theme-name = "Iochi Mari (Gym ver.)";
         gtk-cursor-theme-size = 48;
@@ -41,11 +41,11 @@
   qt = {
     enable = true;
 
-    # Breeze's default palette is the light variant. Avoid the Adwaita QStyle
-    # and its Qt platform theme: some Qt apps render incorrectly or lag with
-    # the Adwaita style.
-    style = {
-      name = "breeze";
+    # Kvantum styles Qt 5 and Qt 6 widgets independently of GTK.
+    style.name = "kvantum";
+    kvantum = {
+      enable = true;
+      settings.General.theme = "KvGnomeDark";
     };
   };
 }
