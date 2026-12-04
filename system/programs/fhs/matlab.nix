@@ -1,59 +1,106 @@
-{ config, libs, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
-  MatlabRoot = "${config.users.users.lfour.home}/FHS/MATLAB";
+  matlabRelease = "R2024a";
+  fhsRoot = "${config.users.users.lfour.home}/FHS";
+  matlabRoot = "${fhsRoot}/MATLAB";
+  matlabIso = "${fhsRoot}/${matlabRelease}_Linux.iso";
 
+  matlabFhs = pkgs.buildFHSEnvBubblewrap {
+    name = "matlab-fhs";
+    targetPkgs = pkgs: with pkgs; [
+      # Shell, utilities and compilers used by the installer and MATLAB.
+      bash coreutils findutils gawk gnugrep gnused
+      glibcLocales ncurses procps unzip which xdg-utils zlib
+      gcc gfortran jre python313
+
+      # Desktop and browser runtime libraries.
+      alsa-lib at-spi2-atk atk cairo cups dbus fontconfig freetype
+      gdk-pixbuf glib gtk3 libdrm libgbm libGL libuuid libxcrypt-legacy
+      libxkbcommon mesa nspr nss pango pam udev xkeyboard_config
+
+      # X11 and xcb.
+      libICE libSM libX11 libxcb libXcomposite libXcursor libXdamage
+      libXext libXfixes libXft libXi libXinerama libXrandr libXrender
+      libXt libXtst libXxf86vm libxau libxdmcp libxshmfence
+    ];
+    runScript = "bash";
+    profile = ''
+      export FHS=1
+      export LANG=en_US.UTF-8
+      export LC_ALL=en_US.UTF-8
+      export QT_QPA_PLATFORM=xcb
+      export QT_XKB_CONFIG_ROOT=${pkgs.xkeyboard_config}/share/X11/xkb
+      export GDK_BACKEND=x11
+      export LD_LIBRARY_PATH="/run/opengl-driver/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    '';
+  };
+
+  matlab = pkgs.writeShellApplication {
+    name = "matlab";
+    runtimeInputs = [ matlabFhs pkgs.libnotify pkgs.udisks2 pkgs.util-linux ];
+    text = ''
+      matlab_bin=${lib.escapeShellArg "${matlabRoot}/bin/matlab"}
+      iso=${lib.escapeShellArg matlabIso}
+
+      fail() {
+        printf '%s\n' "$1" >&2
+        notify-send --urgency=critical -- 'MATLAB ${matlabRelease}' "$1" || true
+        exit 1
+      }
+
+      if [[ ''${1:-} != --install ]]; then
+        if [[ -x "$matlab_bin" ]]; then
+          if (( $# == 0 )); then set -- -desktop; fi
+          exec matlab-fhs -c 'exec "$@"' matlab "$matlab_bin" "$@"
+        fi
+        if (( $# > 0 )); then
+          fail "MATLAB is missing at $matlab_bin. Run matlab --install first."
+        fi
+      fi
+
+      [[ -r "$iso" ]] || fail "Cannot read the MATLAB installation image at $iso."
+      exec 9>"''${XDG_RUNTIME_DIR:-${fhsRoot}}/matlab-installer.lock"
+      flock -n 9 || fail 'The MATLAB installer is already open.'
+
+      if ! mapping=$(LC_ALL=C udisksctl loop-setup --read-only --file "$iso" 2>&1); then
+        fail "$mapping"
+      fi
+      [[ "$mapping" =~ (/dev/loop[0-9]+)\.$ ]] || fail "$mapping"
+      loop=''${BASH_REMATCH[1]}
+      cleanup() {
+        udisksctl unmount --block-device "$loop" >/dev/null 2>&1 || true
+        udisksctl loop-delete --block-device "$loop" >/dev/null 2>&1 || true
+      }
+      trap cleanup EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+
+      if ! mounted=$(LC_ALL=C udisksctl mount --block-device "$loop" 2>&1); then
+        fail "$mounted"
+      fi
+      media=''${mounted#"Mounted $loop at "}
+      [[ -x "$media/install" ]] || fail "The MATLAB installer was not found on $media."
+
+      # Choose ${matlabRoot} when the installer prompts for the destination.
+      (
+        cd "$media" && matlab-fhs -c 'exec ./install'
+      ) || fail 'The MathWorks installer exited with an error.'
+    '';
+  };
+
+  matlabDesktop = pkgs.makeDesktopItem {
+    name = "matlab";
+    desktopName = "MATLAB ${matlabRelease}";
+    genericName = "Numerical Computing Environment";
+    comment = "Open MATLAB or install it to ${matlabRoot}";
+    exec = "${matlab}/bin/matlab";
+    icon = "${matlabRoot}/bin/glnxa64/cef_resources/matlab_icon.png";
+    startupWMClass = "MATLAB ${matlabRelease}";
+    terminal = false;
+    categories = [ "Science" "Math" ];
+  };
 in
 {
-  environment.systemPackages = with pkgs; [
-    # MATLAB FHS
-    (buildFHSEnvBubblewrap {
-      name = "matlab-fhs";
-      chdir = MatlabRoot;
-      targetPkgs = pkgs: with pkgs; [
-        # Archive & Core Utilities
-        glibcLocales libuuid ncurses
-        procps unzip zlib
-
-        # Programming & Compilers
-        gcc gfortran glibc
-        jre python313
-
-        # System & Hardware
-        alsa-lib cups dbus
-        nspr nss pam
-        udev
-
-        # Graphics & UI Frameworks
-        atk cairo fontconfig
-        gdk-pixbuf glib gtk2
-        gtk3 libdrm libgbm
-        libGL libxfixes libxft
-        libxkbcommon mesa pango
-      ] ++ (with pkgs; [
-        # X11 Libraries
-        libICE libSM libX11
-        libXcomposite libXcursor libXdamage
-        libXext libXi libXinerama
-        libXrandr libXrender libXt
-        libXtst libXxf86vm
-      ]);
-      extraBwrapArgs = [
-        "--bind" "/run/udev" "/run/udev"
-        "--bind-try" "/var/run/dbus" "/var/run/dbus"
-        "--dev-bind" "/dev" "/dev"
-      ];
-      runScript = "bash";
-      profile = ''
-        export FHS=1
-        export LANG=en_US.UTF-8
-        export LC_ALL=en_US.UTF-8
-        export QT_QPA_PLATFORM=xcb           # force X11 over Wayland
-        export GDK_BACKEND=x11
-        export LIBGL_ALWAYS_INDIRECT=1       # sometimes helps if GL probing fails
-        export LD_LIBRARY_PATH="${MatlabRoot}/bin/glnxa64/:$LD_LIBRARY_PATH"
-      '';
-    })
-  ];
+  environment.systemPackages = [ matlabFhs matlab matlabDesktop ];
 }
-
