@@ -223,6 +223,11 @@ let
     }
 
     window-rule {
+      match app-id=r#"^dev\.zed\.Zed$"#
+      open-maximized true
+    }
+
+    window-rule {
       match app-id=r#"firefox$"#
       open-maximized true
     }

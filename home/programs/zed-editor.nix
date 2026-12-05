@@ -11,13 +11,9 @@
       "csharp"
       "lua"
       "nix"
-      "nu"
-      "php"
       "qml"
       "verilog"
       "vhdl"
-      "vue"
-      "zig"
 
       # Web
       "html"
@@ -34,7 +30,6 @@
       "latex"
       "markdown-oxide"
       "matlab"
-      "sql"
       "toml"
 
       # Snippets
@@ -62,6 +57,8 @@
     ];
 
     userSettings = {
+      vim_mode = true;
+
       calls = {
         mute_on_join = true;
       };
@@ -82,7 +79,7 @@
           provider = "deepseek";
           model = "deepseek-flash";
           enable_thinking = true;
-          effort = "high";
+          effort = "max";
         };
         sidebar_side = "right";
         dock = "right";
@@ -132,4 +129,3 @@
   # Nix language server (nixd) required by Zed's Nix extension.
   home.packages = [ pkgs.nixd ];
 }
-
