@@ -305,8 +305,12 @@ def endpoints(settings, record):
         return []
     import yaml
     document = yaml.safe_load((directory / 'mihomo.yaml').read_text())
+    return node_endpoints(document.get('proxies') or [])
+
+
+def node_endpoints(nodes):
     result = set()
-    for node in document.get('proxies') or []:
+    for node in nodes:
         port = node['port']
         alternates = node.get('lf-node-alternates', [])
         if not isinstance(alternates, list) or len(alternates) > 2 or type(port) is not int or not 1 <= port <= 65535:
@@ -381,6 +385,8 @@ def firewall(settings, mode):
                 raise
     t, dev = settings['topology'], json.dumps(settings['interface'])
     source_recovery = settings['source_recovery_connmark']
+    exit_probe = settings.get('exit_probe_connmark')
+    probe_match = f'meta mark {exit_probe} ct mark {exit_probe}' if exit_probe else ''
     core_link_reply = (f'ct direction reply ct state established,related '
                        f'ct mark & {settings["core_link_connmark_bit"]:#010x} != 0 return')
     uplinks = '{ ' + ', '.join(map(json.dumps, settings['uplinks'])) + ' }'
@@ -397,6 +403,7 @@ def firewall(settings, mode):
     result += f'''chain lf_routing_input {{ type filter hook input priority -4; policy accept;
  iifname "lo" return
  iifname {uplinks} meta mark {source_recovery} ct mark {source_recovery} return
+{f' {probe_match} return' if probe_match else ''}
  iifname {dev} {core_link_reply}
  iifname {dev} ip6 hoplimit 255 icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert }} return
  iifname {uplinks} udp sport 67 udp dport 68 return
@@ -410,6 +417,7 @@ def firewall(settings, mode):
     result += f'''chain lf_routing_output {{ type filter hook postrouting priority 101; policy accept;
  oifname "lo" return
  meta iif 0 oifname {uplinks} meta mark {source_recovery} ct mark {source_recovery} return
+{f' meta iif 0 {probe_match} return' if probe_match else ''}
  meta iif 0 oifname {dev} meta l4proto {{ tcp, udp }} return
 {tunnel_out}
 '''
@@ -550,6 +558,10 @@ def main():
                              else choices, ensure_ascii=True))
     elif command == 'check-egress' and len(sys.argv) in (4, 5):
         check_egress(settings, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None)
+    elif command == 'probe-egress' and len(sys.argv) in (4, 5):
+        probe = module(settings['exit_probe']['tool'], 'routing_exit_probe')
+        print(json.dumps(probe.measure(settings, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None,
+                                       sys.modules[__name__]), ensure_ascii=True))
     elif command == 'stop-ip-tunnel' and len(sys.argv) == 3:
         stop_ip_tunnel(settings)
     elif command == 'recover' and len(sys.argv) == 3:

@@ -6,6 +6,7 @@ import importlib.util
 import ipaddress
 import json
 from pathlib import Path
+import runpy
 import select
 import shutil
 import socket
@@ -20,6 +21,7 @@ import time
 ROOT = Path('/tmp/egress-evidence')
 EXITS = {1: ('9.9.9.11', '2606:4700:1111::11'), 2: ('9.9.9.12', '2606:4700:1111::12')}
 TARGETS = ('203.0.113.10', '2001:db8:ffff::10')
+DELAY_PEERS = Path('/run/fixture-exit-delay-peers')
 
 
 def run(*args, timeout=180, required=True, **kwargs):
@@ -179,9 +181,21 @@ def node(number, association_override=None):
 def origin():
     settings = json.loads(Path('/etc/netsec-egress.json').read_text())
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def do_HEAD(self):
+            if self.path != '/delay':
+                self.send_error(404)
+                return
+            with DELAY_PEERS.open('a') as output:
+                output.write(self.client_address[0] + '\n')
+            self.send_response(204)
+            self.end_headers()
+
         def do_GET(self):
             if self.path == '/push':
                 self.send_response(200)
+                self.send_header('Connection', 'close')
                 self.end_headers()
                 try:
                     while True:
@@ -221,6 +235,39 @@ def origin():
             threading.Thread(target=server, args=(family, port), daemon=True).start()
         threading.Thread(target=datagrams, args=(family,), daemon=True).start()
     threading.Event().wait()
+
+
+def check_candidate_delays(current):
+    desktop = runpy.run_path('/etc/netsec-managed.py')['desktop_request_arguments']
+
+    def request(action, **fields):
+        return json.loads(run(*desktop(action, **fields), timeout=65).stdout)
+
+    choices = request('egress.list')['result']
+    binding = choices['binding']
+    candidates = {item['name']: item['id'] for item in choices['nodes']}
+    other = candidates['Other']
+    active = candidates['Fixture']
+    assert current['egress_requested'] == active
+    invalid = request('egress.delay', binding='0' * 64, id=other)
+    assert invalid == {'ok': False, 'error': 'egress-selection-changed'}, invalid
+    pid = run('systemctl', 'show', 'mihomo.service', '-p', 'MainPID', '--value').stdout
+    single = request('egress.delay', binding=binding, id=other)
+    assert single['ok'] and single['result']['binding'] == binding, single
+    assert list(single['result']['delays']) == [other] and single['result']['delays'][other] > 0, single
+    assert DELAY_PEERS.read_text().splitlines() == [EXITS[2][0]] * 2
+    batch = request('egress.delay', binding=binding)
+    assert batch['ok'] and batch['result']['binding'] == binding, batch
+    delays = batch['result']['delays']
+    assert delays.keys() == set(candidates.values()) and all(delay > 0 for delay in delays.values()), batch
+    assert sorted(DELAY_PEERS.read_text().splitlines()[2:]) == sorted([EXITS[1][0]] * 2 + [EXITS[2][0]] * 4)
+    assert run('systemctl', 'show', 'mihomo.service', '-p', 'MainPID', '--value').stdout == pid
+    after = status()
+    assert after['ready'] and after['egress_requested'] == active and after['routing_epoch'] == current['routing_epoch'], after
+    for family in (4, 6):
+        lease = json.loads(run('nft', '-j', 'list', 'set', 'inet', 'lf_filter', f'exit_probe{family}').stdout)
+        assert not next(item['set'] for item in lease['nftables'] if 'set' in item).get('elem'), lease
+    print('Candidate and batch delay probes reached their own exits with forwarding unchanged and leases removed', flush=True)
 
 
 def probe(protocol, host):
@@ -383,6 +430,7 @@ def check():
             assert stale.returncode == 65, (stale.stdout, stale.stderr)
             assert run('systemctl', 'show', 'mihomo.service', '-p', 'MainPID', '--value').stdout == pid
             assert status()['ready'] and status()['routing_epoch'] == current['routing_epoch']
+            check_candidate_delays(current)
         core_indexes.add(core_index())
         assert current['ready'] and current['egress_requested'] == choice['id'], current
         assert current['egress_epoch'] > before.get('egress_epoch', 0)

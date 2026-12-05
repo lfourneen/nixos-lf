@@ -323,6 +323,7 @@ const english = {
   "未授权": "Not authorized",
   "订阅 {source} · ": "Source {source} · ",
   "仅显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请到“订阅”页切换。": "Only reviewed nodes from this subscription that are eligible for fixed egress are shown. To use another source, switch to it on the Sources page.",
+  "可先测速，再选择要应用的出口。": " Test latency before choosing an exit.",
   "修改订阅": "Edit source",
   "保存修改": "Save changes",
   "更新界面": "Update interface",
@@ -449,7 +450,9 @@ const state = {
   group: "",
   nodeMode: "",
   egress: [],
+  egressRead: 0,
   egressBinding: null,
+  exitDelays: new Map(),
   egressError: "",
   ruleEgress: null,
   ruleEgressRead: 0,
@@ -660,6 +663,8 @@ function setSession(token, expiresAt) {
     state.sources = null;
     state.groups = [];
     state.egress = [];
+    state.egressBinding = null;
+    state.exitDelays.clear();
     state.ruleEgress = null;
     state.delays.clear();
   } else {
@@ -715,13 +720,16 @@ async function updateStatus() {
   const status = await request("/api/status");
   if (token !== state.token || read !== state.statusRead) return;
   const previous = state.status;
-  if (previous?.routing_epoch !== status.routing_epoch || previous?.routing_applied !== status.routing_applied
-      || previous?.egress_requested !== status.egress_requested || status.mode !== "proxy" || !status.ready) {
+  const routeChanged = previous?.routing_epoch !== status.routing_epoch || previous?.routing_applied !== status.routing_applied
+    || previous?.egress_requested !== status.egress_requested || previous?.mode !== status.mode || previous?.ready !== status.ready;
+  if (routeChanged) {
     state.ruleEgress = null;
     state.ruleEgressRead += 1;
+    state.exitDelays.clear();
   }
   state.status = status;
   renderStatus();
+  if (routeChanged && state.view === "nodes") renderNodes();
 }
 
 async function updateSources() {
@@ -743,16 +751,21 @@ async function updateSources() {
 }
 
 async function updateEgress() {
+  const token = state.token;
+  const read = ++state.egressRead;
+  let result;
+  let issue = "";
   try {
-    const result = await request("/api/egress");
-    state.egress = result.nodes;
-    state.egressBinding = result.binding;
-    state.egressError = "";
+    result = await request("/api/egress");
   } catch (error) {
-    state.egress = [];
-    state.egressBinding = null;
-    state.egressError = error.message;
+    issue = error.message;
   }
+  if (token !== state.token || read !== state.egressRead) return "";
+  const binding = result?.binding ?? null;
+  if (state.egressBinding !== binding) state.exitDelays.clear();
+  state.egress = result?.nodes || [];
+  state.egressBinding = binding;
+  state.egressError = issue;
   const select = element("egress-select");
   const prior = select.value;
   select.replaceChildren(option("", tr(state.egress.length ? "选择固定出口" : "暂无可用出口")));
@@ -778,8 +791,11 @@ async function updateRuleEgress() {
     issue = tr("无法读取当前节点和延迟。");
   }
   if (token !== state.token || read !== state.ruleEgressRead) return "";
+  const previous = state.ruleEgress;
   state.ruleEgress = result;
   renderStatus();
+  if (state.view === "nodes" && state.status.routing_applied === "proxy-only"
+      && (previous?.node !== result?.node || previous?.delay !== result?.delay)) renderNodes();
   return issue;
 }
 
@@ -866,7 +882,8 @@ function renderStatus() {
   const fixed = state.egress.find((item) => item.id === status.egress_requested);
   const activeFixed = activeRoute === "proxy-only";
   const rule = state.ruleEgress;
-  const fixedDelay = !fixed?.name || fixed.name === rule?.node ? rule?.delay : null;
+  const fixedDelay = state.exitDelays.has(fixed?.id) ? state.exitDelays.get(fixed.id)
+    : (!fixed?.name || fixed.name === rule?.node ? rule?.delay : null);
   text("egress-head", mode === "direct" ? tr("出站方式")
     : activeFixed ? tr("固定出口") : activeRoute === "rules" ? tr("规则默认出口") : tr("当前出口"));
   text("current-egress", mode === "direct" ? tr("系统直连")
@@ -968,17 +985,26 @@ function selectedNodeGroup() {
   return state.groups.find((item) => item.name === state.group);
 }
 
+function activeFixedExit() {
+  const status = state.status;
+  return status?.mode === "proxy" && status.ready && status.routing_applied === "proxy-only"
+    ? status.egress_requested : null;
+}
+
 function renderNodes() {
   const fixed = state.status?.routing_applied === "proxy-only";
+  const activeExit = activeFixedExit();
+  const canTestExits = Boolean(activeExit && state.egressBinding);
   const source = state.sources?.selected;
   text("nodes-title", fixed ? tr("已审核出口") : tr("规则组节点"));
   text("nodes-description", fixed
     ? (source ? tr("订阅 {source} · ", {source}) : "") + tr("仅显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请到“订阅”页切换。")
+      + tr("可先测速，再选择要应用的出口。")
     : tr("在规则组内切换节点或测试延迟。"));
   hidden("node-group-wrapper", fixed);
   const group = selectedNodeGroup();
-  hidden("test-all-nodes", fixed);
-  element("test-all-nodes").disabled = !state.token || state.pending || !group?.members.length;
+  element("test-all-nodes").disabled = !state.token || state.pending
+    || (fixed ? !canTestExits || !state.egress.length : !group?.members.length);
   const nodes = fixed ? state.egress : (group?.members || []);
   const query = element("node-filter").value.trim().toLocaleLowerCase();
   const matches = nodes.filter((node) => ((node.name || node.id) + " " + (node.protocol || node.type || "")).toLocaleLowerCase().includes(query));
@@ -994,8 +1020,13 @@ function renderNodes() {
     const selected = fixed ? node.id === state.status?.egress_requested : name === group.selected;
     const description = node.protocol || node.type || "";
     const {item, label, actions} = row(name, description);
-    if (selected) label.append(tag(fixed ? tr("当前出口") : tr("已选"), true));
-    if (!fixed) {
+    if (fixed ? node.id === activeExit : selected) label.append(tag(fixed ? tr("当前出口") : tr("已选"), true));
+    if (fixed) {
+      const delay = state.exitDelays.has(node.id) ? state.exitDelays.get(node.id)
+        : (node.id === activeExit && state.ruleEgress?.node === name ? state.ruleEgress.delay : null);
+      actions.append(make("span", "data-latency", delay ? delay + " ms" : "—"));
+      actions.append(control(tr("测速"), () => measureExits(node.id), !canTestExits));
+    } else {
       const delay = state.delays.has(name) ? state.delays.get(name) : node.delay;
       actions.append(make("span", "data-latency", delay ? delay + " ms" : "—"));
       actions.append(control(tr("测速"), () => measure(name)));
@@ -1218,13 +1249,39 @@ async function change(action, args, message, confirmation = null) {
 }
 
 async function measure(name) {
-  if (state.pending || !state.token) return;
+  const token = state.token;
+  if (state.pending || !token) return;
   setPending(true);
   notice(tr("正在测量节点延迟。"));
   try {
     const value = await request("/api/action", {action: "nodes.delay", name});
+    if (token !== state.token) return;
     state.delays.set(name, value.delay);
     notice(value.delay ? tr("已更新节点延迟。") : tr("该节点未返回有效延迟。"));
+  } catch (error) {
+    notice(error.message, "error");
+  } finally {
+    setPending(false);
+  }
+}
+
+async function measureExits(id = null) {
+  const {token, egressBinding: binding} = state;
+  if (state.pending || !token || !binding || !activeFixedExit()) return;
+  const epoch = state.status.routing_epoch;
+  const group = tr("已审核出口");
+  setPending(true);
+  notice(id ? tr("正在测量节点延迟。") : tr("正在测量「{group}」的节点延迟。", {group}));
+  try {
+    const args = id ? {id, binding} : {binding};
+    const result = await request("/api/action", {action: "egress.delay", ...args});
+    if (token !== state.token || result.binding !== state.egressBinding || !activeFixedExit()
+        || epoch !== state.status.routing_epoch) return;
+    const entries = Object.entries(result.delays);
+    for (const [identity, delay] of entries) state.exitDelays.set(identity, delay);
+    const count = entries.filter(([, delay]) => delay).length;
+    notice(id ? tr(count ? "已更新节点延迟。" : "该节点未返回有效延迟。")
+      : tr("「{group}」测速完成，{count}/{total} 个节点返回延迟。", {group, count, total: entries.length}), count ? "" : "error");
   } catch (error) {
     notice(error.message, "error");
   } finally {
@@ -1344,8 +1401,14 @@ element("node-group").addEventListener("change", (event) => {
   renderNodes();
 });
 element("node-filter").addEventListener("input", renderNodes);
-element("test-all-nodes").addEventListener("click", () => { void measureGroup(); });
-element("reload-nodes").addEventListener("click", () => { void updateNodes(); });
+element("test-all-nodes").addEventListener("click", () => {
+  if (state.status?.routing_applied === "proxy-only") void measureExits();
+  else void measureGroup();
+});
+element("reload-nodes").addEventListener("click", () => {
+  void updateNodes();
+  if (activeFixedExit()) void updateRuleEgress();
+});
 element("egress-select").addEventListener("change", renderStatus);
 element("proxy-toggle").addEventListener("click", () => {
   if (state.status?.mode === "direct") {

@@ -413,6 +413,8 @@ def validate_action(action, args):
         required, optional = {"cached": lambda value: type(value) is bool}, {}
     elif action == "egress.use":
         required, optional = {"id": valid_digest}, {"binding": valid_digest}
+    elif action == "egress.delay":
+        required, optional = {"binding": valid_digest}, {"id": valid_digest}
     elif action == "nodes.use":
         required, optional = {"group": node_name, "name": node_name}, {}
     elif action == "nodes.delay":
@@ -467,6 +469,12 @@ def sanitized_result(action, value):
                   "protocol": item["protocol"] if node_name(item.get("protocol")) else None}
                  for item in value["nodes"] if isinstance(item, dict) and valid_digest(item.get("id"))]
         return {"binding": value["binding"], "nodes": nodes}
+    if action == "egress.delay":
+        if (not isinstance(value, dict) or not valid_digest(value.get("binding"))
+                or not isinstance(value.get("delays"), dict)):
+            raise RequestError("invalid-backend-response", 502)
+        return {"binding": value["binding"], "delays": {identity: delay_ms(delay)
+                for identity, delay in value["delays"].items() if valid_digest(identity)}}
     if action == "routing.summary":
         if not isinstance(value, dict):
             raise RequestError("invalid-backend-response", 502)

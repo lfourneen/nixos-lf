@@ -67,6 +67,7 @@
       mihomoRecoveryDns = lib.mkOption { type = lib.types.int; default = 980; };
       mihomoCore = lib.mkOption { type = lib.types.int; default = 982; };
       mihomoValidate = lib.mkOption { type = lib.types.int; default = 1197; };
+      mihomoExitProbe = lib.mkOption { type = lib.types.int; default = 1198; };
       unbound = lib.mkOption { type = lib.types.int; default = 983; };
       unboundInfrastructure = lib.mkOption { type = lib.types.int; default = 979; };
       dnsmasq = lib.mkOption { type = lib.types.int; default = 985; };

@@ -480,6 +480,11 @@ replace(root / "common/utils/range.go",
         "\t\tif uint64(T(val)) != val { return 0, strconv.ErrRange }\n"
         "\t\treturn T(val), nil")
 source = Path(__file__).parent.parent
+replace(root / "main.go", 'if len(os.Args) > 1 && os.Args[1] == "convert-ruleset" {',
+        'if len(os.Args) == 2 && os.Args[1] == "lf-probe-exits" {\n'
+        '\t\tif lfProbeExits() != nil { fmt.Fprintln(os.Stderr, "fixed-exit probe failed"); os.Exit(1) }\n'
+        '\t\treturn\n\t}\n\n\tif len(os.Args) > 1 && os.Args[1] == "convert-ruleset" {')
+(root / "lf_exit_probe.go").write_text((source / "controller/exit_probe.go").read_text())
 (root / "dns/lf_filter.go").write_text((source / "guard/dns_filter.go").read_text())
 (root / "dns/lf_filter_test.go").write_text((source / "guard/dns_filter_test.go").read_text())
 (root / "component/fakeip/lf_restart_test.go").write_text((source / "tests/fakeip_restart_test.go").read_text())

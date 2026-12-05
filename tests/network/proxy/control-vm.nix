@@ -143,6 +143,7 @@ pkgs.testers.runNixOSTest {
     my.proxy.subscriptionTrust = lib.mkIf managedSources "fixed";
     my.proxy.remoteOnlyCatchAll = managedSources;
     my.proxy.nodeProbeUrls = [ "http://node.fixture.example:8080/" ];
+    my.proxy.delayTestUrl = lib.mkIf (egressBrowser != null) "https://v4.egress.fixture.example:18443/delay";
 
     my.proxy.tunProbeName = "tun.fixture.example";
     my.proxy.subscriptionAuditProtectedRoutes."tun.fixture.example" = lib.mkIf (!uniformProxy && !managedSources) "direct";

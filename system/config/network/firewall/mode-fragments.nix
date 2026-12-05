@@ -60,6 +60,9 @@ in {
     # The proxy core marks its own outbound sockets (routing-mark): allow it, it
     # must reach the nodes directly.
     add rule inet lf_filter proxymode_drops ${coreSocket} ${acceptBeforeTail}
+    ${lib.optionalString config.my.proxy.runtimeRouting ''
+    add rule inet lf_filter proxymode_drops meta mark ${config.my.proxy.firewallMarks.exitProbeConnmark} ct mark ${config.my.proxy.firewallMarks.exitProbeConnmark} ${acceptBeforeTail}
+    ''}
     # DHCP clients on the uplinks: NM is root, dhcpcd has its pinned UID.
     add rule inet lf_filter proxymode_drops meta skuid { 0, ${toString m.uids.dhcpcd} } oifname { "${wired}", "${wireless}" } udp sport 68 udp dport 67 ${acceptBeforeTail}
     add rule inet lf_filter proxymode_drops meta skuid { 0, ${toString m.uids.dhcpcd} } oifname { "${wired}", "${wireless}" } udp sport 546 udp dport 547 ${acceptBeforeTail}

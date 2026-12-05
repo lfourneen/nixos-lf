@@ -69,6 +69,13 @@ let
     nft = "${pkgs.nftables}/bin/nft";
     topology = p.coreTopology;
     source_recovery_connmark = p.firewallMarks.sourceRecoveryConnmark;
+    exit_probe_connmark = p.firewallMarks.exitProbeConnmark;
+    exit_probe = {
+      tool = ./exit_probe.py;
+      core = lib.getExe p.managedCore;
+      uid = m.uids.mihomoExitProbe;
+      gid = config.users.groups.mihomo-exit-probe.gid;
+    };
     core_link_connmark_bit = p.coreLinkConnmarkBit;
     interface = p.tunDev;
     uplinks = [ m.wired.name m.wireless.name ];
@@ -123,6 +130,13 @@ in
   };
 
   config = {
+    users.groups.mihomo-exit-probe = lib.mkIf p.runtimeRouting { gid = m.uids.mihomoExitProbe; };
+    users.users.mihomo-exit-probe = lib.mkIf p.runtimeRouting {
+      uid = m.uids.mihomoExitProbe;
+      isSystemUser = true;
+      group = "mihomo-exit-probe";
+    };
+
     my.proxy.activeManagedPolicy = if p.runtimeRouting then "/run/proxy-mode/routing-active/policy.json"
       else toString (pkgs.writeText "mihomo-managed-policy.json" (builtins.toJSON p.managedProfile));
     my.proxy.routingCommand = command;
@@ -130,12 +144,19 @@ in
     my.proxy.routingPolicies = policies;
     my.proxy.routingPolicyValues = { rules = p.managedProfile; proxy-only = strictPolicy; };
 
-    assertions = lib.optional p.runtimeRouting {
-      assertion = p.controlledSources && p.localDnssec && p.coreNetns && p.tunMode
-        && p.dnsEncryption == "strict" && !p.proxyOnly && p.authorizationLeaseSeconds != null
-        && lib.all (url: builtins.match "https://([[][0-9a-fA-F:]+[]]|[0-9.]+)(:[0-9]+)?/[^#[:space:]]*" url != null) p.proxyOnlyDnsUpstreams;
-      message = "Runtime routing requires controlled sources, local DNSSEC, strict encrypted DNS, isolated TUN, kernel leases and proxyOnly=false for the rules boot default.";
-    };
+    assertions = lib.optionals p.runtimeRouting [
+      {
+        assertion = p.controlledSources && p.localDnssec && p.coreNetns && p.tunMode
+          && p.dnsEncryption == "strict" && !p.proxyOnly && p.authorizationLeaseSeconds != null
+          && lib.all (url: builtins.match "https://([[][0-9a-fA-F:]+[]]|[0-9.]+)(:[0-9]+)?/[^#[:space:]]*" url != null) p.proxyOnlyDnsUpstreams;
+        message = "Runtime routing requires controlled sources, local DNSSEC, strict encrypted DNS, isolated TUN, kernel leases and proxyOnly=false for the rules boot default.";
+      }
+      {
+        assertion = m.uids.mihomoExitProbe > 0
+          && lib.count (u: u.uid == m.uids.mihomoExitProbe) (lib.attrValues config.users.users) == 1;
+        message = "The fixed-exit probe requires a dedicated unprivileged UID.";
+      }
+    ];
 
     systemd.services.proxy-real-dns = lib.mkIf p.runtimeRouting {
       description = "Separate application and infrastructure real-address DNS gateways";

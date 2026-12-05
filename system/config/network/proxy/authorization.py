@@ -41,8 +41,8 @@ def full_routing_proof(proof, target, tunnel=None):
         and (not requires_icmp or proof.get('ip_tunnel_ok') is True))
 
 
-def rules_lease_active(root=Path('/run'), now=None):
-    """Recognize a still-valid Rules lease without attempting any grant."""
+def routing_lease_active(root=Path('/run'), now=None, *, target):
+    """Recognize the lease for the currently applied routing transaction."""
     state = Path(root) / 'proxy-mode'
     policy = read(state / 'state.json')
     selection = read(state / 'routing.json')
@@ -53,6 +53,9 @@ def rules_lease_active(root=Path('/run'), now=None):
     epoch = epoch_path.read_text().strip() if epoch_path.exists() else '0'
     now = time.clock_gettime(time.CLOCK_BOOTTIME) if now is None else now
     until = lease.get('until')
+    binding = ('routing_epoch', 'routing_policy_digest')
+    if target == 'proxy-only':
+        binding += ('egress_requested', 'egress_epoch')
     return (not (Path(root) / 'dns-policy/sleeping').exists() and not (Path(root) / 'netsec/failed').exists()
         and (state / 'intent').read_text().strip() == 'proxy'
         and policy.get('mode') == 'proxy' and policy.get('authorization_lease_seconds') is not None
@@ -61,10 +64,14 @@ def rules_lease_active(root=Path('/run'), now=None):
         and lease.get('authorization_epoch') == epoch
         and lease.get('policy_version') == policy.get('policy_version')
         and type(until) in (int, float) and math.isfinite(until) and until > now
-        and all(record.get('routing_requested') == record.get('routing_applied') == 'rules'
+        and all(record.get('routing_requested') == record.get('routing_applied') == target
                 and record.get('routing_phase') == 'ready' for record in (policy, selection))
         and all(policy.get(key) is not None and policy[key] == selection.get(key) == lease.get(key)
-                for key in ('routing_epoch', 'routing_policy_digest')))
+                for key in binding))
+
+
+def rules_lease_active(root=Path('/run'), now=None):
+    return routing_lease_active(root, now, target='rules')
 
 
 def grant(settings, version, root=Path('/run'), now=None, run=subprocess.run):

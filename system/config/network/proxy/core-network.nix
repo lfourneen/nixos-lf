@@ -39,7 +39,8 @@ let
       then { address = m.magicDns; interface = config.services.tailscale.interfaceName; } else null;
 
     bypassUids = map (name: config.users.users.${name}.uid) [ "dnsmasq" "unbound" "chrony" ]
-      ++ lib.optional (config.my.hardening.socketGuestUsers != [ ] || p.controlledSources) m.uids.unboundInfrastructure;
+      ++ lib.optional (config.my.hardening.socketGuestUsers != [ ] || p.controlledSources) m.uids.unboundInfrastructure
+      ++ lib.optional p.runtimeRouting m.uids.mihomoExitProbe;
     coreMark = m.mihomoMark;
     inherit (p) coreLinkConnmarkBit;
     tailscaleMark = config.my.hardening.tailscale.transportMark;

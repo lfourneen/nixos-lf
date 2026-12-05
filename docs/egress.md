@@ -8,7 +8,9 @@ Strict browser namespaces have no host IP path at all: they only reach `lf-stric
 
 ## Proxy-only egress
 
-The ledger below describes `rules`-mode exceptions. Runtime `proxy-only` adds a separate host boundary in front of those exceptions to lock down physical egress: the outer transport only allows the selected core node's fixed TCP/UDP tuple (or, with the WireGuard exit configured, pins the peer's UDP endpoint on the physical link and allows the relay tuple only inside the tunnel). Ordinary native applications, root services, and restricted socket identities get no independent public, LAN, multicast, Chrony, Tailscale, or inbound-reply permissions—both existing direct reply flows and new requests are cut, leaving only loopback IPC, scoped DHCP/NDP, and necessary errors for authorized outer transports.
+The ledger below describes `rules`-mode exceptions. Runtime `proxy-only` pins forwarding to the selected core node's fixed TCP/UDP tuple. With the WireGuard exit configured, the physical link is pinned to the peer's UDP endpoint and the relay tuple is reachable inside the tunnel. Ordinary native applications, root services, and restricted socket identities have only loopback IPC, scoped DHCP/NDP, and the network errors required by authorized outer transports.
+
+An explicit candidate latency test runs under a dedicated UID while the **B** lease is active. Expiring kernel grants cover only the reviewed candidates' transport tuples on the configured interfaces. The worker uses the current DNS path and sends HTTPS requests to the configured delay test target through each candidate. The running core keeps forwarding application and DNS traffic through the selected exit.
 
 Configured IPv4 transparent guests can still use their declared core inlet, whereas other routed guest traffic—including public IPv6 and private forwarding—is refused in strict mode. Note that this governs traffic routed by the host; same-bridge layer-two traffic remains a separate boundary. Restricted backends continue to require real-address DNS and cannot borrow explicit host proxy ports or fake-IP targets.
 

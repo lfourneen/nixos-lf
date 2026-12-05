@@ -24,6 +24,7 @@ in
         sourceRecoveryConnmark = "0x4c460003";
         directDnsConnmark = "0x4c460004";
         tailnetServiceConnmark = "0x4c460005";
+        exitProbeConnmark = "0x4c460006";
         outerMark = "0x4c460010";
         probeMark = "0x4c460011";
         echoMark = "0x4c460012";

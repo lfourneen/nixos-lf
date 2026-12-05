@@ -111,7 +111,8 @@ let
   # Conntrack ownership for ordinary host-initiated flows; distinct from guest
   # identities (0x47500000 + UID) and from routing/socket marks.
   inherit (config.my.proxy.firewallMarks)
-    appConnmark sourceRecoveryConnmark directDnsConnmark tailnetServiceConnmark;
+    appConnmark sourceRecoveryConnmark directDnsConnmark tailnetServiceConnmark exitProbeConnmark;
+  exitProbeUid = toString m.uids.mihomoExitProbe;
   actorConnmark = "ct mark" + lib.optionalString config.my.proxy.coreNetns
     " & ${toString config.my.proxy.connmarkIdentityMask}";
   
@@ -131,7 +132,7 @@ let
   tailscaleMark = "0x" + lib.toLower (lib.fixedWidthString 8 "0"
     (lib.toHexString config.my.hardening.tailscale.transportMark));
   wiredMartians = ''iifname "${wired}" ip saddr { 0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4, 255.255.255.255/32 }'';
-  redirectExemptUidSet = "{ ${toString config.users.users.gost.uid} }";
+  redirectExemptUidSet = "{ ${toString config.users.users.gost.uid}${lib.optionalString config.my.proxy.runtimeRouting ", ${exitProbeUid}"} }";
 
   # The :53 redirect must exempt dnsmasq's own upstream sockets or they loop back
   # into its listener. Root is no longer exempt: root's :53 lands in dnsmasq now.
@@ -864,6 +865,31 @@ in
           ct direction reply ct mark ${sourceRecoveryConnmark} ct protocol tcp meta iifname . ct original ip6 saddr . ct original ip6 daddr . ct original proto-dst @source_recovery6 meta mark set ${sourceRecoveryConnmark} accept
           ct mark ${sourceRecoveryConnmark} counter drop
         }
+        ${lib.concatMapStrings (family: ''
+        set exit_probe${family} { type ifname . ipv${family}_addr . inet_proto . inet_service; flags timeout; timeout 40s; size 8192; }
+        '') [ "4" "6" ]}
+        chain lf_exit_probe_output {
+          type filter hook output priority -199; policy accept;
+          meta mark ${exitProbeConnmark} meta mark set 0
+          meta skuid ${exitProbeUid} oifname "lo" ip daddr 127.0.0.1 tcp dport ${toString port.coreRealDns} meta nfproto @b_authorization return
+          meta skuid ${exitProbeUid} ct direction original meta nfproto @b_authorization meta l4proto { tcp, udp } jump lf_exit_probe_grant
+          meta skuid ${exitProbeUid} counter drop
+          ct mark ${exitProbeConnmark} counter drop
+        }
+        chain lf_exit_probe_grant {
+          oifname . ip daddr . meta l4proto . th dport @exit_probe4 ct mark set ${exitProbeConnmark} meta mark set ${exitProbeConnmark} accept
+          oifname . ip6 daddr . meta l4proto . th dport @exit_probe6 ct mark set ${exitProbeConnmark} meta mark set ${exitProbeConnmark} accept
+        }
+        chain lf_exit_probe_input {
+          type filter hook input priority -5; policy accept;
+          meta mark ${exitProbeConnmark} meta mark set 0
+          ct mark ${exitProbeConnmark} ct direction reply meta nfproto @b_authorization ct protocol { tcp, udp } jump lf_exit_probe_replies
+          ct mark ${exitProbeConnmark} counter drop
+        }
+        chain lf_exit_probe_replies {
+          iifname . ct original ip daddr . ct protocol . ct original proto-dst @exit_probe4 meta mark set ${exitProbeConnmark} accept
+          iifname . ct original ip6 daddr . ct protocol . ct original proto-dst @exit_probe6 meta mark set ${exitProbeConnmark} accept
+        }
         ''}
         chain lf_lease_output { type filter hook output priority -197; policy accept; }
         chain lf_lease_input { type filter hook input priority -3; policy accept; }
@@ -898,7 +924,7 @@ in
           ${lib.optionalString config.my.proxy.runtimeRouting ''
           oifname "lo" meta l4proto { tcp, udp } th dport ${toString port.sourceRecoveryDns} meta skuid != { 0, ${toString m.uids.mihomoFetch} } counter drop
           oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.sourceRecoveryDns} meta skuid != ${toString m.uids.mihomoRecoveryDns} counter drop
-          oifname "lo" meta l4proto { tcp, udp } th dport ${toString port.coreRealDns} meta skuid != { 0, ${toString dnsmasqUid} } counter drop
+          oifname "lo" meta l4proto { tcp, udp } th dport ${toString port.coreRealDns} meta skuid != { 0, ${toString dnsmasqUid}, ${exitProbeUid} } counter drop
           oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.coreRealDns} meta skuid != ${toString socketDnsUid} counter drop
           oifname "lo" meta l4proto { tcp, udp } th dport ${toString port.coreInfrastructureDns} meta skuid != { 0, ${toString socketDnsUid} } counter drop
           oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.coreInfrastructureDns} meta skuid != ${toString socketDnsUid} counter drop
@@ -1103,6 +1129,7 @@ in
         chain lf_dns_egress_guard {
           type filter hook output priority -196; policy accept;
           ${lib.optionalString config.my.proxy.runtimeRouting "meta mark ${sourceRecoveryConnmark} ct mark ${sourceRecoveryConnmark} accept"}
+          ${lib.optionalString config.my.proxy.runtimeRouting "meta mark ${exitProbeConnmark} ct mark ${exitProbeConnmark} accept"}
           ${lib.concatStringsSep "\n" (dotRules unboundUid "ct mark set ${directDnsConnmark} ")}
           ${lib.optionalString socketDns (lib.concatStringsSep "\n" (dotRules infrastructureUid ""))}
           ${coreSocket} meta l4proto { tcp, udp } th dport ${toString port.dot} accept

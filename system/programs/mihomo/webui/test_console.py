@@ -328,6 +328,22 @@ class ConsoleTests(unittest.TestCase):
         broker.assert_called_once_with("proxy.routing",
                                        {"mode": "proxy-only", "egress": EGRESS_A, "binding": EGRESS_B}, "fixture")
 
+    def test_fixed_exit_delays_use_catalog_ids_and_hide_private_data(self):
+        _, token = self.pair()
+        action = {"action": "egress.delay", "binding": EGRESS_B}
+        result = {"binding": EGRESS_B, "delays": {EGRESS_A: 23, EGRESS_B: -1, SECRET_URL: 10}}
+        with patch.object(console, "broker", return_value=result) as broker:
+            self.assertEqual(self.request("/api/action", action)[0], 401)
+            self.assertEqual(self.request("/api/action", action | {"url": SECRET_URL}, headers=token)[0], 400)
+            status, _, payload = self.request("/api/action", action, headers=token)
+            self.assertEqual(status, 200)
+            self.assertEqual(payload["result"], {"binding": EGRESS_B, "delays": {EGRESS_A: 23, EGRESS_B: None}})
+            broker.assert_called_once_with("egress.delay", {"binding": EGRESS_B}, "fixture")
+            broker.reset_mock()
+            single = action | {"id": EGRESS_A}
+            self.assertEqual(self.request("/api/action", single, headers=token)[0], 200)
+            broker.assert_called_once_with("egress.delay", {"binding": EGRESS_B, "id": EGRESS_A}, "fixture")
+
     def test_status_and_backend_fields_are_redacted(self):
         _, token = self.pair()
         status, _, body = self.request("/api/status", headers=token)

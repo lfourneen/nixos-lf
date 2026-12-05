@@ -14,6 +14,7 @@ let
     desktop_uid = config.users.users.${desktopUser}.uid;
     source_settings = p.sourceSettings;
     control = p.controlCommand;
+    routing = if p.runtimeRouting then p.routingCommand else null;
     pkcheck = "${lib.getBin config.security.polkit.package}/bin/pkcheck";
     loginctl = "${pkgs.systemd}/bin/loginctl";
     libsystemd = "${lib.getLib pkgs.systemd}/lib/libsystemd.so.0";

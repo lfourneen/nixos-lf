@@ -424,6 +424,20 @@ def dispatch(settings, request, approve):
     if action == 'egress.use':
         request_fields(request, ('id',), ('binding',))
         return fixed_egress(settings, request, 'desktop-egress', 'id')
+    if action == 'egress.delay':
+        request_fields(request, ('binding',), ('id',))
+        binding = identifier(request, 'binding', DIGEST)
+        identity = identifier(request, 'id', DIGEST, required=False)
+        if settings.get('routing') is None:
+            raise Refused('unknown-action')
+        command = [settings['routing'], 'probe-egress', binding]
+        if identity is not None:
+            command.append(identity)
+        proc = subprocess.run(command, check=True, capture_output=True, timeout=55)
+        result = json.loads(proc.stdout)
+        if 'error' in result:
+            raise Refused(result['error'])
+        return result
     raise Refused('unknown-action')
 
 
