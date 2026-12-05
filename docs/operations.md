@@ -8,6 +8,8 @@ Run `mihomo-ui` from an active, unlocked local desktop session. It starts the We
 
 After pairing, the tray icon and local HTTP listener stay up for six hours from pairing, including when the browser is closed. Right-click **Mihomo WebUI** in the Noctalia tray on Niri or in GNOME's Status Tray extension and choose **Open WebUI**. The default browser opens the console using the token already stored for that address in the paired browser profile. Reopening the console or polling its status leaves the original deadline in effect.
 
+The WebUI runs as a systemd user service so closing the terminal that launched it leaves the tray and listener available. If logind is temporarily unavailable, authenticated requests return a retryable error and the paired token keeps its deadline. View service exits with `journalctl --user -u 'mihomo-webui-*.service'`.
+
 **Exit** and `mihomo-ui --revoke` revoke any code or token and shut down the local listener and tray icon. The console also exits when an unused pairing code expires, six hours after successful pairing, or when the desktop session locks or becomes inactive. Run `mihomo-ui` or `mihomo-on` again to pair after exit. The proxy continues in its current system mode.
 
 Niri uses the Noctalia authentication agent, and GNOME uses the GNOME Shell agent. Enter administrative credentials in that system dialog. The overview shows the selected node and delay of the group targeted by the last `MATCH` rule in `rules`, or the fixed exit in `proxy-only`.

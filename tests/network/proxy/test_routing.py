@@ -82,6 +82,7 @@ class RoutingTests(unittest.TestCase):
         self.state.mkdir()
         (self.state / 'boot-id').write_text('fixture-boot')
         self.settings = dict(enabled=True, state=str(self.state), runtime=str(self.root / 'core'),
+                             source_recovery_connmark='0x4c460003', core_link_connmark_bit=2147483648,
                              authorization_tool=str(ROOT / 'system/config/network/proxy/authorization.py'),
                              rules_tool=str(ROOT / 'system/config/network/firewall/rules.py'),
                              ip_tunnel_cleanup={'ownership': self.state / 'ip-tunnel-owner.json', 'module': 'tunnel'},

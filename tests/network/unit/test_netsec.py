@@ -2191,6 +2191,32 @@ if sync_pass; then exit 1; fi
 '''
             self.run_shell(script, directory)
 
+    def test_failed_prearm_stops_before_health_probes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            script = self.setup_shell(directory) + shell_function("sync_pass") + '''
+rules_present() { return 1; }
+load_complete() { [ "$1" = blocked ] || exit 91; return 1; }
+health_ok() { exit 92; }
+if sync_pass; then exit 1; fi
+[ "$mode" = unenforced ] && [ "$reason" = policy-repair-failed ] && [ "$verifies" = 1 ]
+'''
+            self.run_shell(script, directory)
+
+    def test_mismatched_mode_and_failed_lease_fallback_are_not_published(self):
+        for authorization in (False, True):
+            with self.subTest(authorization=authorization), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                script = self.setup_shell(directory) + shell_function("sync_pass") + f'''
+AUTHORIZATION_ENABLED={int(authorization)}; AUTHORIZATION=false
+IS_MIHOMO_ON={'true' if authorization else 'false'}
+rules_on_blocked() {{ :; }}
+publish_state() {{ printf '%s %s\\n' "$mode" "${{1:-policy}}" >> published; }}
+if sync_pass; then exit 1; fi
+[ "$mode" = unenforced ] && grep -qx 'unenforced observation' published && ! grep -q '^blocked ' published
+'''
+                self.run_shell(script, directory)
+
     def test_new_snapshot_window_observes_external_drift(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

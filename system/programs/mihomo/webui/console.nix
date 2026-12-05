@@ -23,6 +23,7 @@ let
     server = "${server}/bin/mihomo-console-server";
     status = "/run/current-system/sw/bin/proxy-status";
     loginctl = "${pkgs.systemd}/bin/loginctl";
+    systemd_run = "${pkgs.systemd}/bin/systemd-run";
     pkttyagent = "${pkgs.polkit}/bin/pkttyagent";
     browser = "${pkgs.xdg-utils}/bin/xdg-open";
     delay_url = config.my.proxy.delayTestUrl;

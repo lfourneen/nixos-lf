@@ -757,7 +757,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(error.status, {"ok": False, "error": error.code})
 
     def verify_session(self):
-        if not self.server.session or not local_session_active(self.server.settings, self.server.session):
+        active = local_session_active(self.server.settings, self.server.session) if self.server.session else False
+        if active is None:
+            raise RequestError("session-check-unavailable", 503)
+        if not active:
             self.server.sessions.revoke()
             raise RequestError("session-required", 401)
 
@@ -775,15 +778,25 @@ def session_property(settings, session, key):
 
 
 def local_session_active(settings, identity):
+    """Return None when logind cannot determine the session state."""
     try:
         process = subprocess.run(
-            [settings["loginctl"], "show-session", "-p", "Active", "-p", "Remote", "-p", "LockedHint",
+            [settings["loginctl"], "show-session", "--all", "-p", "Active", "-p", "Remote", "-p", "LockedHint",
              "-p", "User", "-p", "Seat", "-p", "Type", "--", identity],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2, check=True, text=True,
         )
-    except (OSError, subprocess.SubprocessError):
-        return False
+    except subprocess.CalledProcessError:
+        # A logged-out session cannot be queried. Confirm that it disappeared
+        # so a temporary D-Bus failure does not revoke a live session.
+        sessions = listed_sessions(settings)
+        if sessions is not None and all(record.get("session") != identity for record in sessions):
+            return False
+        return None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     fields = dict(line.split("=", 1) for line in process.stdout.splitlines() if "=" in line)
+    if not {"User", "Seat", "Remote", "Active", "LockedHint", "Type"} <= fields.keys():
+        return None
     return (fields.get("User") == str(settings["desktop_uid"]) and bool(fields.get("Seat"))
             and fields.get("Remote") == "no" and fields.get("Active") == "yes"
             and fields.get("LockedHint") == "no" and fields.get("Type") in ("wayland", "x11"))
@@ -939,13 +952,7 @@ def terminate_console_server(path):
         pass
 
 
-def temporary_session(settings):
-    identity = session_property(settings, "self", "Id")
-    if identity:
-        return identity if local_session_active(settings, identity) else None
-
-    # A terminal started by the user manager may be outside the login scope.
-    # Resolve that case only when this user has one unambiguous local seat.
+def listed_sessions(settings):
     try:
         process = subprocess.run(
             [settings["loginctl"], "list-sessions", "--json=short"],
@@ -954,16 +961,25 @@ def temporary_session(settings):
         sessions = json.loads(process.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
-    if not isinstance(sessions, list):
-        return None
+    if isinstance(sessions, list) and all(isinstance(record, dict) and isinstance(record.get("session"), str)
+                                          for record in sessions):
+        return sessions
+    return None
+
+
+def temporary_session(settings):
+    identity = session_property(settings, "self", "Id")
+    if identity:
+        return identity if local_session_active(settings, identity) else None
+
+    # A terminal started by the user manager may be outside the login scope.
+    # Resolve that case only when this user has one unambiguous local seat.
     choices = []
-    for record in sessions:
-        if (not isinstance(record, dict) or record.get("uid") != settings["desktop_uid"]
-                or not record.get("seat")):
+    for record in listed_sessions(settings) or []:
+        if record.get("uid") != settings["desktop_uid"] or not record.get("seat"):
             continue
-        identity = record.get("session")
-        if (isinstance(identity, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", identity)
-                and local_session_active(settings, identity)):
+        identity = record["session"]
+        if re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", identity) and local_session_active(settings, identity):
             choices.append(identity)
     return choices[0] if len(choices) == 1 else None
 
@@ -1014,14 +1030,27 @@ def terminal_authorization(settings, action, args):
                     agent.wait()
 
 
+def start_user_service(settings, name, command, *, exit_type="main"):
+    # The user manager owns the cgroup even if the launching terminal closes.
+    environment = [f"--setenv={key}={os.environ[key]}" for key in (
+        "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE", "XDG_STATE_HOME",
+    ) if key in os.environ]
+    subprocess.run(
+        [settings["systemd_run"], "--user", "--quiet", "--collect", "--service-type=exec",
+         "--expand-environment=no", f"--unit={name}-{secrets.token_hex(8)}.service",
+         f"--property=ExitType={exit_type}", *environment, "--", *command],
+        stdin=subprocess.DEVNULL, timeout=STARTUP_SECONDS, check=True,
+    )
+
+
 def open_browser(settings, url):
     browser = settings.get("browser")
     if browser and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
         try:
-            subprocess.Popen([browser, url], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True)
-        except OSError:
+            # Give a newly launched browser its own service lifetime.
+            start_user_service(settings, "mihomo-webui-browser", [browser, url], exit_type="cgroup")
+        except (OSError, subprocess.SubprocessError):
             pass
 
 
@@ -1040,9 +1069,10 @@ def console_tray(web):
         return
 
     def open_webui(_item):
-        if not local_session_active(web.settings, web.session):
+        active = local_session_active(web.settings, web.session)
+        if active is False:
             web.sessions.revoke()
-        if web.sessions.live():
+        if active and web.sessions.live():
             open_browser(web.settings, web.origin)
 
     menu = Gtk.Menu()
@@ -1071,7 +1101,11 @@ def run_console(web):
         nonlocal next_check
         now = time.monotonic()
         if now >= next_check:
-            if not settings_are_current(web.settings) or not local_session_active(web.settings, web.session):
+            if not settings_are_current(web.settings):
+                print("Mihomo WebUI: console generation changed", file=sys.stderr)
+                web.sessions.revoke()
+            elif local_session_active(web.settings, web.session) is False:
+                print("Mihomo WebUI: desktop session locked or inactive", file=sys.stderr)
                 web.sessions.revoke()
             next_check = now + 8
         return web.sessions.live()
@@ -1242,14 +1276,13 @@ def launch(settings_file, settings):
                     return credentials
                 terminate_console_server(path)
                 break
-        detached = subprocess.Popen(
-            [settings["server"], settings_file, "_serve", str(path), session],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-        )
+        try:
+            start_user_service(settings, "mihomo-webui",
+                               [settings["server"], settings_file, "_serve", str(path), session])
+        except (OSError, subprocess.SubprocessError) as error:
+            raise RequestError("console-unavailable") from error
         deadline = time.monotonic() + STARTUP_SECONDS
         while time.monotonic() < deadline:
-            if detached.poll() is not None:
-                break
             try:
                 return pair_code(path)
             except (FileNotFoundError, ConnectionRefusedError):

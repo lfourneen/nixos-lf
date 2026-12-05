@@ -328,6 +328,7 @@
       ],
       "checks": [
         "proxy-rules",
+        "proxy-connmarks",
         "proxy-egress-rules",
         "proxy-guest-rules",
         "proxy-firewall-vm",
@@ -352,6 +353,7 @@
       "entrypoints": [
         "nft transaction parsing, socket/conntrack expressions and JSON output",
         "systemd start/reload/stop and NetworkManager dispatcher/resolver coordination",
+        "system/config/network/firewall/marks.nix",
         "system/config/network/proxy/routing.nix",
         "system/config/network/proxy/routing.py",
         "system/config/network/proxy/ip_tunnel.py"

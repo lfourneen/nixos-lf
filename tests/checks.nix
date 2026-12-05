@@ -438,6 +438,24 @@ let
         touch "$out"
       '';
 
+      proxy-connmarks = let
+        host = self.nixosConfigurations.lfour;
+        p = host.config.my.proxy;
+        registry = pkgs.writeText "firewall-marks.json" (builtins.toJSON p.firewallMarks);
+        invalid = (host.extendModules {
+          modules = [ { my.proxy.coreLinkConnmarkBit = 1; } ];
+        }).config;
+        flagAssertion = pkgs.lib.findFirst (a: pkgs.lib.hasPrefix "The core veth conntrack flag" a.message)
+          null invalid.assertions;
+      in assert flagAssertion != null && !flagAssertion.assertion;
+      pkgs.runCommand "proxy-connmarks" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+        export PYTHONDONTWRITEBYTECODE=1
+        python3 ${./network/proxy/test_connmarks.py} ${repoSource}/system/config/network \
+          ${registry} ${p.expectedRules} ${p.routingSettings} ${p.coreNetworkPolicy}/namespace.nft \
+          ${host.pkgs.nftables}/bin/nft ${host.pkgs.lklWithFirewall.lib}/lib/liblkl-hijack.so
+        touch "$out"
+      '';
+
       proxy-routing-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
         runtime = managedRuntimeFor true;

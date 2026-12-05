@@ -159,6 +159,7 @@ The checks below are exposed as `checks.x86_64-linux.*` in [tests/checks.nix](..
 | `proxy-regressions` | Health/state/rules/DNS leases, bounded client DNS retries, budget, and supervisor regressions |
 | `proxy-profile` | Managed DNS, TUN, and policy variants |
 | `proxy-routing` | Boot-scoped immutable selection, full proof and epoch binding, failed preparation, sanitized status, and real-DNS deadline/fallback refusal |
+| `proxy-connmarks` | Named marks in the compiled A/B/C policies and runtime routing, source-recovery matches, veth flag collision rejection, and reachability of nonempty chains from their hooks |
 | `proxy-routing-vm` | Registered sources and production namespace: bidirectional `rules`/`proxy-only` switching, original rules restored, physical-peer node-only evidence, real DNS/source refresh, old replies, guest refusals, idempotence, concurrent selection, off/on, reboot, and kernel expiry |
 | `proxy-routing-recovery-vm` | Cached source recovery in C, DNS and HTTP leaf failover, and inactive routing after returning to A |
 | `proxy-single-egress-vm` | Two controlled exits: `rules` selector separation, fixed-leaf dual-stack TCP/UDP and DNS observations, actual Firefox and strict inlet, unsupported/lost UDP, old flows, concurrent refresh, uplink/node failure, plus routing and lease regressions |

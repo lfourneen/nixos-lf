@@ -374,6 +374,9 @@ def firewall(settings, mode):
             if mode != 'blocked':
                 raise
     t, dev = settings['topology'], json.dumps(settings['interface'])
+    source_recovery = settings['source_recovery_connmark']
+    core_link_reply = (f'ct direction reply ct state established,related '
+                       f'ct mark & {settings["core_link_connmark_bit"]:#010x} != 0 return')
     uplinks = '{ ' + ', '.join(map(json.dumps, settings['uplinks'])) + ' }'
     guests = '{ ' + ', '.join(map(json.dumps, settings['guest_interfaces'])) + ' }'
     tunnel_in, tunnel_out, to_tunnel, from_tunnel = '', '', '', ''
@@ -387,8 +390,8 @@ def firewall(settings, mode):
         result += ' }\n'
     result += f'''chain lf_routing_input {{ type filter hook input priority -4; policy accept;
  iifname "lo" return
- iifname {uplinks} meta mark 0x4c460003 ct mark 0x4c460003 return
- iifname {dev} ct direction reply ct state established,related ct mark & 0x80000000 != 0 return
+ iifname {uplinks} meta mark {source_recovery} ct mark {source_recovery} return
+ iifname {dev} {core_link_reply}
  iifname {dev} ip6 hoplimit 255 icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert }} return
  iifname {uplinks} udp sport 67 udp dport 68 return
  iifname {uplinks} udp sport 547 udp dport 546 return
@@ -400,7 +403,7 @@ def firewall(settings, mode):
     result += ' counter drop\n}\n'
     result += f'''chain lf_routing_output {{ type filter hook postrouting priority 101; policy accept;
  oifname "lo" return
- meta iif 0 oifname {uplinks} meta mark 0x4c460003 ct mark 0x4c460003 return
+ meta iif 0 oifname {uplinks} meta mark {source_recovery} ct mark {source_recovery} return
  meta iif 0 oifname {dev} meta l4proto {{ tcp, udp }} return
 {tunnel_out}
 '''
@@ -409,8 +412,7 @@ def firewall(settings, mode):
         if sources:
             result += (f' iifname {json.dumps(guest["interface"])} oifname {dev} '
                 'ip saddr { ' + ', '.join(sources) + ' } meta mark 0x233 meta l4proto { tcp, udp } return\n')
-            result += (f' iifname {dev} oifname {json.dumps(guest["interface"])} '
-                'ct direction reply ct state established,related ct mark & 0x80000000 != 0 return\n')
+            result += f' iifname {dev} oifname {json.dumps(guest["interface"])} {core_link_reply}\n'
     for family in (4, 6):
         field = 'ip' if family == 4 else 'ip6'
         core = t[f'core{family}']

@@ -143,7 +143,9 @@ def source():
             if self.path == '/one' and Path('/run/managed-source-cached-fixture').exists():
                 good = dict(candidate['proxies'][0], name='Recovered', port=18081)
                 candidates = [dict(good, name=f'Unavailable-{port}', port=port) for port in range(18084, 18089)]
-                candidate['proxies'] = [*candidates, good]
+                # Rules keep the application selection fixed. The generated
+                # DNS selector starts on the second leaf and can recover on its own.
+                candidate['proxies'] = [good, *candidates]
                 candidate['proxy-groups'][0]['proxies'] = [node['name'] for node in candidate['proxies']]
             pretty = Path('/run/managed-source-format').exists()
             body = json.dumps(candidate, indent=2 if pretty else None).encode()

@@ -41,11 +41,12 @@ let
     bypassUids = map (name: config.users.users.${name}.uid) [ "dnsmasq" "unbound" "chrony" ]
       ++ lib.optional (config.my.hardening.socketGuestUsers != [ ] || p.controlledSources) m.uids.unboundInfrastructure;
     coreMark = m.mihomoMark;
+    inherit (p) coreLinkConnmarkBit;
     tailscaleMark = config.my.hardening.tailscale.transportMark;
     coreUid = m.uids.mihomoCore;
     loopbackUid = m.uids.mihomoLoopback;
     loopbackDirectory = "/run/mihomo-loopback";
-    loopbackReplyMark = 1279721470;
+    loopbackReplyMark = lib.fromHexString p.firewallMarks.loopbackReplyMark;
     desktopUid = config.users.users.${m.desktopUser}.uid;
 
     guests = map (iface: {

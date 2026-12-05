@@ -161,6 +161,7 @@ def check_overlap(s):
 def render(settings, destination):
     validate(settings)
     s, p = settings, settings['ports']
+    core_link_bit = s['coreLinkConnmarkBit']
     device = json.dumps(s['interface'])
     c4, c6, h4, h6 = (s[key] for key in ('core4', 'core6', 'host4', 'host6'))
     reserved = ', '.join(map(str, [53, p['mihomoMixed'], p['mihomoStrict'], p['mihomoDns'],
@@ -206,7 +207,7 @@ chain lf_core_scrub {{
 }}
 chain lf_core_path {{
  type filter hook postrouting priority -5; policy accept;
- oifname {device} ct direction original meta l4proto {{ tcp, udp }} ct mark set ct mark | 0x80000000
+ oifname {device} ct direction original meta l4proto {{ tcp, udp }} ct mark set ct mark | {core_link_bit:#010x}
 }}
 chain lf_core_egress {{
  {strict_dns}
@@ -217,7 +218,7 @@ chain lf_core_return {{
 }}
 chain lf_core_forward_guard {{
  type filter hook forward priority -5; policy accept;
- iifname {device} ct direction reply ct state established,related ct mark & 0x80000000 != 0 accept
+ iifname {device} ct direction reply ct state established,related ct mark & {core_link_bit:#010x} != 0 accept
  iifname {device} ct direction reply counter drop
  iifname {device} ip saddr {c4} jump lf_core_egress
  iifname {device} ip saddr {c4} accept
@@ -229,7 +230,7 @@ chain lf_core_forward_guard {{
 }}
 chain lf_core_input {{
  # Host input is reserved for replies on flows that the host sent through this veth.
- ct direction reply ct state established,related ct mark & 0x80000000 != 0 accept
+ ct direction reply ct state established,related ct mark & {core_link_bit:#010x} != 0 accept
  counter drop
 }}
 chain lf_core_alias_guard {{

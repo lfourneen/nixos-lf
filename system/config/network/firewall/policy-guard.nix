@@ -37,7 +37,7 @@ let
     (lib.attrNames hooks);
 in
 {
-  inherit stamp acceptBeforeProxy reset;
+  inherit stamp acceptBeforeProxy;
 
   # This table continues enforcing the current mode if lf_filter disappears.
   # A packet surviving an earlier drop rule still needs evidence that it ran

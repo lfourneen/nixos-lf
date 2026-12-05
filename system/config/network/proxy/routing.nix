@@ -68,6 +68,8 @@ let
     state_tool = ./state.py;
     nft = "${pkgs.nftables}/bin/nft";
     topology = p.coreTopology;
+    source_recovery_connmark = p.firewallMarks.sourceRecoveryConnmark;
+    core_link_connmark_bit = p.coreLinkConnmarkBit;
     interface = p.tunDev;
     uplinks = [ m.wired.name m.wireless.name ];
     guests = map (name: { interface = name; sources = config.my.hardening.guestNetworks.${name}.sourceCidrs; }) p.transparentGuestInterfaces;

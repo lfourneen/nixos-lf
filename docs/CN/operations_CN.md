@@ -8,6 +8,8 @@
 
 配对成功后，从配对时刻起，托盘图标和本机 HTTP 服务会常驻 6 小时，关掉浏览器也一样。在 Niri 的 Noctalia 托盘或 GNOME 的 Status Tray 扩展中，右键点击 **Mihomo WebUI**，选择 **Open WebUI**。使用同一个已配对的默认浏览器配置，就能用该回环地址保存的令牌直接进入。重开页面和状态轮询都沿用原来的到期时间。
 
+WebUI 由 systemd 用户服务运行，关闭启动它的终端后，托盘和监听仍可用。如果 logind 暂时无法查询，需认证的请求会提示稍后重试，已配对的令牌沿用原来的到期时间。用 `journalctl --user -u 'mihomo-webui-*.service'` 查看服务退出记录。
+
 点 **Exit** 或运行 `mihomo-ui --revoke` 会作废配对码和令牌，关闭本机监听并移除托盘图标。配对码未使用就到期、配对成功满 6 小时、锁屏或切换桌面会话时，WebUI 也会退出。退出后再次进入，需要重新运行 `mihomo-ui` 或 `mihomo-on` 并配对。代理继续按当前系统模式运行。
 
 Niri 由 Noctalia、GNOME 由 GNOME Shell 弹出系统认证窗口，管理员凭据在该窗口输入。概览会显示 `rules` 下最后一条 `MATCH` 规则所选组的当前节点和延迟，以及 `proxy-only` 下的固定出口。

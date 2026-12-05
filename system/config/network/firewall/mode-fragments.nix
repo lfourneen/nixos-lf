@@ -1,10 +1,10 @@
-{ lib, config, proxyKillSwitch, policyGuard, hostDirectGuard, guestGuard, vmTproxy,
+{ lib, config, policyGuard, hostDirectGuard, guestGuard, vmTproxy,
   tproxyPrerouting, coreSocket, m, wired, wireless, tailscaleMark,
   exempt4, exempt6, tunDev, join, multicast4, guestPolicy,
   vmTransparentProxyIfaces, nftIfaces, tproxyMark, guestIfaces,
   local4, local6, fakeIpNet, timeNatReturn, timeCidrs4, timeCidrs6,
   coreMark, redirectExemptUidSet, redirectExempt4, redirectExempt6,
-  port, strictReplyRules, actorConnmark, appConnmark, directDnsConnmark, tunIpv4Address,
+  port, strictReplyRules, actorConnmark, appConnmark, sourceRecoveryConnmark, directDnsConnmark, tunIpv4Address,
   addRules, guestReplyRules }:
 
 let
@@ -23,8 +23,9 @@ let
   '') echo;
   # An exception in proxymode_drops terminates output before proxymode_tail.
   acceptBeforeTail = "${policyGuard.stamp [ "proxyTail" ]} accept";
+
 in {
-  proxyModeRules = lib.optionalString proxyKillSwitch ''
+  proxyModeRules = ''
     # One atomic load: the mode-dependent NAT tables are torn down here, inside the
     # same `nft -f`, so the fragment is applied or not (no partial window).
     destroy table ip lf_proxymode_nat
@@ -74,7 +75,6 @@ in {
     ${lib.optionalString tunnelEnabled ''
     add rule inet lf_filter proxymode_tail oifname ${tunnelDevice} meta l4proto { icmp, icmpv6 } accept
     ''}
-    add rule inet lf_filter proxymode_tail ${coreSocket} accept
     add rule inet lf_filter proxymode_tail oifname != { "lo", "${tunDev}" } ip daddr != { ${join multicast4} } counter drop
     add rule inet lf_filter proxymode_tail oifname != { "lo", "${tunDev}" } ip6 daddr != ${join m.multicastV6} counter drop
 
@@ -119,7 +119,7 @@ in {
   '' + config.my.proxy.authorizationRules;
 
   # Mode C revokes application traffic and preserves bounded recovery paths.
-  blockedModeRules = lib.optionalString proxyKillSwitch ''
+  blockedModeRules = ''
     ${config.my.proxy.authorizationReset}
     ${policyGuard.enforce "blocked"}
     # Tear the normal fragment down inside the same load: no stale redirect and
@@ -161,7 +161,7 @@ in {
 
     flush chain inet lf_filter lf_blocked_guard
     add rule inet lf_filter lf_blocked_guard ${policyGuard.stamp [ "mode" ]}
-    ${lib.optionalString config.my.proxy.runtimeRouting "add rule inet lf_filter lf_blocked_guard meta mark 0x4c460003 ct mark 0x4c460003 accept"}
+    ${lib.optionalString config.my.proxy.runtimeRouting "add rule inet lf_filter lf_blocked_guard meta mark ${sourceRecoveryConnmark} ct mark ${sourceRecoveryConnmark} accept"}
     ${lib.optionalString tunnelEnabled ''
     ${probe "lf_blocked_guard" "accept"}
     add rule inet lf_filter lf_blocked_guard ${outer} accept

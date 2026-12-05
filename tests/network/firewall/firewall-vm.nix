@@ -209,10 +209,11 @@ pkgs.testers.runNixOSTest {
             machine.fail("nft list table inet lf_bootstrap")
             seed(machine, legacy + foreign)
             original = snapshot(machine, legacy + foreign)
+            machine.fail("/etc/firewall-mode --unknown-command", timeout=10)
             for command in ["systemctl reload nftables", "systemctl restart nftables",
                             "systemctl stop nftables", "systemctl start nftables",
                             "/etc/firewall-mode --once"]:
-                machine.succeed(command)
+                machine.succeed(command, timeout=30)
                 assert snapshot(machine, legacy + foreign) == original, command
                 assert_mode(machine, mode)
             machine.succeed("nft add rule inet lf_filter input tcp dport 65432 accept; /etc/firewall-mode --once")

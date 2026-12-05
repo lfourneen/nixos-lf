@@ -48,9 +48,7 @@ in
       device = "lf-wg-exit";
       table = 763;
       priority = 4900;
-      outerMark = "0x4c460010";
-      probeMark = "0x4c460011";
-      echoMark = "0x4c460012";
+      inherit (p.firewallMarks) outerMark probeMark echoMark;
       uplinks = [ config.my.machine.wired.name config.my.machine.wireless.name ];
     };
 

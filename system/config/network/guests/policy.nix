@@ -54,7 +54,9 @@ let
 
   # Stable per-account conntrack identities, independent of declaration order.
   # Managed sing-tun uses non-mark mode; packet/socket routing marks stay intact.
-  socketMark = uid: toString (1196425216 + uid); # 0x47500000 + fixed UID
+  socketMarkValue = uid: 1196425216 + uid; # 0x47500000 + fixed UID
+  socketMarkValues = map socketMarkValue socketUids;
+  socketMark = uid: toString (socketMarkValue uid);
   socketMarks = "{ ${join (map socketMark socketUids)} }";
 
   legacyHostPorts = protocol: iface: lib.optionals (h.guestHostServices && iface == m.vmBridge)
@@ -187,7 +189,7 @@ let
 
 in
 {
-  inherit known networks socketUids socketOwners socketMarks private4 private6 unsafe4 unsafe6 protected4 protected6 reservedPorts;
+  inherit known networks socketUids socketOwners socketMarks socketMarkValues private4 private6 unsafe4 unsafe6 protected4 protected6 reservedPorts;
 
   blockedReplies = lib.concatMapStrings (n: lib.concatMapStrings (six: let
     sources = if six then n.source6 else n.source4;
@@ -313,7 +315,7 @@ in
 
     chain lf_socket_guest_input {
       type filter hook input priority -2; policy accept;
-      ${lib.concatMapStrings (uid: ''ct mark${lib.optionalString p.coreNetns " & 0x7fffffff"} ${socketMark uid} ct direction reply ct state established,related jump lf_socket_guest_reply_${toString uid}
+      ${lib.concatMapStrings (uid: ''ct mark${lib.optionalString p.coreNetns " & ${toString p.connmarkIdentityMask}"} ${socketMark uid} ct direction reply ct state established,related jump lf_socket_guest_reply_${toString uid}
       '') socketUids}
     }
     ''}

@@ -108,6 +108,11 @@ pkgs.testers.runNixOSTest {
     };
 
     my.proxy.subscriptionAudit = if refresh || managedSources then "enforce" else "warn";
+    # The recovery subscription introduces new fixture leaves under the same
+    # exact-candidate approval policy used by the workstation.
+    my.proxy.subscriptionAuditAutoApprove = lib.optionals recoveryOnly [
+      "node_identity" "node_authentication" "node_transport"
+    ];
     my.proxy.controlledSources = managedSources;
     my.proxy.runtimeRouting = routing;
     my.proxy.startupRecoveryFetch = recoveryOnly;
@@ -1011,7 +1016,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds("curl --noproxy \"\" -x http://127.0.0.1:33332 -fsS --max-time 5 http://127.0.0.1:18081/ | grep -qx local")
     ''}
     ${pkgs.lib.optionalString restricted ''
-    # Incremental rules_off must remove B's guard, not require a full reload.
+    # Returning to A must restore its static exceptions and remove B's guard.
     machine.succeed("setpriv --reuid=${toString desktop.uid} --clear-groups curl --noproxy '*' -fsS --max-time 3 http://100.67.0.1:80/ >/dev/null")
     machine.succeed("curl --noproxy '*' -fsS --max-time 3 http://100.67.0.1:8080/ >/dev/null")
     ''}

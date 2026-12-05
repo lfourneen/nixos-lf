@@ -235,6 +235,8 @@ def cached_recovery():
     assert 'one same-source recovery (recover-cached)' in result.stdout, result.stdout
     assert Path('/run/managed-source-requests').read_bytes() == requests
     assert (runtime / 'config-digest').read_text().strip() == downloaded
+    approval = json.loads((runtime / 'profile-refresh.json').read_text())['last_auto_approval']
+    assert set(approval['categories']) == {'node_identity', 'node_authentication', 'node_transport'}, approval
     result = status()
     assert result['ready'] and result['mode'] == 'proxy', result
     assert result['routing_epoch'] > interrupted_epoch + 1, result

@@ -1,7 +1,7 @@
 """Test the desktop listener with synthetic controller and broker responses."""
 
 import argparse
-from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import http.client
 import importlib.util
 import io
@@ -13,8 +13,9 @@ import stat
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, quote, urlsplit
 
 
@@ -93,6 +94,53 @@ def fixture():
             thread.join()
 
 
+class LifetimeTests(unittest.TestCase):
+    def test_watchdog_ignores_timeout_but_stops_on_confirmed_lock(self):
+        settings = {"loginctl": "loginctl", "desktop_uid": os.getuid()}
+        fields = (f"User={os.getuid()}\nSeat=seat0\nRemote=no\nActive=yes\nType=wayland\n")
+        web = SimpleNamespace(settings=settings, session="fixture", sessions=console.Sessions(),
+                              handle_request=Mock())
+        web.sessions.pair(web.sessions.new_pair())
+        with patch.object(console, "console_tray", return_value=nullcontext()), \
+                patch.object(console, "settings_are_current", return_value=True), \
+                patch.object(console.time, "monotonic", side_effect=[0, 8, 16]), \
+                patch.object(console.subprocess, "run", side_effect=[
+                    subprocess.TimeoutExpired("loginctl", 2),
+                    subprocess.CompletedProcess([], 0, fields + "LockedHint=no\n"),
+                    subprocess.CompletedProcess([], 0, fields + "LockedHint=yes\n"),
+                ]), redirect_stderr(io.StringIO()):
+            console.run_console(web)
+        self.assertEqual(web.handle_request.call_count, 2)
+        self.assertFalse(web.sessions.live())
+
+    def test_failed_lookup_distinguishes_logout_from_logind_failure(self):
+        settings = {"loginctl": "loginctl", "desktop_uid": os.getuid()}
+        failure = subprocess.CalledProcessError(1, "loginctl")
+        with patch.object(console.subprocess, "run", side_effect=[
+            failure, subprocess.CompletedProcess([], 0, b"[]"),
+            failure, subprocess.TimeoutExpired("loginctl", 2),
+        ]):
+            self.assertIs(console.local_session_active(settings, "fixture"), False)
+            self.assertIsNone(console.local_session_active(settings, "fixture"))
+
+    def test_launch_uses_a_user_service_and_the_session_socket(self):
+        credentials = {"url": "http://127.0.0.1:12345", "code": "a" * 32}
+        settings = {"desktop_uid": os.getuid(), "server": "/fixture/server", "systemd_run": "/bin/systemd-run"}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(console, "runtime_directory", return_value=Path(directory)), \
+                patch.object(console, "temporary_session", return_value="fixture"), \
+                patch.object(console, "pair_code", side_effect=[FileNotFoundError, credentials]) as pair, \
+                patch.object(console.subprocess, "run") as run, \
+                patch.dict(console.os.environ, {"WAYLAND_DISPLAY": "wayland-0"}):
+            self.assertEqual(console.launch("/fixture/settings", settings), credentials)
+        path = Path(directory) / "session-fixture.sock"
+        pair.assert_called_with(path)
+        command = run.call_args.args[0]
+        self.assertEqual(command[:5], ["/bin/systemd-run", "--user", "--quiet", "--collect", "--service-type=exec"])
+        self.assertIn("--setenv=WAYLAND_DISPLAY=wayland-0", command)
+        self.assertEqual(command[-6:], ["--", "/fixture/server", "/fixture/settings", "_serve", str(path), "fixture"])
+
+
 class ConsoleTests(unittest.TestCase):
     def setUp(self):
         self.web = self.enterContext(fixture())
@@ -149,6 +197,14 @@ class ConsoleTests(unittest.TestCase):
         with patch.object(console, "local_session_active", return_value=False):
             self.assertEqual(self.request("/api/action", {"action": "proxy.on"}, headers=token)[0], 401)
         self.assertEqual(self.request("/api/status", headers=token)[0], 401)
+
+    def test_session_check_failure_rejects_actions_without_revoking_token(self):
+        _, token = self.pair()
+        with patch.object(console, "local_session_active", return_value=None):
+            status, _, body = self.request("/api/action", {"action": "proxy.on"}, headers=token)
+        self.assertEqual(status, 503)
+        self.assertEqual(body["error"], "session-check-unavailable")
+        self.assertEqual(self.request("/api/status", headers=token)[0], 200)
 
     def test_new_pair_revokes_the_previous_code_and_token(self):
         sessions = console.Sessions()
@@ -409,7 +465,7 @@ class ConsoleTests(unittest.TestCase):
     def test_display_console_prints_pairing_and_opens_browser(self):
         credentials = {'url': 'http://127.0.0.1:12345', 'code': 'a' * 32}
         with patch.object(console, 'launch', return_value=credentials), \
-                patch.object(console.subprocess, 'Popen') as popen, \
+                patch.object(console, 'start_user_service') as start, \
                 patch.dict(console.os.environ, {'WAYLAND_DISPLAY': 'wayland-0'}, clear=False):
             output = io.StringIO()
             with redirect_stdout(output):
@@ -418,8 +474,8 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn(credentials['url'], output.getvalue())
         self.assertIn(credentials['code'], output.getvalue())
         self.assertIn('Pairing code:', output.getvalue())
-        popen.assert_called_once()
-        self.assertEqual(popen.call_args.args[0], ['/bin/xdg-open', credentials['url']])
+        start.assert_called_once_with({'browser': '/bin/xdg-open'}, 'mihomo-webui-browser',
+                                      ['/bin/xdg-open', credentials['url']], exit_type='cgroup')
 
 
 def main():

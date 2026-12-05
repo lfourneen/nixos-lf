@@ -98,12 +98,6 @@ let
     add rule inet lf_filter lf_guest_guard iifname ${nftIfaces guestIfaces} ip6 daddr != { ::1, ${local6}, ${join m.multicastV6} } counter drop
   '';
 
-  # Kill switch: everything leaving an uplink for a public destination must go
-  # through the proxy core or be dropped (fail closed). The core is exempted by
-  # matching socket+packet marks (`routing-mark`) and a root/core socket owner;
-  # unmarked root traffic is subject to the same drop/redirect as anything else.
-  proxyKillSwitch = true;
-
   # The core's mark (also pinned in the Mihomo merge template) and the one uid
   # kept out of the TCP redirect: gost dials only loopback, but a passthrough
   # relay must not dial itself. nft prints a mark as zero-padded lowercase hex
@@ -116,10 +110,10 @@ let
   # the core transport. This does not isolate a NET_ADMIN-capable core or root.
   # Conntrack ownership for ordinary host-initiated flows; distinct from guest
   # identities (0x47500000 + UID) and from routing/socket marks.
-  appConnmark = "0x4c460001";
-  directDnsConnmark = "0x4c460004";
-  tailnetServiceConnmark = "0x4c460005";
-  actorConnmark = "ct mark" + lib.optionalString config.my.proxy.coreNetns " & 0x7fffffff";
+  inherit (config.my.proxy.firewallMarks)
+    appConnmark sourceRecoveryConnmark directDnsConnmark tailnetServiceConnmark;
+  actorConnmark = "ct mark" + lib.optionalString config.my.proxy.coreNetns
+    " & ${toString config.my.proxy.connmarkIdentityMask}";
   
   # Loopback listeners owned by the core, DNS, relay and guest DNS services.
   # A process outside that trusted set that binds one of these can shadow the
@@ -234,8 +228,8 @@ let
 
   # Exemptions stay static so DNS/NTP keep working in direct mode; the drops and
   # the redirect are loaded only while Mihomo runs (see proxy/coordinator.nix).
-  killSwitchAccepts = lib.optionalString proxyKillSwitch (lib.concatMapStringsSep "\n" (rule:
-    lib.removeSuffix "accept" rule + policyGuard.acceptBeforeProxy) processDirectRules);
+  killSwitchAccepts = lib.concatMapStringsSep "\n" (rule:
+    lib.removeSuffix "accept" rule + policyGuard.acceptBeforeProxy) processDirectRules;
 
   hostDirectGuard = ''
     flush chain inet lf_filter lf_host_egress_guard
@@ -289,12 +283,13 @@ let
   # Fragment proxy-mode.service applies while Mihomo runs: LAN/multicast stay
   # link-local, and the tail also covers interfaces not pinned in network.links.
   fragments = import ./firewall/mode-fragments.nix {
-    inherit lib config proxyKillSwitch policyGuard hostDirectGuard guestGuard vmTproxy
+    inherit lib config policyGuard hostDirectGuard guestGuard vmTproxy
       tproxyPrerouting coreSocket m wired wireless tailscaleMark exempt4 exempt6
       tunDev join multicast4 guestPolicy vmTransparentProxyIfaces nftIfaces
       tproxyMark guestIfaces local4 local6 fakeIpNet timeNatReturn timeCidrs4
       timeCidrs6 coreMark redirectExemptUidSet redirectExempt4 redirectExempt6
-      port strictReplyRules actorConnmark appConnmark directDnsConnmark tunIpv4Address addRules guestReplyRules;
+      port strictReplyRules actorConnmark appConnmark sourceRecoveryConnmark directDnsConnmark
+      tunIpv4Address addRules guestReplyRules;
   };
   inherit (fragments) proxyModeRules blockedModeRules;
 
@@ -341,6 +336,7 @@ in
     ./identity
     ./time.nix
     ./dns/socket-guest.nix
+    ./firewall/marks.nix
     ./tailscale
     ./proxy/core-network.nix
   ];
@@ -852,21 +848,21 @@ in
         set source_recovery6 { type ifname . ipv6_addr . ipv6_addr . inet_service; flags timeout; timeout 60s; size 256; }
         chain lf_source_recovery_output {
           type filter hook output priority -199; policy accept;
-          meta mark 0x4c460003 meta mark set 0
+          meta mark ${sourceRecoveryConnmark} meta mark set 0
           ct direction original meta skuid . tcp dport { ${toString m.uids.mihomoFetch} . 443, ${toString m.uids.mihomoRecoveryDns} . ${toString port.dot} } jump lf_source_recovery_grant
           meta skuid ${toString m.uids.mihomoRecoveryDns} oifname != "lo" counter drop
-          ct mark 0x4c460003 counter drop
+          ct mark ${sourceRecoveryConnmark} counter drop
         }
         chain lf_source_recovery_grant {
-          meta oifname . ip saddr . ip daddr . tcp dport @source_recovery4 ct mark set 0x4c460003 meta mark set 0x4c460003 accept
-          meta oifname . ip6 saddr . ip6 daddr . tcp dport @source_recovery6 ct mark set 0x4c460003 meta mark set 0x4c460003 accept
+          meta oifname . ip saddr . ip daddr . tcp dport @source_recovery4 ct mark set ${sourceRecoveryConnmark} meta mark set ${sourceRecoveryConnmark} accept
+          meta oifname . ip6 saddr . ip6 daddr . tcp dport @source_recovery6 ct mark set ${sourceRecoveryConnmark} meta mark set ${sourceRecoveryConnmark} accept
         }
         chain lf_source_recovery_input {
           type filter hook input priority -5; policy accept;
-          meta mark 0x4c460003 meta mark set 0
-          ct direction reply ct mark 0x4c460003 ct protocol tcp meta iifname . ct original ip saddr . ct original ip daddr . ct original proto-dst @source_recovery4 meta mark set 0x4c460003 accept
-          ct direction reply ct mark 0x4c460003 ct protocol tcp meta iifname . ct original ip6 saddr . ct original ip6 daddr . ct original proto-dst @source_recovery6 meta mark set 0x4c460003 accept
-          ct mark 0x4c460003 counter drop
+          meta mark ${sourceRecoveryConnmark} meta mark set 0
+          ct direction reply ct mark ${sourceRecoveryConnmark} ct protocol tcp meta iifname . ct original ip saddr . ct original ip daddr . ct original proto-dst @source_recovery4 meta mark set ${sourceRecoveryConnmark} accept
+          ct direction reply ct mark ${sourceRecoveryConnmark} ct protocol tcp meta iifname . ct original ip6 saddr . ct original ip6 daddr . ct original proto-dst @source_recovery6 meta mark set ${sourceRecoveryConnmark} accept
+          ct mark ${sourceRecoveryConnmark} counter drop
         }
         ''}
         chain lf_lease_output { type filter hook output priority -197; policy accept; }
@@ -982,15 +978,10 @@ in
           ${lib.optionalString (tailscalePort != null) ''udp dport ${toString tailscalePort} jump lf_tailscale_ingress''}
           ct direction original meta l4proto { tcp, udp } iifname ${nftIfaces tailnetIfaces} jump lf_tailnet_services
           ct direction original meta l4proto { tcp, udp } iifname != ${nftIfaces tailnetIfaces} ct mark ${tailnetServiceConnmark} counter drop
-          ${lib.optionalString config.my.proxy.coreNetns ''iifname "${tunDev}" jump lf_core_input''}
-          # Mihomo TUN device: replies only. The core writes arbitrary
-          # bytes into this device, and every host-service accept below is
-          # scoped to a real ingress interface, so a blanket `iifname accept`
-          # was the one way a TUN packet could skip the ingress policy and
-          # land on a 0.0.0.0-bound listener (sshd, the DSH web GUI, libvirt).
-          # Host flows leave through the TUN and their reply is tracked, so
-          # conntrack covers every legitimate packet arriving here.
-          iifname "${tunDev}" ct state established,related accept
+          # The core veth guard gives a terminal verdict in both directions.
+          # A host-side TUN can accept tracked replies without a veth mark.
+          ${if config.my.proxy.coreNetns then ''iifname "${tunDev}" jump lf_core_input''
+            else ''iifname "${tunDev}" ct state established,related accept''}
           iifname ${nftIfaces restrictedGuestIfaces} jump lf_guest_host
           ct state established,related accept
           # TPROXY'd bridge traffic, if enabled.
@@ -1111,7 +1102,7 @@ in
         # DoH shares 443 and stays addressable (see docs/dns.md).
         chain lf_dns_egress_guard {
           type filter hook output priority -196; policy accept;
-          ${lib.optionalString config.my.proxy.runtimeRouting "meta mark 0x4c460003 ct mark 0x4c460003 accept"}
+          ${lib.optionalString config.my.proxy.runtimeRouting "meta mark ${sourceRecoveryConnmark} ct mark ${sourceRecoveryConnmark} accept"}
           ${lib.concatStringsSep "\n" (dotRules unboundUid "ct mark set ${directDnsConnmark} ")}
           ${lib.optionalString socketDns (lib.concatStringsSep "\n" (dotRules infrastructureUid ""))}
           ${coreSocket} meta l4proto { tcp, udp } th dport ${toString port.dot} accept

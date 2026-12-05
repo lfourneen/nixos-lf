@@ -7,10 +7,6 @@ let
   rules = pkgs.writeText "proxymode-rules.nft" config.my.proxy.proxyModeRules;
   blockedRules = pkgs.writeText "blockedmode-rules.nft" config.my.proxy.blockedModeRules;
   staticRules = pkgs.writeText "lf-static-rules.nft" config.networking.nftables.ruleset;
-  policyGuard = import ../firewall/policy-guard.nix {
-    inherit lib;
-    leaseEnabled = config.my.proxy.authorizationLeaseSeconds != null;
-  };
 
   # These unnamespaced names belonged to older generations, but can now belong
   # to other software. Only an explicit operator migration may delete them.
@@ -489,11 +485,6 @@ let
     # Guest/VM refusal lives in proxymode_forward (both fragments fill it); an
     # emptied chain would silently drop the refusal, so probe its content too.
     forward_loaded() { $NFT list chain inet lf_filter proxymode_forward 2>/dev/null | $GREP -q 'counter'; }
-    # Percent-encode a Mihomo name for a URL path: a group/node name is profile
-    # data and may contain '/', '?', '#', '%' or a space, any of which would
-    # otherwise make the request fail and be misread as a dead node.
-    urlenc() { printf '%s' "$1" | $JQ -sRr @uri; }
-
     # Anything that would still redirect or drop after a tear-down.
     rules_present() {
       guard_active && return 0
@@ -532,27 +523,6 @@ let
     }
     trap remove_rules_snapshot EXIT
 
-    # A silent teardown failure leaves the user offline with Mihomo closed, so every
-    # step is checked: absent tables are fine, a failed delete or flush is not.
-    rules_off() {
-      $NFT -f - <<'NFT_OFF'
-destroy table ip lf_proxymode_nat
-destroy table ip6 lf_proxymode_nat
-${policyGuard.reset}
-flush chain inet lf_filter proxymode_drops
-flush chain inet lf_filter proxymode_tail
-flush chain inet lf_filter proxymode_forward
-flush chain inet lf_filter lf_blocked_guard
-flush chain inet lf_filter lf_guest_guard
-flush chain inet lf_filter lf_host_egress_guard
-flush chain inet lf_filter lf_host_direct
-flush chain inet lf_filter lf_tailnet_guard
-flush set inet lf_filter dns_plaintext4
-${config.my.proxy.authorizationReset}
-${lib.optionalString (config.my.proxy.transparentGuestInterfaces != [ ]) "flush chain ip lf_mangle proxymode_tproxy"}
-NFT_OFF
-      $CORE_ROUTES routes-off
-    }
     # The fragments tear down and re-create their own NAT tables, so each is a
     # single atomic transaction.
     rules_on_proxy() { $NFT -f "$RULES" ${lib.optionalString config.my.proxy.runtimeRouting ''&& "$ROUTING" enforce proxy''}; }
@@ -779,16 +749,6 @@ NFT_OFF
         prearmed=1
       fi
 
-      # No fragment at all (proxyKillSwitch off): the host is unenforced direct.
-      if [ ! -s "$RULES" ]; then
-        rules_off
-        mode=direct; reason=""
-        publish_state
-        unlock_state
-        changed=1
-        return 0
-      fi
-
       local arp_before arp_after arp_ok=1
       if [ -n "''${ARP_SYNC:-}" ]; then arp_before=$("$ARP_SYNC" sync) || arp_ok=0; fi
 
@@ -801,11 +761,18 @@ NFT_OFF
         # no guard, no killswitch and no :33333 redirect while the gate decides.
         # The gate below then upgrades to proxy if the path is healthy.
         if ! rules_present; then
-          if rules_on_blocked; then
-            mode=blocked; reason="reload"; prearmed=1
-            publish_state
+          if ! load_complete blocked; then
+            mode=unenforced; reason=policy-repair-failed
+            publish_state observation
+            request_verify
             request_wake
+            unlock_state
+            changed=1
+            return 1
           fi
+          mode=blocked; reason=reload; prearmed=1
+          publish_state
+          request_wake
         fi
         decision_version=$(read_version)
         # tun_ok is 1 unless we require a TUN and it is not ready. In the plain
@@ -936,16 +903,15 @@ NFT_OFF
             if rules_on_blocked; then applied=1; fi
             ;;
           direct)
-            # Direct is the static policy, not "whatever is left after a
-            # teardown": `rules_off` flushes chains that also carry static
-            # rules (lf_host_egress_guard), so the verified document would
-            # never match. Reinstall the static text and compare it instead.
+            # Reinstall the full direct policy, including the static rules in
+            # chains that B or C replace, such as lf_host_egress_guard.
             if load_complete direct; then applied=1; fi
             ;;
         esac
         # Any apply (even a failed one) may have changed the kernel; the next
         # comparison must read it afresh instead of reusing the stale snapshot.
         forget_snapshot
+        if [ "$applied" = 1 ] && ! matches "$want"; then applied=0; fi
         if [ "$applied" = "1" ]; then
           mode="$want"; reason="$want_reason"
           if [ -n "$prev" ] && [ "$mode" != "$prev" ]; then
@@ -956,7 +922,7 @@ NFT_OFF
         else
           # Never record a mode that was not entered: `unenforced` is the state
           # for "Mihomo is on, enforcement is not loaded".
-          loud "could not apply the $want fragment; enforcement absent"
+          loud "could not verify the requested $want policy"
           mode=unenforced; reason="$want_reason"
         fi
         if [ "$applied" = 1 ]; then publish_state; else publish_state observation; fi
@@ -973,10 +939,18 @@ NFT_OFF
       # once under the same lock as the policy and operator generation.
       if [ "''${AUTHORIZATION_ENABLED:-0}" = 1 ] && [ "$mode" = proxy ] && [ "$proof_renew" = 1 ]; then
         if ! "$AUTHORIZATION" "$decision_version"; then
-          rules_on_blocked
+          applied=0
+          if rules_on_blocked; then applied=1; fi
           forget_snapshot
-          mode=blocked; reason=authorization-failed
-          publish_state
+          reason=authorization-failed
+          if [ "$applied" = 1 ] && matches blocked; then
+            mode=blocked
+            publish_state
+          else
+            mode=unenforced
+            publish_state observation
+            request_verify
+          fi
           request_wake
         fi
       fi
@@ -1099,6 +1073,17 @@ NFT_OFF
         unlock_state
         request_wake
         exit 0
+        ;;
+      --once)
+        woken=0
+        pass_verified=0
+        sync_pass && [ "$pass_verified" = 1 ]
+        exit $?
+        ;;
+      "") ;;
+      *)
+        log "unknown mode command: $1"
+        exit 2
         ;;
     esac
 

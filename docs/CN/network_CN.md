@@ -137,9 +137,15 @@ NAT 优先级决定了内核共享 destination-NAT hook 里的查表顺序，soc
 
 **C** 同时会切断已跟踪的宿主应用 TCP/UDP 连接回包，覆盖原生 TUN、fake-IP 和显式 SOCKS UDP：优先级 `-198` 的 output hook 会给尚无标记的普通应用连接打上 conntrack mark `0x4c460001`（受限访客用独立标记，root、核心和 Gost 传输连接排除在外），**C** 的 input 守卫则丢掉带标记的网络和固定代理入口回包。把拦截放在接收侧，能让存活的 SOCKS UDP association 在 **B** 恢复后继续收包。因为接收侧约束依赖这些 conntrack 标记，其他防火墙组件必须保留其含义（conntrack 最高位用来记录送入核心 `veth` 的连接，应用/访客身份检查会屏蔽并保留该位）。已经在 socket 队列里的数据不在此约束范围内，而 loopback IPC、本地 DNS、root/核心恢复和链路维护在 **C** 下照常可用。
 
+[`sourceRecoveryConnmark`](../../system/config/network/firewall/marks.nix)（`0x4c460003`）标识持有有效租约的已登记订阅源恢复连接。恢复 output 链核对下载器或恢复解析器的 UID 与租约地址元组，再设置 conntrack 和数据包两种标记。input 链根据连接的原始元组复查租约，再给回包设置数据包标记。C 守卫、B 租约到期时启用的对应规则和严格运行时路由都要求两种标记同时存在。来源租约到期后，恢复链也会切断已有的带标记连接。
+
+`my.proxy.coreLinkConnmarkBit` 默认是 `0x80000000`。核心链路追加该位时保留连接身份，应用和 socket 访客的守卫使用派生的 `connmarkIdentityMask`（默认 `0x7fffffff`）。配置会拒绝与已分配标记重叠的位。改动该位时应在开机时生效，使所有 conntrack 记录使用同一套分配。
+
 ### 加载与恢复
 
 [bootstrap.nix](../../system/config/network/firewall/bootstrap.nix) 会在 NetworkManager 或 `dhcpcd` 启动前就装好入站、转发和 DNS 防护，哪怕首次完整装载失败也会留着这道基线。静态规则发生漂移时会触发完整修复——直连意图回到 **A**，代理意图先回 **C** 再跑健康检查，修复失败则报 `unenforced`。在代理意图下，`inet lf_policy_guard` 会逐包检查是否经过了必要的主策略链；只要主表或这些链丢了，哪怕旧 **B** 租约还没到期，新建和已有流量也会立刻被切断。
+
+协调器发布模式变化前会核对已装载的宿主规则，并在启用运行时路由时复查 `lf_routing`。**B** 授权续签失败时，先验证 **C** 规则再报告 `blocked`。若回退失败，则报告 `unenforced`，并请求验证。
 
 协调器和验证器会在仅 root 可进的运行目录里抓取完整 `nftables` 规则集，比对完就删掉快照；桌面诊断只读取公开的模式、验证结论和计数摘要。停掉 `nftables.service` 不会卸掉规则，restart/reload 负责重新协调，千万别跑 `nft flush ruleset`，那会把核心自己的表也一并冲掉。具体验证与恢复操作见[操作与诊断](operations_CN.md)。
 

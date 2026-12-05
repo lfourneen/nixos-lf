@@ -159,6 +159,7 @@ python3 tests/deployment/test_deployment.py scripts/push-to-dir.sh
 | `proxy-regressions` | 健康、状态、规则、DNS 租约、有界客户端 DNS 重试、预算及监督器 |
 | `proxy-profile` | 受管 DNS、TUN 与策略变体 |
 | `proxy-routing` | 本次启动的不可变选择、完整证明与 epoch 绑定、准备失败、清理后的状态及真实 DNS 截止/回退拒绝 |
+| `proxy-connmarks` | 编译后的 A/B/C 与运行时路由标记命名、订阅源恢复标记匹配、veth 标记冲突断言及从 hook 到非空链的可达性 |
 | `proxy-routing-vm` | 登记来源与生产命名空间：双向子模式切换、原始规则恢复、物理对端仅节点外发、真实 DNS/来源刷新、旧回复、访客拒绝、幂等、并发选择、off/on、重启及内核到期撤权 |
 | `proxy-routing-recovery-vm` | C 中应用缓存候选、DNS 与 HTTP 叶子轮换，以及回到 A 后结束旧路由代次 |
 | `proxy-single-egress-vm` | 两个可控出口：`rules` 独立选组复现、固定叶子的双栈 TCP/UDP 与 DNS 观测、实际 Firefox 和严格入口、UDP 不支持/故障、旧流、并发刷新、上行/节点故障，以及路由与租约回归 |
