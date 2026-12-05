@@ -409,6 +409,9 @@ class RoutingTests(unittest.TestCase):
                 (4, '1.1.1.1', 'tcp', 443), (4, '1.1.1.1', 'udp', 443),
                 (6, '2606:4700:4700::1111', 'tcp', 443)])
             self.assertEqual(routing.endpoints(self.settings, dict(routing_policy_digest='other')), [])
+            profile.write_text(json.dumps(dict(proxies=[dict(node, type='anytls', udp=True)])))
+            self.assertEqual(routing.endpoints(self.settings, record), [
+                (4, '1.1.1.1', 'tcp', 443), (6, '2606:4700:4700::1111', 'tcp', 443)])
             node['lf-node-alternates'] = ['169.254.169.254']
             profile.write_text(json.dumps(dict(proxies=[node])))
             with self.assertRaises(ValueError):

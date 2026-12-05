@@ -22,7 +22,7 @@
 | `lazy` | 布尔值 |
 | `expected-status` | HTTP 状态表达式 |
 
-不支持 `load-balance`、动态 filter、`rule-providers` 以及 provider filter/override。受控来源要求节点的数据通道必须受保护：HTTP 和 SOCKS5 须启用认证 TLS 且仅限 TCP（SOCKS5 的 TLS 保护 TCP 上的 association 协商，原生 UDP 数据报仍是明文）；Shadowsocks 须用允许的 AEAD 算法和共享密钥；VMess 须用认证 TLS 或 VMess AEAD（`alterId: 0`、允许的算法及有效 UUID）；VLESS 须在受支持传输上用认证 TLS；Trojan、Hysteria2、TUIC 和 AnyTLS 使用各自受支持的认证传输。渲染器会剔除不受支持的变体，若删完后没有可用节点或破坏了必要路由/分组就拒绝候选；受管核心也会独立复核实际应用的配置（包括恢复出来的快照）。AnyTLS 只参与 `Rule` 路由，不列入固定出口候选（单叶子校验器保持原有协议清单）。需要靠 DNS 查 ECH 配置的节点也会排除在 `lf-remote`、受管 DNS 组 `lf-dns` 和固定出口候选之外，免得 DNS 传输叶子拨号时循环解析——它们在订阅分组里仍可使用，内联了 `ech-opts.config` 的节点也可以进受管组。
+不支持 `load-balance`、动态 filter、`rule-providers` 以及 provider filter/override。受控来源要求节点的数据通道必须受保护：HTTP 和 SOCKS5 须启用认证 TLS 且仅限 TCP（SOCKS5 的 TLS 保护 TCP 上的 association 协商，原生 UDP 数据报仍是明文）；Shadowsocks 须用允许的 AEAD 算法和共享密钥；VMess 须用认证 TLS 或 VMess AEAD（`alterId: 0`、允许的算法及有效 UUID）；VLESS 须在受支持传输上用认证 TLS；Trojan、Hysteria2、TUIC 和 AnyTLS 使用各自受支持的认证传输。渲染器会剔除不受支持的变体，若删完后没有可用节点或破坏了必要路由/分组就拒绝候选；受管核心也会独立复核实际应用的配置（包括恢复出来的快照）。AnyTLS 参与 `Rule` 路由，只有节点声明 `udp: true` 才能成为固定出口。AnyTLS 通过 TCP/TLS 连接转发应用的 UDP，宿主传输策略只允许通过 TCP 连接该节点。需要靠 DNS 查 ECH 配置的节点也会排除在 `lf-remote`、受管 DNS 组 `lf-dns` 和固定出口候选之外，免得 DNS 传输叶子拨号时循环解析——它们在订阅分组里仍可使用，内联了 `ech-opts.config` 的节点也可以进受管组。
 
 私有 manifest 会记下来源 ID、版本、响应摘要、转换器、策略、生成的 YAML、丢弃节点数和 geodata，并一起算进快照摘要。登记、候选和批准保存在 root 私有的 `/var/lib/mihomo-source/sources/<id>` 下，由共享 `source.lock` 保护原子的 `selected` 指针（旧的单来源状态会在下次 broker 操作时自动迁过来）。
 

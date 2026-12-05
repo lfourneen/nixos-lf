@@ -218,6 +218,13 @@ func lfValidateSingleEgress(raw *RawConfig) error {
 	}
 	switch node["type"] {
 	case "ss", "vmess", "vless", "trojan", "hysteria2", "tuic", "http", "socks5":
+	case "anytls":
+		// AnyTLS defaults to TCP-only in Mihomo; the fixed exit carries
+		// native UDP, so require an explicit UDP declaration.
+		udp, _ := node["udp"].(bool)
+		if !udp {
+			return refuse()
+		}
 	default:
 		return refuse()
 	}

@@ -326,8 +326,11 @@ def egress_nodes(document, tunnel=None, require_protected=False):
         visited.add(name)
         if name in nodes:
             node = nodes[name]
-            if node.get('type') in ('ss', 'vmess', 'vless', 'trojan', 'hysteria2', 'tuic', 'http', 'socks5') \
-                    and not ech_lookup(node) and (not require_protected or tunnel or protected_transport(node)):
+            kind = node.get('type')
+            # AnyTLS needs an explicit declaration to accept application UDP.
+            if kind in ('ss', 'vmess', 'vless', 'trojan', 'hysteria2', 'tuic', 'http', 'socks5', 'anytls') \
+                    and (kind != 'anytls' or node.get('udp') is True) and not ech_lookup(node) \
+                    and (not require_protected or tunnel or protected_transport(node)):
                 result.append(node)
         elif name in groups:
             for child in groups[name]['proxies']:

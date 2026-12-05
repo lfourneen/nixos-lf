@@ -311,7 +311,13 @@ def endpoints(settings, record):
         alternates = node.get('lf-node-alternates', [])
         if not isinstance(alternates, list) or len(alternates) > 2 or type(port) is not int or not 1 <= port <= 65535:
             raise ValueError('invalid pinned outer transport')
-        protocols = ('udp',) if node['type'] in ('tuic', 'hysteria2') else ('tcp', 'udp')
+        if node['type'] == 'anytls':
+            # Even application UDP is carried over the AnyTLS TCP connection.
+            protocols = ('tcp',)
+        elif node['type'] in ('tuic', 'hysteria2'):
+            protocols = ('udp',)
+        else:
+            protocols = ('tcp', 'udp')
         for index, value in enumerate([node['server'], *alternates]):
             address = ipaddress.ip_address(value)
             if not address.is_global or address.is_multicast or getattr(address, 'scope_id', None):

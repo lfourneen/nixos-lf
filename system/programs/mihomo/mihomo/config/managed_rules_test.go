@@ -63,6 +63,7 @@ func TestLFManagedSingleEgressRejectsAlternateGraphs(t *testing.T) {
 	for _, mutate := range []func(*RawConfig){
 		func(r *RawConfig) { r.Proxy = append(r.Proxy, r.Proxy[0]) },
 		func(r *RawConfig) { r.Proxy[0]["type"] = "direct" },
+		func(r *RawConfig) { r.Proxy[0]["type"] = "anytls" },
 		func(r *RawConfig) { r.Proxy[0]["dialer-proxy"] = "other" },
 		func(r *RawConfig) { r.Proxy[0]["server"] = "node.example" },
 		func(r *RawConfig) { r.ProxyGroup[0]["type"] = "fallback" },
@@ -75,5 +76,40 @@ func TestLFManagedSingleEgressRejectsAlternateGraphs(t *testing.T) {
 		if lfValidateSingleEgress(raw) == nil {
 			t.Fatal("accepted an alternate egress graph")
 		}
+	}
+}
+
+func TestLFManagedSingleEgressAnyTLSRequiresUDP(t *testing.T) {
+	valid := func(udp any) *RawConfig {
+		node := map[string]any{
+			"name": "anytls", "type": "anytls", "server": "1.1.1.1", "port": 443,
+			"password": "fixture",
+		}
+		if udp != nil {
+			node["udp"] = udp
+		}
+		return &RawConfig{
+			LFPrivateTargets: map[string]any{"proxy-only": true, "single-egress": true},
+			Proxy:            []map[string]any{node},
+			ProxyGroup:       []map[string]any{{"name": "lf-remote", "type": "select", "proxies": []string{"anytls"}}},
+			Rule:             []string{"IN-NAME,lf-strict,lf-remote", "MATCH,lf-remote"},
+		}
+	}
+	if err := lfValidateSingleEgress(valid(true)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		udp  any
+	}{
+		{"missing", nil},
+		{"false", false},
+		{"string", "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if lfValidateSingleEgress(valid(tc.udp)) == nil {
+				t.Fatal("accepted AnyTLS fixed egress without a UDP declaration")
+			}
+		})
 	}
 }

@@ -454,6 +454,23 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(out['proxies'][0]['servername'], 'any.example')
         self.assertEqual(out['proxies'][0]['sni'], 'any.example')
 
+    def test_fixed_egress_accepts_anytls_only_with_udp(self):
+        node = {'name': 'a', 'type': 'anytls', 'server': '203.0.113.10', 'port': 443,
+                'password': 'test-only', 'udp': True}
+        tcp_only = dict(node, name='tcp-only', udp=False)
+        document = dict(DOC, proxies=[node, tcp_only],
+                        **{'proxy-groups': [{'name': 'P', 'type': 'select',
+                                             'proxies': ['a', 'tcp-only']}]})
+        self.assertEqual([entry['name'] for entry in
+                          w.egress_nodes(document, require_protected=True)], ['a'])
+        policy = {'lf-private-targets': {'proxy-only': True, 'single-egress': True,
+                                        'require-protected-node-transport': True}}
+        selected = w.node_identity(node)
+        out = w.load(w.render(document, {}, policy, egress_id=selected))
+        self.assertEqual(out['proxies'], [node])
+        with self.assertRaisesRegex(w.Refused, 'selected egress unavailable'):
+            w.render(document, {}, policy, egress_id=w.node_identity(tcp_only))
+
     def test_unchecked_tls_nodes_are_removed_from_opted_in_sources_before_pinning(self):
         insecure = dict(NODE, name='insecure', **{'skip-cert-verify': True})
         nested = dict(NODE, name='nested', **{'tls-opts': {'skip_cert_verify': True}})
