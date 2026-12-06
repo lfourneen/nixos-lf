@@ -315,7 +315,7 @@ let
     };
     widget = {
       battery = { anchor = true; capsule = true; display_mode = "graphic"; };
-      bluetooth = { anchor = true; capsule = true; show_label = true; };
+      bluetooth = { anchor = true; capsule = true; show_label = false; };
       brightness = { anchor = true; capsule = true; };
       clipboard = { anchor = true; capsule = true; };
       clock = { anchor = false; capsule = true; format = "{:%Y-%m-%d %H:%M %a}"; };
