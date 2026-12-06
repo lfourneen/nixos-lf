@@ -26,10 +26,10 @@
       "recipe": "e02d7c3ac191f72aac78d816c76583d92ccab499dd1de279965ad6cf241e9b36"
     },
     "firefox": {
-      "version": "161.0",
-      "source": "d456b1cb9d514f5be90ec9b4104dc5545dfc3a4a8626e2d862fdc60b6e8c769abfb37045ffc7abd1f8afcdef4eecba67f7ab367d8496fbae374626abd756631d",
+      "version": "161.0.1",
+      "source": "c0bef1c2784d2b735dd699146410db0a236a0ce8d7ae3da67bbed23b513454fd08c4354ce9c679101416461b3fc387fc5da3f2d7f9b7a485995025c391e508e7",
       "dependencies": null,
-      "recipe": "a1b75ae3646bab91a7b0ccba912be85f02daaf7b6a8733d85ee2254ba559d59d"
+      "recipe": "e6b7164cb52eb9dbf1e23e027719e7f49105777cafd9ba84ecc57561d40e4c1a"
     },
     "gost": {
       "version": "3.3.3",

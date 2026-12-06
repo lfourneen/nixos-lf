@@ -27,7 +27,7 @@
       "pins": [],
       "flake": {
         "input": "nixpkgs",
-        "rev": "3fa8acbc070dd90e4fca0ddf94ed5d7a891c889b"
+        "rev": "dd3cfcafd3168dacca0c76edcb40f60247041ade"
       }
     },
     {
@@ -65,7 +65,7 @@
       "pins": [],
       "flake": {
         "input": "home-manager",
-        "rev": "475da2fb56cd614867ca5609822d0423463df245"
+        "rev": "5c6bfac978daf0f4a5654229381c03e61343229e"
       }
     },
     {
@@ -84,7 +84,7 @@
       "pins": [],
       "flake": {
         "input": "llm-agents",
-        "rev": "557a17f7b72887c309f03487a8085bbf349127ba"
+        "rev": "08b7e31f36a9e1edbbe03075e53bf384193cb41d"
       }
     },
     {
@@ -103,7 +103,7 @@
       "pins": [],
       "flake": {
         "input": "noctalia",
-        "rev": "08c4d509483e66b83da15a3db511307bb5b8ffad"
+        "rev": "b27a87ee491c0fb660bb8b4ffaf8d44f6a6832b9"
       }
     },
     {
@@ -198,7 +198,7 @@
       "pins": [],
       "flake": {
         "input": "sops-nix",
-        "rev": "d5abe5e53200ad48254e8e6bd95e6cef94e66577"
+        "rev": "d797e27c9d03344ffafabb8552549441517b04df"
       }
     },
     {
@@ -671,5 +671,5 @@
       "network_ref": "browser-isolation"
     }
   ],
-  "lock_graph_sha256": "db4312990c0e0991813321669a56724cc7995628ae35f901735e83834f618f1d"
+  "lock_graph_sha256": "8e4a599661fdc109b4024345bcfa5edceeae80b844f75726ac08161aeb26382c"
 }
