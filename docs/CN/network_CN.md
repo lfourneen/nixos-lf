@@ -155,6 +155,8 @@ NAT 优先级决定了内核共享 destination-NAT hook 里的查表顺序，soc
 
 Wi-Fi `wlo1` 归 NetworkManager 管，按稳定的 PCI 路径匹配。扫描用随机 MAC，连接默认用 `stable-ssid`，配合持久化的 NetworkManager 状态和 `machine-id`，跨根回滚也能保持这个 MAC 身份不变（profile 显式设置优先于默认值）。按 profile 协调 MAC/DHCP/IPv6 迁移、有线选项、持久状态和重新授权见[链路身份](identity_CN.md)，可信网关、应答范围和链路隔离见 [IPv4 ARP 防护](identity_CN.md#ipv4-arp-防护)。
 
+NetworkManager 在每个 profile 中保存默认路由设置。`ipv4.never-default` 和 `ipv6.never-default` 分别禁止安装对应协议族的默认路由。启用其中一项后，Wi-Fi 仍可关联并取得地址。需要该 profile 作为唯一上行提供 IPv4 和 IPv6 互联网连接时，将两项都设为 `no`。
+
 Tailscale 不会自动接受 DNS、子网路由或出口节点，只给当前已认证 tailnet 的 MagicDNS 后缀配条件 DNS 路由。宿主入站默认只放行 Sunshine 串流（TCP 47984/47989/48010 和 UDP 47998/47999/48000/48002/48010），Sunshine 随图形会话启动，管理界面仅本机可访并关闭 UPnP，用法见[远程桌面操作](operations_CN.md#远程桌面)。
 
 Avahi 只在 loopback、tailnet 和显式开启的 AP 上广播，外网 Wi-Fi 客户端不发布。本配置没有导入 `sshd` 模块，单靠防火墙放行端口也不会自己起一个 SSH 监听。[time.nix](../../system/config/network/time.nix) 为 Chrony 配了认证 NTS（UDP 123、NTS-KE TCP 4460），靠 RTC/drift 恢复提供离线时间下限，保持证书时间校验且不设明文时间回退。[hardening.nix](../../system/config/network/hardening.nix) 提供了共享 sysctl、redirect/source-route 和内核模块限制，Nix daemon 的 `trusted-users` 也只留了 root。

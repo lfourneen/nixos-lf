@@ -227,12 +227,21 @@ def main():
     for interface in settings["interfaces"]:
         result["interfaces"][interface] = {
             "link": command([settings["ip"], "-j", "-s", "link", "show", "dev", interface]),
+            "addresses": command([settings["ip"], "-j", "address", "show", "dev", interface]),
             "qdisc": command([settings["tc"], "-s", "-j", "qdisc", "show", "dev", interface]),
             "driver": command([settings["ethtool"], "-i", interface]),
             "offloads": command([settings["ethtool"], "-k", interface]),
             "queues": command([settings["ethtool"], "-l", interface]),
             "statistics": command([settings["ethtool"], "-S", interface]),
         }
+    result["routes"] = {
+        "ipv4": command([settings["ip"], "-j", "-4", "route", "show", "table", "all"]),
+        "ipv6": command([settings["ip"], "-j", "-6", "route", "show", "table", "all"]),
+        "rules": {
+            "ipv4": command([settings["ip"], "-j", "-4", "rule", "show"]),
+            "ipv6": command([settings["ip"], "-j", "-6", "rule", "show"]),
+        },
+    }
     for name, path in {"policy": "/run/proxy-mode/state.json", "health": "/run/proxy-mode/health.json",
                        "heartbeat": "/run/proxy-mode/heartbeat.json", "dns": "/run/dns-upstream/state.json",
                        "verification": "/run/netsec/state.json", "relay": "/run/gost-relay/state.json",

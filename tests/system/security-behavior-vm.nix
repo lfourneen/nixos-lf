@@ -57,10 +57,14 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     start_all()
     machine.wait_for_unit("multi-user.target")
+    assert machine.succeed("systemctl show -p RuntimeMaxUSec --value systemd-coredump@probe.service").strip() == "30s"
     machine.succeed("systemctl start bind-probe.service")
     machine.succeed("systemctl restart bind-probe.service")
     machine.fail("systemd-run --wait --unit=synthetic-crash --property=LimitCORE=infinity ${crash}")
-    machine.wait_until_succeeds("journalctl -b -t systemd-coredump --no-pager | grep synthetic-crash")
+    machine.wait_until_succeeds(
+        "journalctl -b -t systemd-coredump COREDUMP_UNIT=synthetic-crash.service --no-pager -o cat | grep -q .",
+        timeout=30,
+    )
     machine.succeed("test -z \"$(find /var/lib/systemd/coredump -type f -print -quit)\"")
     machine.fail("journalctl -b --no-pager -o cat | grep -F SYNTHETIC_PRIVATE_MEMORY_7a4c91")
   '';

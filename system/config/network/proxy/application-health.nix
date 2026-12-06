@@ -21,6 +21,11 @@ let
     inherit url host;
   });
   runProbe = "${lib.getExe pkgs.python3} ${./application_health.py} ${settings}";
+  # Mihomo and guest policy tables can retain default routes without an uplink.
+  hasUplink = pkgs.writeShellScript "proxy-application-has-uplink" ''
+    ${pkgs.iproute2}/bin/ip -4 route show table main type unicast default | ${pkgs.gnugrep}/bin/grep -q . ||
+      ${pkgs.iproute2}/bin/ip -6 route show table main type unicast default | ${pkgs.gnugrep}/bin/grep -q .
+  '';
 
 in
 {
@@ -46,6 +51,7 @@ in
       serviceConfig = {
         Type = "oneshot";
         ExecStart = runProbe;
+        ExecCondition = hasUplink;
         RuntimeDirectory = "proxy-application-health";
         RuntimeDirectoryPreserve = true;
         TimeoutStartSec = 15;
