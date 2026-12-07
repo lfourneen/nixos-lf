@@ -8,12 +8,12 @@ let
   frontDir = "${desktopRuntime}/mihomo";
   coreSocket = "/run/mihomo-core/core/mihomo.sock";
 
+  observerService = "mihomo-network-observer.service";
   topologyServices = [
-    "mihomo-core-network.service" "mihomo-network-observer.service"
+    "mihomo-core-network.service"
     "mihomo-core-loopback.service" "mihomo-core-localhost.service"
   ];
 
-  prerequisites = topologyServices;
   stageTool = "${./mihomo-stage.py}";
   stage = "${pkgs.python3}/bin/python3 ${stageTool}";
 
@@ -38,8 +38,10 @@ in
 
   systemd.services.mihomo = {
     description = "Managed Mihomo proxy";
-    requires = prerequisites;
-    after = [ "proxy-mode.service" ] ++ prerequisites;
+    requires = topologyServices;
+    # The observer can restart independently while the kernel lease is active.
+    wants = [ observerService ];
+    after = [ "proxy-mode.service" observerService ] ++ topologyServices;
     bindsTo = [ "mihomo-core-network.service" ];
 
     # The coordinator starts the unit after installing Mode C and granting a

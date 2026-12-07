@@ -86,6 +86,7 @@ in
         mode="closed"          # closed = nothing listening; proxy = chained to mihomo
         proxy_pid=""
         listen_fail=0
+        relay_version=-1
 
         # The nat redirect excludes this uid so a passthrough relay cannot dial itself;
         # a drifted runtime uid would silently widen that exclusion.
@@ -119,10 +120,12 @@ in
         # State-file contract: one mode word plus a newline, rewritten every round
         # (so its mtime only proves the supervisor is alive); `proxy-status` reads it.
         write_state() {
+          local listeners_ok=false
+          if [ "$1" != closed ] && [ "$listen_fail" = 0 ]; then listeners_ok=true; fi
           read -r monotonic _ < /proc/uptime
-          version=$(${pkgs.jq}/bin/jq -r '.policy_version // .version // -1' /run/proxy-mode/state.json 2>/dev/null || echo -1)
-          ${pkgs.jq}/bin/jq -n --arg mode "$1" --argjson now "$monotonic" --argjson version "$version" \
-            '{mode:$mode,policy_version:$version,monotonic_seconds:$now}' > /run/gost-relay/state.json.$$
+          ${pkgs.jq}/bin/jq -n --arg mode "$1" --argjson now "$monotonic" --argjson version "$2" \
+            --argjson listeners "$listeners_ok" \
+            '{mode:$mode,policy_version:$version,monotonic_seconds:$now,listeners_ok:$listeners}' > /run/gost-relay/state.json.$$
           mv -f /run/gost-relay/state.json.$$ /run/gost-relay/state.json
           printf '%s\n' "$1" > /run/gost-relay/status.$$
           mv -f /run/gost-relay/status.$$ /run/gost-relay/status
@@ -216,6 +219,7 @@ in
             stop_current
             return 1
           fi
+          listen_fail=0
         }
 
         cleanup() {
@@ -226,7 +230,7 @@ in
         trap cleanup TERM INT
 
         # Nothing is served until the first round decides between proxy and passthrough.
-        write_state closed
+        write_state closed -1
 
         while true; do
           woken=0
@@ -268,7 +272,9 @@ in
           # Only an explicit `direct` status is a passthrough. Every other value
           # -- including `unenforced` and an unreadable/absent file -- means
           # enforcement is missing, so offer nothing rather than a bare relay.
-          status="$(${pkgs.jq}/bin/jq -r '.mode // "unknown"' /run/proxy-mode/state.json 2>/dev/null || true)"
+          read -r status policy_version < <(${pkgs.jq}/bin/jq -r \
+            '[.mode // "unknown", .policy_version // .version // -1] | @tsv' /run/proxy-mode/state.json 2>/dev/null)
+          policy_version="''${policy_version:--1}"
           want="closed"
           [ "$status" = "direct" ] && want="direct"
 
@@ -278,6 +284,9 @@ in
             # publishing proxy. Do not impose a second site's warm-up outage.
             if core_up; then
               core_e2e=1; want="proxy"
+            elif [ "$?" = 2 ] && [ "$mode" = proxy ] && [ "$relay_version" = "$policy_version" ] &&
+                 ${config.my.proxy.authorizationCommand} --existing-observer-lease "$policy_version"; then
+              want="proxy"
             fi
           fi
 
@@ -316,7 +325,8 @@ in
             esac
           fi
 
-          write_state "$mode"
+          write_state "$mode" "$policy_version"
+          relay_version="$policy_version"
           if [ "$changed" = 1 ]; then
             interval=$MIN
           elif [ "$interval" -lt "$MAX" ]; then

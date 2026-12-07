@@ -6,6 +6,7 @@ let
   strictPrivacy = true;
   compat = config.my.firefox.videoSiteCompat;
   transparent = config.my.firefox.networkPath == "transparent";
+  recoveryBypass = lib.optionalString (!requireProxy && !transparent) "127.0.0.0/8, ::1";
   profile = "${config.programs.firefox.configPath}/lfour";
   dailyDownloads = "${config.home.homeDirectory}/Downloads";
   identityDownloads = "${dailyDownloads}/identity";
@@ -161,6 +162,7 @@ let
   # Per-domain Windows UA overrides rely on RFP to stay scoped to those hosts.
   dailyStrict = windowsDomains != [ ];
   dailyPrefs = sharedPrefs // {
+    "network.proxy.no_proxies_on" = recoveryBypass;
     # Daily browsing keeps tracking protection and HTTPS-only, but avoids the
     # compatibility costs of the identity browser's anti-fingerprinting mode.
     "privacy.fingerprintingProtection" = dailyStrict;
@@ -230,7 +232,7 @@ let
       HTTPProxy = relay;
       SSLProxy = relay;
       UseHTTPProxyForAllProtocols = true;
-      Passthrough = "";
+      Passthrough = recoveryBypass;
     };
 
     DNSOverHTTPS = {

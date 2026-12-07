@@ -1206,22 +1206,25 @@ class Probe:
                 pass
         def listeners():
             try:
-                result = subprocess.run([self.settings['listener_check'], 'core', 'dns'],
+                groups = ['core'] + (['real-dns'] if self.settings.get('real_dns_port') else [])
+                result = subprocess.run([self.settings['listener_check'], *groups],
                                         capture_output=True, timeout=self.remaining(4.5), check=False)
             except (OSError, subprocess.SubprocessError):
-                raise ProbeFailure('obs', 'listener observation unavailable') from None
+                return False
             if result.returncode == 1:
                 raise ProbeFailure('config', 'managed TCP/UDP listener identity mismatch') from None
-            if result.returncode:
-                raise ProbeFailure('obs', 'listener observation unavailable')
+            if result.returncode not in (0, 2):
+                raise ProbeFailure('config', 'listener check terminated unexpectedly')
+            return result.returncode == 0
         self.diagnostics['listener_ok'] = False
-        self.timed('listeners', listeners)
-        self.diagnostics['listener_ok'] = True
+        self.diagnostics['listener_ok'] = self.timed('listeners', listeners)
         self.diagnostics['config_ok'] = False
         initial = self.initial_config(fast)
         self.core_mode = initial.get('mode', 'unknown')
         fingerprint = self.timed("config", lambda: check_config(initial, self.settings))
         self.diagnostics['config_ok'] = True
+        if not self.diagnostics['listener_ok']:
+            raise ProbeFailure('observer-unavailable', 'listener observation unavailable')
         if not fast and self.routing.get('egress_requested'):
             graph = self.api('/proxies')['proxies']
             selected = graph['lf-remote']['now']
@@ -1313,7 +1316,7 @@ def main():
     if os.geteuid() == 0 and not fast and result.get('reason') != 'interrupted':
         classification = result.get('reason')
         if classification not in ('node', 'application', 'tun', 'dns', 'config', 'route', 'obs', 'rules-degraded',
-                                  'controller-unavailable', 'direct-mode', 'no-tun', 'core-gone'):
+                                  'controller-unavailable', 'observer-unavailable', 'direct-mode', 'no-tun', 'core-gone'):
             classification = 'obs'
         if not result['ok']:
             stages = ' -> '.join(probe.failure_stages) or 'unknown'

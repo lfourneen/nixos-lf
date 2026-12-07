@@ -9,7 +9,7 @@ let
     maxAge = p.stateMaxAgeSeconds;
     verificationMaxAge = p.verificationMaxAgeSeconds;
     sourceAddress = if p.coreNetns then p.coreTopology.host4 else "127.0.0.1";
-    observer = if p.coreNetns then p.coreTopology.observer else null;
+    observer = if p.coreNetns then p.coreTopology.strictObserver else null;
     observerModule = ../../../config/network/proxy/core_network.py;
   });
 

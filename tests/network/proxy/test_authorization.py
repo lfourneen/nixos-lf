@@ -169,6 +169,41 @@ class AuthorizationTests(unittest.TestCase):
         self.assertFalse(self.transactions)
         self.assertEqual(json.loads((self.state / 'authorization.json').read_text()), lease)
 
+    def test_observer_outage_requires_the_same_running_core_and_snapshot(self):
+        self.write('state.json', dict(mode='proxy', policy_version=8, authorization_lease_seconds=60))
+        self.write('health.json', dict(self.proof, core_stamp='123'))
+        (self.state / 'authorized-config').write_text('digest\n')
+        self.write('source.json', dict(boot_id='boot', snapshot='digest'))
+        self.grant()
+        record = (self.state / 'authorization.json').read_bytes()
+
+        for public_snapshot in (False, True):
+            def active(now=159.9, stamp='123', version=8):
+                return authorization.lease_active(self.root, now=now, core_stamp=stamp, version=version,
+                                                  public_snapshot=public_snapshot)
+
+            self.assertTrue(active())
+            self.assertFalse(active(now=160))
+            self.assertFalse(active(stamp='124'))
+            self.assertFalse(active(stamp=''))
+            self.assertFalse(active(version=9))
+            alarm = self.root / 'netsec/failed'
+            alarm.parent.mkdir(exist_ok=True)
+            alarm.touch()
+            self.assertFalse(active())
+            alarm.unlink()
+            (self.state / 'authorization-epoch').write_text('1\n')
+            self.assertFalse(active())
+            (self.state / 'authorization-epoch').unlink()
+
+        (self.state / 'config-digest').write_text('other\n')
+        self.assertFalse(authorization.lease_active(self.root, now=159.9, core_stamp='123', version=8))
+        self.write('source.json', dict(boot_id='boot', snapshot='other'))
+        self.assertFalse(authorization.lease_active(self.root, now=159.9, core_stamp='123', version=8,
+                                                    public_snapshot=True))
+        self.assertEqual((self.state / 'authorization.json').read_bytes(), record)
+        self.assertEqual(len(self.transactions), 1)
+
     def test_routing_epoch_and_policy_digest_cannot_reuse_an_old_full_proof(self):
         binding = dict(routing_requested='proxy-only', routing_applied='proxy-only',
                        routing_phase='ready', routing_epoch=4, routing_policy_digest='a' * 64,

@@ -92,6 +92,8 @@ my.proxy.dnsEncryption = "strict";
 
 在 **B** 等待 DNS 确认（`proxy-priming`）或探测失败（`degraded-proxy`）期间，普通解析器会继续把公网查询送往选定的核心路径（受管路径不可用时新查询可能失败），切进 **B** 时也会切断 **A** 的应用 Unbound（1055）还没跑完的 DoT 和 loopback 回包。
 
+公共 DNS 核对自己的监听身份、broker 状态和上游，并独立于访客解析器发布就绪状态。`resolved` 的条件解析异步协调，MagicDNS 状态查询较慢时也可以在公共 DNS 切换模式期间重试。条件解析仍使用按链路授权且有截止时间的防火墙规则。 [就绪状态与诊断](operations_CN.md#状态与定位)
+
 负责订阅和 provider 主机名、节点端点固定以及受限 socket 后端查询的真实地址过滤解析器监听在 1056 端口（开启运行时切换时走 1062 的基础设施网关）。`rules` 和 **A** 用 1061 上的专用宿主 Unbound（自带独立 DoT 连接和缓存）；当代理意图为 `proxy-only` 时，网关通过 root 所有的 Unix socket 接进核心应用验证器。1059 端口专供 WireGuard 出口下的普通真实地址查询，在 **A** 和 `rules` 下直接拒绝；宿主 DoT、split DNS 和原生 MagicDNS 也穿不过 `proxy-only` 的外层防火墙。切换时会清空宿主解析缓存并重建核心验证器，但受管 fake-IP 映射会持久保留，让应用缓存的地址继续对应原域名。
 
 如果把 `localDnssec` 设为 `false`，公网解析走 Cloudflare/Google DoH，国内域名和代理端点引导走配置的国内解析器——这条兼容路径在 **B** 下不做本地 DNSSEC 验证。两种配置都会开启 `respect-rules`、禁用额外 direct 解析器和 proxy-server resolver-policy map，并由 parser/controller 防止运行时削弱受管字段。

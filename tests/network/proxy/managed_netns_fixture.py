@@ -200,6 +200,38 @@ def ready():
     return json.loads(run('proxy-control', 'status', 'proxy').stdout)['ready'] is True
 
 
+def observer_restart():
+    state = Path('/run/proxy-mode/state.json')
+    authorization = Path('/run/proxy-mode/authorization.json')
+    observer_service = 'mihomo-network-observer.service'
+
+    def read(path):
+        return json.loads(path.read_text())
+
+    wait(lambda: read(authorization)['until'] > time.clock_gettime(time.CLOCK_BOOTTIME) + 35 and ready())
+    version = read(state)['policy_version']
+    run('systemctl', 'stop', observer_service)
+    try:
+        started = time.clock_gettime(time.CLOCK_BOOTTIME)
+        run('systemctl', 'start', 'proxy-net-wake.service')
+        wait(lambda: read(state)['reason'] == 'observer-unavailable', 12)
+        old_lease = read(authorization)
+        run('systemctl', 'start', 'nftables-verify.service', timeout=20)
+        for service in ('dns-upstream', 'gost-relay'):
+            path = Path('/run') / service / 'state.json'
+            wait(lambda: read(path)['monotonic_seconds'] > started, 10)
+            assert read(path)['mode'] == 'proxy', read(path)
+        assert read(state)['mode'] == 'proxy' and read(state)['policy_version'] == version
+        assert read(authorization) == old_lease
+        assert ready()
+    finally:
+        run('systemctl', 'start', observer_service)
+    wait(lambda: read(authorization)['until'] > old_lease['until'] and ready())
+    assert read(state)['policy_version'] == version
+    browser_request()
+    print('Observer restart retained the live B lease and recovered without changing policy generation.')
+
+
 def stage_tool():
     spec = importlib.util.spec_from_file_location('refresh_stage', SETTINGS['stage'])
     stage = importlib.util.module_from_spec(spec)
@@ -675,4 +707,5 @@ def revoke_direct():
 
 if __name__ == '__main__':
     {'source': source, 'setup': setup, 'refresh': refresh, 'recover': recover, 'strict': strict,
-     'stream': stream_server, 'switch': switch, 'revoke': revoke, 'revoke-direct': revoke_direct}[sys.argv[1]]()
+     'stream': stream_server, 'switch': switch, 'revoke': revoke, 'revoke-direct': revoke_direct,
+     'observer-restart': observer_restart}[sys.argv[1]]()

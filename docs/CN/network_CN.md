@@ -34,13 +34,15 @@ Gost 监听在宿主命名空间，宿主回环到核心端口的流量通过私
 
 Mihomo 在自己的命名空间里会给 socket 打上 `6666` / `0x1a0a` 的 mark。宿主机在收到 `veth` 入站报文时会先清掉 packet mark，再独立检查源身份、目标范围、保留端口和回包归属，所以隔离核心不可能靠伪造 mark 混进旧版宿主 socket 例外（那条例外同时要求两个 mark 和 root/core UID）。默认 `my.proxy.proxyOnly=false` 时，`Rule` 路由可以选 `DIRECT`；可选的[统一代理策略](proxy_CN.md#路由策略)会在核心内部拒绝应用 `DIRECT`，而核心之外的私网和基础设施路径仍归各自防火墙规则管。核心内无论字面还是解析出来的私网目标，都按[本地 DIRECT 与远程叶节点](proxy_CN.md#域名目标)分别授权——订阅规则负责选节点，访问内部目标还得看目标授权。
 
-[DNS](dns_CN.md) 与这条数据面并行工作，走的是 `resolved → dnsmasq → Mihomo 或 Unbound`。日常 [Firefox](browser_CN.md) 默认走 Gost，或者在开启透明路径后直接用本机 DNS 和宿主 socket，跟随同一套 TUN/防火墙策略，从而支持 HTTPS-RR/ECH 发现。身份入口则走专用 Unix relay 和严格核心入口，两者都套着保留桌面 UID 的[外层文件系统及桌面接口沙箱](browser_CN.md#外层沙箱)，严格入口还会额外隔离 IP 网络。
+DNS 与这条数据面并行工作，走的是 `resolved → dnsmasq → Mihomo 或 Unbound`。这台主机的日常 Firefox 用本机 DNS 和宿主 socket，跟随 TUN 和防火墙策略，因此可以发现 ECH 使用的 HTTPS 记录。可选的 HTTP 代理配置走 Gost，身份浏览器走专用 Unix 中继和严格核心入口。两套配置都在桌面 UID 下使用外层文件系统及桌面接口沙箱，严格入口额外隔离 IP 网络。 [DNS](dns_CN.md) · [受管 Firefox](browser_CN.md)
 
 ## 核心网络命名空间
 
-[core-network.nix](../../system/config/network/proxy/core-network.nix) 负责拉起私有命名空间和 `veth` 链路。宿主机一侧看到的接口使用配置的 `tunDev` 名称，真正的同名 TUN 设备只存在于 `lf-mihomo-core` 里面；一个无 capability 的 root 观察服务通过固定操作读取私有监听和路由，就绪要求宿主和核心两侧的选路检查在共用的两秒截止内一起完成。
+[core-network.nix](../../system/config/network/proxy/core-network.nix) 建立私有命名空间和 `veth` 链路。宿主接口使用配置的 `tunDev` 名称，实际同名 TUN 设备位于 `lf-mihomo-core`。无 capability 的 root 观察服务为桌面监听查询、系统监督和严格中继身份核验使用独立的 Unix socket 和有界处理池，宿主和命名空间的 TUN 检查共用两秒时限。
 
-`my.proxy.coreLink` 提供私有的 IPv4 `/30`、IPv6 `/64` 端点以及固定本地 MAC，建立拓扑和就绪检查都会拒绝与现有 LAN/VPN 地址或路由重叠。这样一来，就算 `veth` 掉了也不会把核心入口误转到物理局域网上；宿主主路由表没有可用路径时，核心传输查询也会直接失败，避免落进 TUN 表绕回自身。物理地址/路由变化或休眠唤醒时会自动刷新已授权的 helper/core，显式执行 `mihomo-on` 则会重建命名空间并掐断已有核心连接。
+`my.proxy.coreLink` 提供私有的 IPv4 `/30`、IPv6 `/64` 端点以及固定本地 MAC，建立拓扑和就绪检查都会拒绝与现有 LAN/VPN 地址或路由重叠。核心入口始终限制在受管链路上，宿主主路由表没有可用路径时，核心传输查询会直接失败。监督器分别检查两族宿主规则和路由，缺项时补回受管条目。清理时按记录核对规则与路由的匹配条件和动作，同优先级的外部条目也会保留。
+
+上行观察器检查核心的活跃对端和代表性目的地，比较实际使用的接口、下一跳和源地址。备用链路变动时，选路未变的连接可以继续使用，仍在所选接口上有效的 IPv6 临时源地址也可以继续用。实际路径切换或休眠唤醒后，观察器会合并事件，等新核心进入运行状态，并在代理意图仍有效时按有界间隔重试。 [核心网络模块](../../system/config/network/proxy/core-network.nix)
 
 宿主防火墙会双向复核核心传输：允许转发公网 TCP/UDP 和声明的 `localTargetCidrs`，同时限制危险目标、保留端口和外部明文 DNS。从核心 `veth` 进宿主的入站流量，只接受带 core-link conntrack 标记的已跟踪回包，拒绝核心向宿主私网或公网监听发起的新连接。这是一道传输边界，而不是按工作负载细分业务目标；localhost 兼容和 WebUI 通道都走[独立 Unix relay](proxy_CN.md#组件与身份)，不会把宿主 INET/netlink 描述符传进核心。
 
@@ -75,7 +77,9 @@ DNS 传输由另一个独立选项控制：`my.proxy.dnsEncryption="strict"` 会
 my.proxy.authorizationLeaseSeconds = 60;
 ```
 
-只有完整跑通的健康检查轮次才能续租。每份证明只能消费一次，并且绑定本次启动、受管配置、策略代次和休眠 epoch；续租只用证明剩下的有效期，延迟观测或滞回轮次没法凭空续出一段完整租期。
+只有完整跑通的健康检查才能续租。每份证明只能使用一次，绑定本次启动、运行中的核心、已授权快照、策略代次和休眠 epoch。开启运行时路由后，策略和出口也纳入绑定。普通唤醒只安排下一轮检查，正在运行的探针可以继续。协调器复核绑定后，只使用证明剩下的有效期。
+
+观察器暂不可用时，如果核心、快照和策略代次仍然匹配，已获授权的 **B** 可以继续使用内核租约的剩余时间。观察器重启期间核心继续运行，确认 TUN 路径或监听身份失效就切到 **C**。观察恢复后，完整的健康检查可以为 **B** 续租。
 
 带超时的 `nftables` 授权同时覆盖 IPv4 和 IPv6：一旦到期，已安装规则就会在 TUN/重定向和 established 放行之前执行 **C** 的请求与回包守卫——连同已有的宿主和访客连接一起拦下——只留下 **C** 原有的恢复与链路维护例外。这样即使监督器卡死或停掉，也留不住应用授权，更不会退回直连；最后的模式文件可能还写着 `proxy`，但就绪检查会独立报出租约已过期。休眠钩子会在挂起前主动撤权，唤醒后必须重新拿到新鲜证明（休眠前的证明不能拿来续租）；如果在重建的 generation 里把选项改回 `null`，就会显式移除这项内核到期保证。
 
@@ -91,6 +95,7 @@ my.proxy.authorizationLeaseSeconds = 60;
 |---|---|
 | `inet lf_filter` | 宿主、访客和 DNS 过滤，包含随模式变化的链 |
 | `inet lf_policy_guard` | 代理意图下独立逐包检查，主表或必要模式链丢失时切断流量 |
+| `inet lf_routing` | 运行时路由的传输规则，含固定出口的入站和最终出站限制 |
 | `ip lf_nat`、`ip6 lf_nat` | 受管 DNS 重定向；IPv4 另提供已声明访客网络的地址伪装 |
 | `ip lf_proxymode_nat`、`ip6 lf_proxymode_nat` | B 的 TCP 重定向 |
 | `ip lf_mangle` | 可选 IPv4 访客 TPROXY |
@@ -145,7 +150,7 @@ NAT 优先级决定了内核共享 destination-NAT hook 里的查表顺序，soc
 
 [bootstrap.nix](../../system/config/network/firewall/bootstrap.nix) 会在 NetworkManager 或 `dhcpcd` 启动前就装好入站、转发和 DNS 防护，哪怕首次完整装载失败也会留着这道基线。静态规则发生漂移时会触发完整修复——直连意图回到 **A**，代理意图先回 **C** 再跑健康检查，修复失败则报 `unenforced`。在代理意图下，`inet lf_policy_guard` 会逐包检查是否经过了必要的主策略链；只要主表或这些链丢了，哪怕旧 **B** 租约还没到期，新建和已有流量也会立刻被切断。
 
-协调器在发布任何模式切换前都会先核对已装载的宿主规则（开启运行时路由时连同 `lf_routing` 一起核对）；要是 **B** 授权续租失败，它会先确认 **C** 规则生效再报 `blocked`，回退也失败的话就报 `unenforced` 并请求重新验证。
+开启运行时路由后，模式切换会在同一事务中提交主规则、`lf_routing` 和对应的逐包守卫。固定出口启用时，`lf_policy_guard` 还会核对入站和最终出站的许可。路由表或必要链丢失会立即阻断经过该方向的非回环流量，包括已有连接。协调器确认已安装的规则再发布模式，修复后会重新验证。**B** 续租失败时先确认 **C**，回退也失败时则报 `unenforced`。
 
 协调器和验证器会在仅 root 可进的运行目录里抓取完整 `nftables` 规则集，比对完就删掉快照；桌面诊断只读取公开的模式、验证结论和计数摘要。停掉 `nftables.service` 不会卸掉规则，restart/reload 负责重新协调，千万别跑 `nft flush ruleset`，那会把核心自己的表也一并冲掉。具体验证与恢复操作见[操作与诊断](operations_CN.md)。
 

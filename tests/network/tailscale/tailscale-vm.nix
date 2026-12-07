@@ -61,6 +61,8 @@ pkgs.testers.runNixOSTest {
       firewall = runpy.run_path('${../../../system/config/network/proxy/routing.py}')['firewall']
       print(firewall(dict(state='/run/synthetic-missing-authorization', topology=dict(core4='169.254.252.2', core6='fd42:72::2'),
                           interface='mihomo-test-host', uplinks=['ens1', 'wlo1'], guest_interfaces=[], guests=[],
+                          source_recovery_connmark='${config.my.proxy.firewallMarks.sourceRecoveryConnmark}',
+                          core_link_connmark_bit=${toString config.my.proxy.coreLinkConnmarkBit},
                           dhcp_uid=${toString config.my.machine.uids.dhcpcd}), 'blocked'))
       PY
     '';
@@ -175,6 +177,9 @@ pkgs.testers.runNixOSTest {
             machine.succeed("nft -f /etc/tail-strict.nft")
             observe("lf_routing_input", "drop")
             machine.succeed("nft delete table inet lf_routing")
+            mode("direct")
+            machine.fail("nft list chain inet lf_policy_guard lf_routing_require_input")
+            mode("proxy")
             machine.succeed("systemctl stop tail-real")
             observe("lf_tailscale_ingress", "drop")
             machine.succeed(launch)

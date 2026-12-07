@@ -1,4 +1,4 @@
-{ pkgs, runtime, restricted ? false, strictDns ? false, ech ? null, targetPolicy ? false, guests ? false, uniformProxy ? false, refresh ? false, hermesContainers ? false, managedSources ? false, assurance ? false, routing ? false, egressBrowser ? null, evidenceIdentity ? {}, ipTunnelRelay ? null, arpProtection ? false, recoveryOnly ? false }:
+{ pkgs, runtime, restricted ? false, strictDns ? false, ech ? null, targetPolicy ? false, guests ? false, uniformProxy ? false, refresh ? false, hermesContainers ? false, managedSources ? false, assurance ? false, routing ? false, egressBrowser ? null, evidenceIdentity ? {}, ipTunnelRelay ? null, arpProtection ? false, recoveryOnly ? false, sourceAuditAutoApproveIdentity ? false }:
 
 let
   desktop = runtime.desktopIdentity;
@@ -108,11 +108,10 @@ pkgs.testers.runNixOSTest {
     };
 
     my.proxy.subscriptionAudit = if refresh || managedSources then "enforce" else "warn";
-    # The recovery subscription introduces new fixture leaves under the same
-    # exact-candidate approval policy used by the workstation.
-    my.proxy.subscriptionAuditAutoApprove = lib.optionals recoveryOnly [
-      "node_identity" "node_authentication" "node_transport"
-    ];
+    # The rotation fixtures change only a registered node's identity. Cached
+    # recovery also changes authentication and transport for its new leaves.
+    my.proxy.subscriptionAuditAutoApprove = lib.optional (sourceAuditAutoApproveIdentity || recoveryOnly) "node_identity"
+      ++ lib.optionals recoveryOnly [ "node_authentication" "node_transport" ];
     my.proxy.controlledSources = managedSources;
     my.proxy.runtimeRouting = routing;
     my.proxy.startupRecoveryFetch = recoveryOnly;
@@ -463,7 +462,7 @@ pkgs.testers.runNixOSTest {
                     machine.fail(f"setpriv --reuid=${toString desktop.uid} --clear-groups python3 /etc/netsec-dataplane.py exchange {address} {port} {protocol}")
         assert drop_packets(drop_view(), "proxy-listener-identity") > identity_before
         machine.succeed("proxy-inspect --drops >/tmp/drop-identity.json")
-        machine.copy_from_vm("/tmp/drop-identity.json")
+        machine.copy_from_machine("/tmp/drop-identity.json")
         machine.succeed("test ! -e /tmp/impostor-received; systemctl stop port-impostor; nft delete table inet test_redirect; systemctl start gost-relay.service proxy-mode.service")
     ''}
 
@@ -479,7 +478,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("proxy-control preflight | jq -e .ready; systemd-run --unit=benchmark-origin ip netns exec outside ${pkgs.python3}/bin/python3 /etc/network-benchmark.py serve --bind 0.0.0.0")
         machine.wait_until_succeeds("ip netns exec outside ss -lnt | grep -q :18094")
         machine.succeed("setpriv --reuid=${toString desktop.uid} --clear-groups python3 /etc/network-benchmark.py measure --url http://203.0.113.10:18094 --samples 10 >/tmp/baseline-direct.json")
-        machine.copy_from_vm("/tmp/baseline-direct.json")
+        machine.copy_from_machine("/tmp/baseline-direct.json")
     ''}
     ${pkgs.lib.optionalString dataplane ''
     machine.succeed("python3 /etc/netsec-control.py provider-setup && systemd-run --unit=provider-origin ip netns exec outside ${pkgs.python3}/bin/python3 -m http.server 18095 --bind 100.67.0.1 --directory /tmp/netsec-provider")
@@ -509,6 +508,12 @@ pkgs.testers.runNixOSTest {
     check_arp_proxy(machine, ${toString desktop.uid}, wait_proxy)
     ''}
     ${pkgs.lib.optionalString dataplane ''
+    # Exercise recovery of a settled snapshot after first-import probation.
+    machine.wait_until_succeeds(
+        "jq -e --arg digest \"$(cat /run/proxy-mode/config-digest)\" "
+        "'.result == \"accepted\" and .digest == $digest' /run/proxy-mode/profile-refresh.json && "
+        "test ! -e /run/proxy-mode/profile-refresh-verifying.json", timeout=90,
+    )
     with subtest("the production core cannot obtain host network administration"):
         machine.succeed("python3 /etc/netsec-core-network.py confinement", timeout=60)
         wait_proxy()
@@ -534,6 +539,34 @@ pkgs.testers.runNixOSTest {
             machine.wait_until_succeeds("jq -e '.mode == \"blocked\"' /run/proxy-mode/state.json", timeout=35)
             machine.succeed(f"ip -{family} route del {prefix} dev ens1")
             wait_proxy()
+    with subtest("host routing repairs a missing rule and a missing FIB in both families"):
+        route_owner = "/run/mihomo-network-routes.json"
+        priority = int(machine.succeed(f"jq -r '.[0].rule' {route_owner}"))
+        table = int(machine.succeed(f"jq -r '.[0].table' {route_owner}"))
+        for family in (4, 6):
+            machine.succeed(f"ip -{family} rule del pref {priority + 1} iif Mihomo unreachable protocol 241")
+            machine.wait_until_succeeds(f"ip -{family} -N -j rule show pref {priority + 1} | jq -e 'any(.[]; .iif == \"Mihomo\" and .action == \"7\" and .protocol == \"241\")'")
+            machine.succeed(f"ip -{family} route flush table {table} proto 241")
+            machine.wait_until_succeeds(f"ip -{family} -N -j route show table {table} | jq -e 'any(.[]; .dst == \"default\" and .dev == \"Mihomo\") and any(.[]; .type == \"9\")'")
+            wait_proxy()
+        foreign = f"pref {priority} fwmark 0xfdfdfdfd lookup main protocol static"
+        machine.succeed(f"ip -4 rule add {foreign}")
+        try:
+            machine.wait_until_succeeds("grep -qx blocked /run/proxy-mode/status", timeout=35)
+            machine.succeed(f"ip -4 rule show pref {priority} | grep -F 'fwmark 0xfdfdfdfd'")
+        finally:
+            machine.succeed(f"ip -4 rule del {foreign}")
+        wait_proxy()
+    with subtest("standby uplink changes leave the live transport running"):
+        machine.wait_until_succeeds("jq -e '.applied.paths[\"9.9.9.9\"].device == \"ens1\"' /run/mihomo-core-uplink-watch/applied.json", timeout=20)
+        previous = machine.succeed("systemctl show -p InvocationID --value mihomo.service")
+        machine.succeed("ip link add wlo1 type dummy")
+        try:
+            machine.succeed("ip addr add 192.0.2.2/24 dev wlo1; ip link set wlo1 up; ip route add default via 192.0.2.1 dev wlo1 metric 500; ip addr add 192.0.2.3/24 dev wlo1; sleep 4")
+            assert machine.succeed("systemctl show -p InvocationID --value mihomo.service") == previous
+            wait_proxy()
+        finally:
+            machine.succeed("ip link del wlo1")
     with subtest("physical address renewal refreshes namespace transports without a new import grant"):
         previous_core = machine.succeed("pgrep -u mihomo-core -f '/bin/mihomo'").strip()
         # Removing the last address also removes the gateway route. Model the
@@ -544,6 +577,16 @@ pkgs.testers.runNixOSTest {
         changed_core = machine.succeed("pgrep -u mihomo-core -f '/bin/mihomo'").strip()
         machine.succeed("ip addr del 100.67.0.3/24 dev ens1; ip addr add 100.67.0.2/24 dev ens1; ip route replace default via 100.67.0.1 dev ens1 metric 1")
         machine.wait_until_succeeds(f"test $(pgrep -u mihomo-core -f '/bin/mihomo') != {changed_core}", timeout=35)
+        wait_proxy()
+    with subtest("effective gateway changes renew core transports"):
+        previous = machine.succeed("systemctl show -p InvocationID --value mihomo.service").strip()
+        machine.succeed("ip -n outside addr add 100.67.0.9/24 dev peer0")
+        try:
+            machine.succeed("ip route replace default via 100.67.0.9 dev ens1 metric 1")
+            machine.wait_until_succeeds(f"test $(systemctl show -p InvocationID --value mihomo.service) != {previous}", timeout=35)
+            wait_proxy()
+        finally:
+            machine.succeed("ip route replace default via 100.67.0.1 dev ens1 metric 1; ip -n outside addr del 100.67.0.9/24 dev peer0")
         wait_proxy()
     with subtest("missing physical default routes cannot reflect core transports back into the namespace"):
         # Isolate the routing/fallback contract from the separately tested
@@ -588,6 +631,9 @@ pkgs.testers.runNixOSTest {
     machine.succeed("setpriv --reuid=${toString desktop.uid} --clear-groups proxy-status --json | jq -e '(.ready | type) == \"boolean\" and .mode == \"proxy\"'")
     ${pkgs.lib.optionalString (managedSources && !routing) ''
     print(machine.succeed("python3 /etc/netsec-core-network.py host-input-boundary proxy"))
+    with subtest("observer restart preserves the active B lease and dependent services"):
+        print(machine.succeed("python3 -u /etc/netsec-managed.py observer-restart", timeout=125))
+        wait_proxy()
     with subtest("source refresh uses real filtered DNS while B returns fake-IP"):
         print(machine.succeed("python3 -u /etc/netsec-managed.py refresh", timeout=90))
         wait_proxy()
@@ -650,7 +696,7 @@ pkgs.testers.runNixOSTest {
             raise
         finally:
             machine.execute("systemctl stop ip-tunnel-capture-uplink.service ip-tunnel-capture-peer.service ip-tunnel-capture-target.service")
-            machine.copy_from_vm("/tmp/ip-tunnel-evidence")
+            machine.copy_from_machine("/tmp/ip-tunnel-evidence")
     with subtest("WireGuard generations rotate, disable and roll back through C"):
         print(machine.succeed("python3 -u /etc/netsec-ip-tunnel.py migrate", timeout=600))
     machine.reboot()
@@ -738,12 +784,12 @@ pkgs.testers.runNixOSTest {
     with subtest("controlled native and explicit proxy baselines"):
         machine.succeed("setpriv --reuid=${toString desktop.uid} --clear-groups python3 /etc/network-benchmark.py measure --url http://203.0.113.10:18094 --samples 10 >/tmp/baseline-tun.json")
         machine.succeed("setpriv --reuid=${toString desktop.uid} --clear-groups python3 /etc/network-benchmark.py measure --url http://203.0.113.10:18094 --proxy http://127.0.0.1:33332 --samples 10 >/tmp/baseline-http-proxy.json")
-        machine.copy_from_vm("/tmp/baseline-tun.json")
-        machine.copy_from_vm("/tmp/baseline-http-proxy.json")
+        machine.copy_from_machine("/tmp/baseline-tun.json")
+        machine.copy_from_machine("/tmp/baseline-http-proxy.json")
         machine.succeed("python3 /etc/network-benchmark.py snapshot --tool ${../../../system/programs/mihomo/service/mihomo-stage.py} >/tmp/baseline-snapshot.json")
-        machine.copy_from_vm("/tmp/baseline-snapshot.json")
+        machine.copy_from_machine("/tmp/baseline-snapshot.json")
         machine.succeed("proxy-inspect --sample-seconds 5 >/tmp/baseline-services.json")
-        machine.copy_from_vm("/tmp/baseline-services.json")
+        machine.copy_from_machine("/tmp/baseline-services.json")
     with subtest("bounded single-UID pressure and conntrack exhaustion never select direct"):
         try:
             print(machine.succeed("python3 -u /etc/netsec-resilience.py pressure", timeout=240))
@@ -751,7 +797,7 @@ pkgs.testers.runNixOSTest {
             print(machine.execute("cat /tmp/load-*.json; cat /run/proxy-mode/state.json /run/proxy-mode/health.json; journalctl -u pressure-syn -u pressure-slow -u pressure-udp -u pressure-dns -u pressure-conntrack --no-pager -n 40"))
             raise
         wait_proxy()
-        machine.copy_from_vm("/tmp/pressure-report.json")
+        machine.copy_from_machine("/tmp/pressure-report.json")
     with subtest("validated TCP candidates survive an unreachable first address"):
         import json, time
         machine.succeed("ip -n outside addr add 203.0.113.11/32 dev peer0; ip -n outside -6 addr add 2001:db8:ffff::10/128 dev peer0 nodad")
@@ -788,7 +834,7 @@ pkgs.testers.runNixOSTest {
             return {label: json.loads(machine.succeed(f"cat /tmp/receive-{label}.json"))["count"] for label, _, _ in streams}
         with subtest("TCP remains healthy during UDP, IPv6-only and SOCKS-reply outages"):
             print(machine.succeed("python3 -u /etc/netsec-resilience.py outages", timeout=120))
-            machine.copy_from_vm("/tmp/udp-diagnostics.json")
+            machine.copy_from_machine("/tmp/udp-diagnostics.json")
         # Only the health HTTP target fails. The real proxy node and its UDP
         # paths remain alive; the coordinator must enter C on its own.
         machine.succeed("systemctl stop control-http-8080.service")
@@ -835,7 +881,7 @@ pkgs.testers.runNixOSTest {
     ''}
     ${pkgs.lib.optionalString guests ''
     machine.succeed("python3 /etc/netsec-guests.py proxy")
-    machine.copy_from_vm("/run/netsec-guests/drop-observations.json")
+    machine.copy_from_machine("/run/netsec-guests/drop-observations.json")
     machine.succeed("${unmaskSupervisor}; systemctl start proxy-mode.service")
     wait_proxy()
     with subtest("DNS client refusal has a bounded passive diagnostic"):
@@ -848,7 +894,7 @@ pkgs.testers.runNixOSTest {
         assert len(dns_after["groups"]) == len(dns_before["groups"])
         assert len(json.dumps(dns_after)) < len(json.dumps(dns_before)) + 256
         machine.succeed("proxy-inspect --drops >/tmp/drop-dns.json")
-        machine.copy_from_vm("/tmp/drop-dns.json")
+        machine.copy_from_machine("/tmp/drop-dns.json")
     ''}
     ${pkgs.lib.optionalString targetPolicy ''
     machine.succeed("python3 /etc/netsec-target.py check")
@@ -1003,7 +1049,7 @@ pkgs.testers.runNixOSTest {
         assert json.loads(machine.succeed("nft -s -j list table inet lf_filter")) == rules_before
         machine.fail("setpriv --reuid=${toString desktop.uid} --clear-groups curl --noproxy '*' -fsS --max-time 2 http://203.0.113.10:8080/")
         machine.succeed("proxy-inspect --drops >/tmp/drop-blocked.json")
-        machine.copy_from_vm("/tmp/drop-blocked.json")
+        machine.copy_from_machine("/tmp/drop-blocked.json")
     machine.succeed("${unmaskSupervisor}")
     ''}
     machine.succeed("systemctl start proxy-mode.service")
@@ -1011,8 +1057,19 @@ pkgs.testers.runNixOSTest {
 
     machine.succeed("systemctl restart mihomo.service")
     wait_proxy()
+    ${pkgs.lib.optionalString dataplane ''
+    priority = int(machine.succeed("jq -r '.[0].rule' /run/mihomo-network-routes.json"))
+    foreign = f"pref {priority} fwmark 0xfdfdfdfd lookup main protocol static"
+    machine.succeed(f"ip -4 rule add {foreign}")
+    ''}
     machine.succeed("proxy-control off")
     machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = direct", timeout=45)
+    ${pkgs.lib.optionalString dataplane ''
+    with subtest("repeated off preserves a foreign rule at a managed priority"):
+        machine.succeed("proxy-control off")
+        machine.succeed(f"ip -4 rule show pref {priority} | grep -F 'fwmark 0xfdfdfdfd'")
+        machine.succeed(f"ip -4 rule del {foreign}")
+    ''}
     ${pkgs.lib.optionalString targetPolicy ''
     machine.wait_until_succeeds("curl --noproxy \"\" -x http://127.0.0.1:33332 -fsS --max-time 5 http://127.0.0.1:18081/ | grep -qx local")
     ''}
@@ -1038,9 +1095,9 @@ pkgs.testers.runNixOSTest {
     ''}
     ${pkgs.lib.optionalString (ech != null) ''
     machine.succeed("setpriv --reuid=${desktop.name} --regid=users --init-groups env HOME=${pkgs.lib.escapeShellArg desktop.home} XDG_RUNTIME_DIR=${desktopRuntime} python3 /etc/netsec-ech.py portal")
-    machine.copy_from_vm("/tmp/ech-browser-results.json")
-    machine.copy_from_vm("/run/netsec-ech/events.jsonl")
-    machine.copy_from_vm("/run/netsec-ech/dns.log")
+    machine.copy_from_machine("/tmp/ech-browser-results.json")
+    machine.copy_from_machine("/run/netsec-ech/events.jsonl")
+    machine.copy_from_machine("/run/netsec-ech/dns.log")
     ''}
     ''}
   '';

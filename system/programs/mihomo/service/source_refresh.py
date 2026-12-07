@@ -139,11 +139,16 @@ def cancel_automatic(settings):
 
 def healthy_runtime(settings, stage, *, require_probe=True):
     """Check the serving core, its current authority and optionally its latest probe."""
+    binding = serving_runtime(settings, stage, require_probe=require_probe)
+    return binding['digest'] if binding else None
+
+
+def serving_runtime(settings, stage, *, require_probe=False):
     try:
         state, runtime = Path(settings['state']), Path(settings['runtime'])
         readiness = module('source_readiness', settings['readiness_tool'])
         boot = stage.boot_id(state)
-        ready = readiness.readiness(root=state.parent, target='proxy', boot_id=boot,
+        ready = readiness.readiness(root=state.parent, target='proxy', path='core', boot_id=boot,
             maximum=settings.get('state_max_age', 120),
             verification_maximum=settings.get('verification_max_age', 420))
         if ready.get('ready') is not True:
@@ -165,7 +170,8 @@ def healthy_runtime(settings, stage, *, require_probe=True):
         pid = stage.core_pid(settings)
         if type(pid) is not int or pid <= 0:
             return None
-        return digest
+        return dict(boot_id=boot, digest=digest, policy_version=ready['policy_version'], core_pid=pid,
+                    authorization_epoch=authorization_epoch(state), **routing)
     except (OSError, ValueError, KeyError, TypeError, AttributeError,
             http.client.HTTPException, subprocess.SubprocessError):
         return None
@@ -248,55 +254,53 @@ def apply_queued(settings, stage, *, validate=None, activate=None, wait=time.sle
                     result='submitted' if result in ('verifying', 'decided', 'accepted') else 'discarded'))
 
 
+def health_rejected(state, stage, digest):
+    previous = stage.read_record(state / 'profile-refresh.json')
+    pin = stage.read_record(state / 'profile-refresh-pin.json')
+    return (pin.get('health') is True or previous.get('result') in ('rolled_back', 'fallback')
+            and previous.get('digest') == digest and previous.get('reason') in
+            ('node', 'tun', 'dns', 'obs', 'recent health failure')) and stage.pinned(state, digest)
+
+
 def check_candidate(settings, stage, validate):
     """Return a decision without switching authority or sharing the live cache."""
     state = Path(settings['state'])
     findings, identity, digest = None, None, ''
     phase = 'input unreadable'
     try:
-        inputs, config, baseline, identity = source_binding(settings, stage)
-        relative = Path(config).relative_to(inputs['gui_data'])
-        raw = stage.read_input(inputs['gui_data'], relative, inputs['desktop_uid'])
-        digest = hashlib.sha256(raw).hexdigest()
-        phase = 'configuration invalid'
-        normalized = stage.config_input(inputs, config, raw)
         with tempfile.TemporaryDirectory(prefix='.source-check-',
                                          dir=settings.get('check_directory', state)) as temporary:
             root = Path(temporary)
             stage.private_dir(root, settings['core_gid'])
             candidate = root / 'candidate'
             stage.private_dir(candidate, settings['core_gid'])
-            phase = 'input unreadable'
-            stage.copy_candidate_inputs(inputs, normalized, candidate, settings['core_gid'])
-            digest = stage.snapshot_digest(candidate)
-            copied_baseline = None
-            if baseline is not None:
-                copied_baseline = root / 'baseline'
-                stage.private_dir(copied_baseline, settings['core_gid'])
-                stage.write_private(copied_baseline / 'mihomo.yaml',
-                    stage.read_input(baseline, 'mihomo.yaml', os.geteuid()), settings['core_gid'])
+            with stage.source_lock(settings, blocking=False) as acquired:
+                if not acquired:
+                    return None
+                inputs, config, baseline, identity = source_binding(settings, stage)
+                relative = Path(config).relative_to(inputs['gui_data'])
+                raw = stage.read_input(inputs['gui_data'], relative, inputs['desktop_uid'])
+                digest = hashlib.sha256(raw).hexdigest()
+                phase = 'configuration invalid'
+                normalized = stage.config_input(inputs, config, raw)
+                phase = 'input unreadable'
+                stage.copy_candidate_inputs(inputs, normalized, candidate, settings['core_gid'])
+                digest = stage.snapshot_digest(candidate)
+                copied_baseline = None
+                if baseline is not None:
+                    copied_baseline = root / 'baseline'
+                    stage.private_dir(copied_baseline, settings['core_gid'])
+                    stage.write_private(copied_baseline / 'mihomo.yaml',
+                        stage.read_input(baseline, 'mihomo.yaml', os.geteuid()), settings['core_gid'])
+                equivalent = baseline is not None and stage.same_forwarding_inputs(settings, baseline, candidate)
             phase = 'configuration invalid'
             validate(candidate)
             phase = 'snapshot mismatch'
             if stage.snapshot_digest(candidate) != digest:
                 raise stage.RefreshError('snapshot mismatch')
-            previous = stage.read_record(state / 'profile-refresh.json')
-            pin = stage.read_record(state / 'profile-refresh-pin.json')
-            if (pin.get('health') is True or previous.get('result') in ('rolled_back', 'fallback')
-                    and previous.get('digest') == digest and previous.get('reason') in
-                    ('node', 'tun', 'dns', 'obs', 'recent health failure')) and stage.pinned(state, digest):
-                raise stage.RefreshError('recent health failure')
             findings = stage.run_audit(settings, candidate, copied_baseline)
-            if source_binding(settings, stage)[3] != identity:
-                raise stage.RefreshError('snapshot mismatch')
-            stage.auto_approve_semantics(settings, findings, digest, identity['baseline'])
-            findings, _ = stage.apply_semantic_approval(settings, findings, digest, identity['baseline'])
-            stage.enforce_audit(settings, findings)
             if stage.snapshot_digest(candidate) != digest:
                 raise stage.RefreshError('snapshot mismatch')
-            equivalent = baseline is not None and stage.same_forwarding_inputs(settings, baseline, candidate)
-        if source_binding(settings, stage)[3] != identity:
-            raise stage.RefreshError('snapshot mismatch')
         return dict(accepted=True, digest=digest, binding=identity, findings=findings, equivalent=equivalent)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         reason = ('validation timeout' if isinstance(error, subprocess.TimeoutExpired) else
@@ -305,17 +309,75 @@ def check_candidate(settings, stage, validate):
         return dict(accepted=False, digest=digest, binding=identity, findings=findings, reason=reason)
 
 
+def selection_status(settings, stage, expected, request):
+    state = Path(settings['state'])
+    if stage.source_revocation(settings).get('protect'):
+        return 'source revocation in progress'
+    if (state / 'intent').read_text().strip() != 'proxy':
+        return 'proxy intent changed'
+    if (state.parent / 'dns-policy/sleeping').exists():
+        return 'busy'
+    if request is None and expected is not None:
+        stage.prepared_source(settings, expected)
+    if request is not None and (stage.read_record(state / 'source-apply.json') != request
+                                or application_binding(settings, stage, expected) != request['binding']):
+        return 'snapshot mismatch'
+    if any((state / name).exists() for name in ('profile-refresh-verifying.json',
+            'profile-refresh-restart.json', 'profile-refresh-commit.json')):
+        pending = stage.read_record(state / 'profile-refresh-verifying.json')
+        return 'verifying' if expected is not None and pending.get('digest') == expected else 'busy'
+    return None
+
+
+def finalize_candidate(settings, stage, decision):
+    if decision['accepted']:
+        baseline = decision['binding']['baseline']
+        digest, findings = decision['digest'], decision['findings']
+        if health_rejected(Path(settings['state']), stage, digest):
+            decision.update(accepted=False, reason='recent health failure')
+            return
+        stage.auto_approve_semantics(settings, findings, digest, baseline)
+        findings, _ = stage.apply_semantic_approval(settings, findings, digest, baseline)
+        decision['findings'] = findings
+        try:
+            stage.enforce_audit(settings, findings)
+        except stage.RefreshError as error:
+            decision.update(accepted=False, reason=str(error))
+
+
 def restart_source(settings, stage, validate=None, activate=None, expected=None, lock_operator=None,
                    request=None):
     state = Path(settings['state'])
     if validate is None:
-        validate = lambda directory: stage.validate_snapshot(settings, settings['managed_core'],
-            directory, state / 'source-validator.log')
+        def validate(directory):
+            log = state / f'{directory.parent.name}.log'
+            try:
+                stage.validate_snapshot(settings, settings['managed_core'], directory, log)
+            finally:
+                if log.exists():
+                    log.replace(state / 'source-validator.log')
     if activate is None:
         def activate():
             subprocess.run([settings['systemctl'], 'start', settings['guard_service']],
                            check=True, timeout=25)
             stage.restart_core(settings)
+    # Capture the service state before looking at the candidate. The parser
+    # and content audit run later on private copies with no service locks.
+    decision = None
+    with stage.source_lock(settings, blocking=False) as acquired:
+        if not acquired:
+            return 'busy'
+        with (state / 'authorization.lock').open('a') as authorization:
+            fcntl.flock(authorization, fcntl.LOCK_EX)
+            status = selection_status(settings, stage, expected, request)
+            if status:
+                return status
+            serving = serving_runtime(settings, stage)
+    if serving is not None:
+        settings = dict(settings, _prepare_deadline=time.monotonic() + 11)
+        decision = check_candidate(settings, stage, validate)
+        if decision is None:
+            return 'busy'
     with (state / 'operator.lock').open('a') as operator:
         if lock_operator is None:
             fcntl.flock(operator, fcntl.LOCK_EX)
@@ -325,49 +387,26 @@ def restart_source(settings, stage, validate=None, activate=None, expected=None,
         with stage.source_lock(settings, blocking=False) as acquired:
             if not acquired:
                 return 'busy'
-            if stage.source_revocation(settings).get('protect'):
-                return 'source revocation in progress'
-            if (state / 'intent').read_text().strip() != 'proxy':
-                return 'proxy intent changed'
-            if request is None and expected is not None:
-                stage.prepared_source(settings, expected)
             with (state / 'authorization.lock').open('a') as authorization:
                 fcntl.flock(authorization, fcntl.LOCK_EX)
-                verifying = any((state / name).exists() for name in ('profile-refresh-verifying.json',
-                                'profile-refresh-restart.json', 'profile-refresh-commit.json'))
-                if verifying:
-                    pending = stage.read_record(state / 'profile-refresh-verifying.json')
-                    if expected is None or pending.get('digest') != expected:
-                        return 'busy'
-                current = healthy_runtime(settings, stage, require_probe=False) if not verifying else None
-            if request is not None:
-                if (stage.read_record(state / 'source-apply.json') != request
-                        or application_binding(settings, stage, expected) != request['binding']):
-                    return 'snapshot mismatch'
-            if verifying:
-                return 'verifying'
-            # Keep the authority lock available to launch/sleep/recovery
-            # writers while checks run. Recheck after reacquiring EX.
-            decision = None
-            if current is not None:
-                settings = dict(settings, _prepare_deadline=time.monotonic() + 11)
-                decision = check_candidate(settings, stage, validate)
-            with (state / 'authorization.lock').open('a') as authorization:
-                fcntl.flock(authorization, fcntl.LOCK_EX)
-                if (state / 'intent').read_text().strip() != 'proxy':
-                    return 'proxy intent changed'
-                if stage.source_revocation(settings).get('protect'):
-                    return 'source revocation in progress'
-                if any((state / name).exists() for name in ('profile-refresh-verifying.json',
-                        'profile-refresh-restart.json', 'profile-refresh-commit.json')):
+                status = selection_status(settings, stage, expected, request)
+                if status:
+                    return status
+                if serving_runtime(settings, stage) != serving:
                     return 'busy'
-                if current is not None:
-                    if decision['accepted'] and source_binding(settings, stage)[3] != decision['binding']:
-                        return 'source changed during validation'
+                if decision is not None:
+                    if decision['binding'] is not None:
+                        try:
+                            unchanged = source_binding(settings, stage)[3] == decision['binding']
+                        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                            unchanged = False
+                        if not unchanged:
+                            return 'source changed during validation'
+                    finalize_candidate(settings, stage, decision)
+                    current = serving['digest']
                     equivalent = decision['accepted'] and (decision['digest'] == current or (
                         decision['equivalent'] and current == decision['binding']['baseline']))
-                    still_serving = healthy_runtime(settings, stage, require_probe=False) == current
-                    if equivalent and still_serving:
+                    if equivalent:
                         previous = stage.read_record(state / 'profile-refresh.json')
                         if previous.get('digest') != current or previous.get('result') != 'accepted':
                             stage.audit(state, 'accepted', settings.get('refresh_policy', 'strict'),
@@ -377,7 +416,7 @@ def restart_source(settings, stage, validate=None, activate=None, expected=None,
                     if (decision['accepted'] and not equivalent
                             and settings.get('refresh_policy', 'strict') == 'strict'):
                         decision.update(accepted=False, reason='operator authorization required')
-                    if still_serving and not decision['accepted']:
+                    if not decision['accepted']:
                         previous = stage.read_record(state / 'profile-refresh.json')
                         if decision['digest'] and not stage.pinned(state, decision['digest']):
                             stage.pin_candidate(state, decision['digest'])

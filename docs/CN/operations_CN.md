@@ -48,7 +48,7 @@ sudo proxy-control recover
 
 ### 门户登录
 
-先跑 `mihomo-off` 并授权切回 **A**，再用门户的实际字面 IP 拉起临时会话（比如 `firefox-portal http://192.168.1.1/`），relay 会只放行该地址的 80 和 443 端口，最多维持 15 分钟。
+先跑 `mihomo-off` 并授权切回 **A**，再用门户的字面 IP 启动临时会话，例如 `firefox-portal http://192.168.1.1/`。DNS 故障期间，中继也可以使用已验证的 **A** 策略，授权范围限于该地址的 80 和 443 端口，最多维持 15 分钟。
 
 ## 模式切换
 
@@ -97,11 +97,11 @@ sudo tailscale ping <手机的-tailnet-名称或-IP>
 | `/run/proxy-mode/routing-firewall.json` | 仅 root 可读的外层防火墙预期模型及选定传输脚本摘要 |
 | `/run/proxy-mode/health.json` | 探针覆盖范围、完整结论、HTTP/路由/DNS/TUN 独立诊断、证明来源与分层耗时 |
 | `/run/proxy-mode/heartbeat.json` | 最近成功监督轮次 |
-| `/run/netsec/state.json` | 验证结论、所验证代次与新鲜度 |
+| `/run/netsec/state.json` | 共用验证结论、所验证代次、新鲜度及 `paths` 中的各链路观测 |
 | `/run/dns-upstream/state.json` | DNS 模式/原因、加密策略、会话、预算、截止和 override |
 | `/run/dns-policy/state.json` | Broker 租约状态与应用代次 |
 | `/run/gost-relay/state.json` | Relay 观测与应用代次 |
-| `/run/netsec/alerts/*.json` | 各 owner 告警（`/run/netsec/failed` 汇总 owner） |
+| `/run/netsec/alerts/*.json` | 各服务的告警，`/run/netsec/failed` 汇总共用策略告警，`/run/netsec/dns-failed` 汇总 DNS 可用性告警 |
 | `/run/proxy-mode/intent`、`core-seen` | 单次开机意图和崩溃检测标记 |
 | `/run/proxy-mode/authorized-config`、`config-digest`、`authorize-window` | root 私有快照授权与一次性导入凭据 |
 | `/run/proxy-mode/profile-refresh.json` | 最近刷新结果、digest、固定原因、审计计数、上次自动批准和 20 条历史，权限 `0644` |
@@ -115,7 +115,9 @@ sudo tailscale ping <手机的-tailnet-名称或-IP>
 
 消费者读取原子 JSON（独立的 `status`、`reason`、`version`、`result`、`verified-version` 是兼容镜像）；仅原因变化更新 `revision`，内核策略提交更新 `policy_version`（`version`），跨新代次的检查结果直接丢弃。
 
-就绪要求模式、DNS、broker、relay 同代次且新鲜、无活动告警并有新鲜验证（`ok` 和 `degraded` 都表示硬性检查通过，`degraded` 另有观察性警告显示为 `Passed · warnings`，失败或未知不算就绪）。Broker 须为 `applied`，**B** 要求 DNS 状态 `proxy`，严格 DNS 下的 **A** 接受 `dot` 或 `dot-priming`；消费者默认有效期 120 秒、验证 420 秒，boot identity 和单调时间戳会挡掉跨开机、未来和陈旧记录。
+`proxy-status --json` 的 `paths` 会为 `core`、`transparent`、`relay`、`dns`、`strict`、`loopback` 和 `full` 分别给出 `ready` 和 `reasons`。各链路都要求当前策略已验证且没有共用告警。**B** 的远程链路在启用内核授权时还须有有效租约。Gost、公共 DNS 和严格入口各有独立检查，等待 **B** 就绪时回环链路也可以可用。访客 DNS 和中继的状态由验证器单独记录。
+
+`proxy-control wait` 和 `proxy-control status` 默认检查 `full`，包括 Gost 和公共 DNS。DNS 要求 broker 已应用租约且上游模式匹配，**B** 要求 `proxy`，严格 DNS 下的 **A** 接受 `dot` 或 `dot-priming`。全部检查通过时验证结论为 `ok`，共用策略检查通过但链路或观测有告警时为 `degraded`。消费者默认有效期 120 秒，验证有效期 420 秒。启动标识、策略代次和单调时间戳共同校验记录的有效性。
 
 | 原因 | 定位方向 |
 |---|---|
@@ -173,7 +175,7 @@ sudo proxy-inspect --drops | jq '{available,error,policy,state_consistent,groups
 
 ## 协调与防火墙恢复
 
-Socket 目录事件、TUN link 监视、`nft` 事件、NetworkManager dispatcher 和 `dhcpcd` hook 都会唤醒监督器，辅以自适应轮询（转换中 2 秒、执行模式最多 5 秒、直连最多 60 秒）和 90 秒模式监督器 watchdog（取消的探针不算失败观测）。
+Socket 目录事件、TUN 链路变化、`nft` 策略变化、NetworkManager dispatcher 和 `dhcpcd` hook 会唤醒监督器。自适应轮询用于兜底，转换中每两秒检查一次，执行模式和直连模式最长分别等 5 秒和 60 秒，模式监督器另有 90 秒 watchdog。普通唤醒安排下一轮检查，授权绑定变化或确认故障才会废弃正在运行的探针。测速租约更新期间，监督器按现有节奏运行。
 
 构建期[预期规则](../../system/config/network/proxy/coordinator.nix)在 LKL 用户态内核里用同版 `nft` 生成。Verifier 比对所属表、hook、priority、policy 和完整有序表达式（仅规范化 handle、counter、集合元素顺序和受严控的 DNS 租约；读取/解析错误算失败，正确安装的 **C** 哪怕没有核心也能过）。`nftables-verify` 报出失败和告警后仍退出 `0` 让修复/重建继续，所以要看 JSON 结论别只看 unit 退出码（各组件只清自己的告警，忙碌轮次保留排队验证请求）。
 
@@ -207,12 +209,14 @@ sudo systemctl start nftables-verify.service
 
 宿主的 `Mihomo` 接口是受管 `veth`，看实际核心 TUN 和 `auto-redirect` 表用 `sudo ip -n lf-mihomo-core link` 和 `sudo ip netns exec lf-mihomo-core nft list table inet mihomo`，完整就绪看 `proxy-control status proxy --check`（光有宿主接口不算就绪）。
 
-`mihomo-on` 停掉核心后重建私有命名空间、保持来源授权流程并断开已有核心连接，物理上行变化和休眠唤醒也会自动重启已授权核心。万一 LAN/VPN 和内部地址冲突，通过 `my.proxy.coreLink` 换一组空闲私有 `/30` 和 `/64`（子网和 host/core 端点一起改，别删重叠检查）。内部 MAC 是独立的本地单播地址，与物理 MAC 随机化无关，激活前记得留好上一代系统。
+需要新运行实例时，`mihomo-on` 会重启核心并重建私有命名空间，保留来源授权并断开已有核心连接。监督器会修复任一地址族缺失的受管宿主规则和路由。若有外部条目冲突，日志会指出冲突位置，受影响的代理策略阻断至冲突消失。实际选路切换或休眠唤醒也会触发自动重启并重新获取授权。 [核心网络命名空间](network_CN.md#核心网络命名空间)
+
+如果 LAN 或 VPN 和内部链路重叠，通过 `my.proxy.coreLink` 换一组空闲私有 `/30` 和 `/64`，并一并调整各子网的宿主和核心端点。内部 MAC 是独立的本地单播地址，物理网卡仍可以独立使用 MAC 随机化。激活前记得留好上一代系统。
 
 要退回使用宿主 TUN 的旧代次：
 
 1. 执行 `sudo proxy-control off` 并等 **A** 就绪。
-2. 停掉 `mihomo-core-network.service`（清理只删它自己的 namespace、`veth` 和路由优先级，拒绝删外来接口或旧 TUN）。
+2. 停掉 `mihomo-core-network.service`，清理该服务自己的命名空间、`veth` 和记录的宿主选路条目。
 3. 激活选定代次，按正常 `mihomo-on` 流程启动。
 
 ## 配置入口

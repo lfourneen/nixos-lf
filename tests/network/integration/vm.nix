@@ -280,6 +280,12 @@ pkgs.testers.runNixOSTest {
         cli = pkgs.writeShellScript "fixture-tailnet-status" ''cat /run/netsec-tailnet-status.json'';
       };
     }));
+    systemd.services.dns-resolved-policy.serviceConfig.ExecStartPre = pkgs.writeShellScript "hold-fixture-resolved" ''
+      if [ -e /run/netsec-tailnet/hold-reconcile ]; then
+        ${pkgs.coreutils}/bin/touch /run/netsec-tailnet/reconcile-waiting
+        while [ -e /run/netsec-tailnet/hold-reconcile ]; do ${pkgs.coreutils}/bin/sleep 0.1; done
+      fi
+    '';
 
     environment.etc."netsec-events.py".source = ../../../system/config/network/proxy/events.py;
     environment.etc."netsec-events-test.py".source = ./events_fixture.py;
@@ -547,7 +553,7 @@ pkgs.testers.runNixOSTest {
             assert "203.0.113.43" in response and " ad" in response, response
         assert max(stale_latencies) < 1.5, stale_latencies
         machine.succeed("printf %s " + shlex.quote(json.dumps(stale_latencies)) + " >/tmp/dns-stale-baseline.json")
-        machine.copy_from_vm("/tmp/dns-stale-baseline.json")
+        machine.copy_from_machine("/tmp/dns-stale-baseline.json")
         machine.succeed("nft delete table inet stale_timeout")
         # This new name has never been queried. Only cached NSEC can prove AD
         # now; the real upstream is stopped, including all persistent TLS sockets.
@@ -909,6 +915,22 @@ pkgs.testers.runNixOSTest {
         core_dns = ("127.0.0.1", 1053)
         system_dns = ("127.0.0.53", 53)
         tailnet_status("tailfixture.ts.net")
+        # The public forwarder can publish a fresh B observation while the
+        # conditional resolver's job is still waiting.
+        machine.succeed("touch /run/netsec-tailnet/hold-reconcile")
+        try:
+            machine.wait_until_succeeds("systemctl start --no-block dns-resolved-policy.service && "
+                                        "test -e /run/netsec-tailnet/reconcile-waiting", timeout=12)
+            previous_dns = machine.succeed("jq -r .monotonic_seconds /run/dns-upstream/state.json").strip()
+            machine.wait_until_succeeds(
+                "systemctl kill -s WINCH --kill-whom=main dns-upstream.service && "
+                f"jq -e --argjson before {previous_dns} "
+                "'.mode == \"proxy\" and .monotonic_seconds > $before' /run/dns-upstream/state.json && "
+                "systemctl show -p SubState --value dns-resolved-policy.service | grep -qx start-pre",
+                timeout=12,
+            )
+        finally:
+            machine.succeed("rm -f /run/netsec-tailnet/hold-reconcile /run/netsec-tailnet/reconcile-waiting")
         check_magic("core.tailfixture.ts.net", *core_dns)
         check_magic("system.tailfixture.ts.net", *system_dns)
         check_public("core.other.ts.net", *core_dns)

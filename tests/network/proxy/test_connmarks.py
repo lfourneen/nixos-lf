@@ -118,8 +118,14 @@ def main(source, registry, expected, settings_path, namespace, nft, lkl):
         entries = compile_rules(rules)
         check_marks(entries, named, scope)
         reached_chains(entries)
-        match = f'meta mark {registry["sourceRecoveryConnmark"]} ct mark {registry["sourceRecoveryConnmark"]} return'
+        match = (f'meta mark {registry["sourceRecoveryConnmark"]} ct mark {registry["sourceRecoveryConnmark"]}'
+                 f' {routing.PROVE_ALLOW}')
         assert rules.count(match) == 2, f"{scope}: missing source recovery ingress or egress rule"
+        guards = [chain for entry in entries if (chain := entry.get("chain")) and chain["table"] == "lf_policy_guard"]
+        assert {chain["name"] for chain in guards} == {
+            "lf_routing_clear_input", "lf_routing_require_input",
+            "lf_routing_clear_postrouting", "lf_routing_require_postrouting",
+        }
     with patch.object(routing, "binding", return_value={"routing_requested": "rules"}):
         compatibility = routing.firewall(settings, "proxy")
     for rules in (routing.firewall(settings, "direct"), compatibility):

@@ -13,4 +13,6 @@
   core6 = "fd46:6c66:636f::2";
   subnet6 = "fd46:6c66:636f::/64";
   observer = "/run/mihomo-network/observer.sock";
+  supervisorObserver = "/run/mihomo-network/supervisor.sock";
+  strictObserver = "/run/mihomo-network/strict.sock";
 }

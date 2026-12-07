@@ -60,6 +60,7 @@ in
       wg = "${pkgs.wireguard-tools}/bin/wg";
       ping = "${pkgs.iputils}/bin/ping";
       module = ./ip_tunnel.py;
+      rpdbModule = ./rpdb.py;
     };
 
     boot.kernelModules = lib.optional (cfg != null) "wireguard";

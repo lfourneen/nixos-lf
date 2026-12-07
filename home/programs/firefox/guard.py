@@ -88,18 +88,21 @@ def arguments(values):
 
 
 def local_ui(values):
-    """Only a literal loopback page is safe while the host is in Mode C."""
+    """Recognize a single literal loopback HTTP(S) recovery URL."""
     urls = [value for value in values if not value.startswith("-")]
     flags = [value for value in values if value.startswith("-")]
     if len(urls) != 1 or set(flags) - {"--new-window", "--private-window", "--new-tab"}:
         return False
     try:
         target = urlsplit(urls[0])
-        address = ipaddress.ip_address(target.hostname)
+        host = target.hostname
+        address = ipaddress.ip_address(host)
+        port = target.port
     except (TypeError, ValueError):
         return False
-    return (target.scheme in {"http", "https"} and address.is_loopback
-            and not target.username and not target.password)
+    authority = f"[{host}]" if address.version == 6 else host
+    return (target.scheme in {"http", "https"} and address.is_loopback and port != 0
+            and re.fullmatch(re.escape(authority) + r"(?::[0-9]+)?", target.netloc, re.IGNORECASE) is not None)
 
 
 def verify_running_generation(profile, binary):
@@ -146,15 +149,22 @@ def prepare(settings, binary, values=(), check=None, check_core=None, check_font
         if grant is None:
             raise ValueError("the portal browser is available only in verified explicit Mode A")
     else:
-        verdict = check(target="proxy", **freshness)
+        require_proxy = settings.get("requireProxy")
+        loopback = not require_proxy and local_ui(values)
+        path = "transparent" if settings.get("networkPath") == "transparent" else "relay"
+        if require_proxy:
+            path = "strict"
+        elif loopback:
+            path = "loopback"
+        verdict = check(target="proxy", path=path, **freshness)
         mode = verdict.get("mode", "unknown")
-        if settings.get("requireProxy") and mode != "proxy":
+        if require_proxy and mode != "proxy":
             raise ValueError("this browser requires healthy proxy Mode B")
-        if mode not in {"direct", "proxy"} and (mode != "blocked" or not local_ui(values)):
+        if mode not in {"direct", "proxy"} and (mode != "blocked" or not loopback):
             raise ValueError("network policy is " + mode + "; use mihomo-on/mihomo-off")
-        if mode == "proxy":
-            if not verdict.get("ready"):
-                raise ValueError("proxy is not ready: " + "; ".join(verdict["reasons"]))
+        if (loopback or mode == "proxy") and not verdict.get("ready"):
+            raise ValueError(path + " path is not ready: " + "; ".join(verdict["reasons"]))
+        if mode == "proxy" and not loopback:
             (verify_core if check_core is None else check_core)(settings, verdict)
     (verify_fonts if check_fonts is None else check_fonts)(settings)
     # A sandbox's profile lock contains a namespace PID, not a desktop PID.
@@ -168,11 +178,12 @@ def prepare(settings, binary, values=(), check=None, check_core=None, check_font
             raise ValueError("portal authorization changed during browser launch")
         settings["portalAuthority"] = grant
     else:
-        current = check(target="proxy", **freshness)
+        current = check(target="proxy", path=path, **freshness)
         if (current.get("mode") != mode or current.get("policy_version") != verdict.get("policy_version")
-                or mode == "proxy" and (not current.get("ready") or any(
+                or (loopback or mode == "proxy") and not current.get("ready")
+                or mode == "proxy" and not loopback and any(
                     current.get(key) != verdict.get(key) for key in (
-                        "routing_applied", "routing_epoch", "routing_policy_digest", "egress_requested", "egress_epoch")))):
+                        "routing_applied", "routing_epoch", "routing_policy_digest", "egress_requested", "egress_epoch"))):
             raise ValueError("network state changed during browser launch; retry")
     if check_only:
         return []

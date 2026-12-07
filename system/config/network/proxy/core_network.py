@@ -3,24 +3,53 @@
 Only the host setup and mode coordinator modify host network objects. The
 helper, core and observer enter the namespace through systemd before exec.
 """
+from contextlib import ExitStack
+import fcntl
+import grp
 import importlib.util
 import ipaddress
 import json
 import os
 from pathlib import Path
+from queue import Queue
 import re
 import select
+import shlex
 import socket
 import stat
 import struct
 import subprocess
 import sys
+import tempfile
+from threading import Thread
 import time
 
 
-def run(settings, program, *args, **kwargs):
+OBSERVATION_TIMEOUT = 2
+MAX_OBSERVATION_SIZE = 1048576
+PEER_CREDENTIALS = struct.Struct('iII')
+ROUTE_PROTOCOL = '241'
+TOPOLOGY_OWNER = Path('/run/mihomo-network-owner')
+ROUTES_OWNER = Path('/run/mihomo-network-routes.json')
+ROUTES_LOCK = Path('/run/mihomo-network-routes.lock')
+PROXY_INTENT = Path('/run/proxy-mode/intent')
+RESUME_REQUEST = Path('/run/proxy-mode/uplink-resume.json')
+UPLINK_STATE = Path('/run/mihomo-core-uplink-watch/applied.json')
+MAX_UPLINK_PEERS = 16
+DEFAULT_DESTINATIONS = {4: '9.9.9.9', 6: '2620:fe::fe'}
+
+
+class ObservationUnavailable(ValueError):
+    """The kernel observation could not be completed."""
+
+
+class ObservationMismatch(ValueError):
+    """A trusted observer or a required kernel object failed authentication."""
+
+
+def run(settings, program, *args, check=True, timeout=5, **kwargs):
     return subprocess.run([settings[program], *map(str, args)], text=True,
-                          capture_output=True, check=True, timeout=5, **kwargs)
+                          capture_output=True, check=check, timeout=timeout, **kwargs)
 
 
 def module(name, settings):
@@ -30,81 +59,185 @@ def module(name, settings):
     return result
 
 
+def remaining(deadline):
+    value = deadline - time.monotonic()
+    if value <= 0:
+        raise TimeoutError('namespace observation deadline exhausted')
+    return value
+
+
+def peer_uid(stream):
+    _, uid, _ = PEER_CREDENTIALS.unpack(
+        stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEER_CREDENTIALS.size))
+    return uid
+
+
 def request(path, operation, deadline=None):
     """Ask the root-owned, capless observer for one fixed read-only operation."""
-    deadline = time.monotonic() + 2 if deadline is None else deadline
-    def remaining():
-        value = deadline - time.monotonic()
-        if value <= 0:
-            raise TimeoutError('namespace observation deadline exhausted')
-        return value
+    deadline = time.monotonic() + OBSERVATION_TIMEOUT if deadline is None else deadline
+    try:
+        info = os.stat(path, follow_symlinks=False)
+        parent = os.stat(Path(path).parent, follow_symlinks=False)
+        if (info.st_uid != 0 or not stat.S_ISSOCK(info.st_mode) or parent.st_uid != 0
+                or not stat.S_ISDIR(parent.st_mode) or parent.st_mode & 0o022):
+            raise ObservationMismatch('unsafe namespace observer socket')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+            stream.settimeout(remaining(deadline))
+            stream.connect(path)
+            if peer_uid(stream) != 0:
+                raise ObservationMismatch('namespace observer is not root')
+            stream.settimeout(remaining(deadline))
+            stream.sendall(operation.encode() + b'\n')
+            data = bytearray()
+            while True:
+                stream.settimeout(remaining(deadline))
+                chunk = stream.recv(65536)
+                if not chunk:
+                    break
+                data.extend(chunk)
+                if len(data) > MAX_OBSERVATION_SIZE:
+                    raise ObservationUnavailable('oversized namespace observation')
+        result = json.loads(data)
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError, struct.error) as error:
+        raise ObservationUnavailable(f'namespace observation unavailable: {error}') from error
+    if not isinstance(result, dict):
+        raise ObservationUnavailable('invalid namespace observation')
+    if result.get('ok') is True:
+        return result
+    detail = str(result.get('detail', 'unknown'))[:512]
+    if result.get('status') == 'mismatch':
+        raise ObservationMismatch(detail)
+    raise ObservationUnavailable('namespace observation unavailable: ' + detail)
 
-    info = os.stat(path, follow_symlinks=False)
-    parent = os.stat(Path(path).parent, follow_symlinks=False)
-    if info.st_uid != 0 or not stat.S_ISSOCK(info.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
-        raise ValueError('unsafe namespace observer socket')
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
-        stream.settimeout(remaining())
-        stream.connect(path)
-        _, uid, _ = struct.unpack('3i', stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        if uid != 0:
-            raise ValueError('namespace observer is not root')
-        stream.settimeout(remaining())
-        stream.sendall(operation.encode() + b'\n')
-        data = bytearray()
-        while True:
-            stream.settimeout(remaining())
-            chunk = stream.recv(65536)
+
+def observe_connection(stream, uids, operations, mismatch):
+    deadline = time.monotonic() + OBSERVATION_TIMEOUT
+    try:
+        uid = peer_uid(stream)
+        if uid not in uids:
+            raise ObservationMismatch('caller is not authorized for this observer socket')
+        operation = bytearray()
+        while len(operation) < 32 and not operation.endswith(b'\n'):
+            stream.settimeout(remaining(deadline))
+            chunk = stream.recv(32 - len(operation))
             if not chunk:
-                break
-            data.extend(chunk)
-            if len(data) > 1048576:
-                raise ValueError('oversized namespace observation')
-    result = json.loads(data)
-    if result.get('ok') is not True:
-        raise ValueError('namespace observation unavailable: ' + str(result.get('detail', 'unknown'))[:512])
-    return result
+                return
+            operation.extend(chunk)
+        operation = bytes(operation)
+        handler = operations.get(operation)
+        if handler is None or (operation == b'uplink-peers\n' and uid != 0):
+            raise ObservationMismatch('operation is not authorized for this observer socket')
+        payload = json.dumps({'ok': True, **handler(deadline)}).encode()
+        if len(payload) > MAX_OBSERVATION_SIZE:
+            raise ObservationUnavailable('oversized namespace observation')
+    except (ObservationMismatch, mismatch) as error:
+        payload = json.dumps({'ok': False, 'status': 'mismatch', 'detail': str(error)[:512]}).encode()
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, struct.error) as error:
+        payload = json.dumps({'ok': False, 'detail': str(error)[:512]}).encode()
+    try:
+        stream.settimeout(remaining(deadline))
+        stream.sendall(payload)
+    except OSError:
+        pass
 
 
-def observe(settings):
-    path = settings['observer']
-    Path(path).unlink(missing_ok=True)
-    listeners, tun = module('listeners', settings), module('tun', settings)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
-        server.bind(path)
-        # Read-only observations have the same audience as unprivileged ss.
-        os.chmod(path, 0o666)
-        server.listen(32)
+def observe_worker(server, uids, operations, mismatch, failures):
+    try:
         while True:
             stream, _ = server.accept()
             with stream:
-                stream.settimeout(2)
-                try:
-                    operation = stream.recv(32)
-                    if operation == b'listeners\n':
-                        sockets = listeners.snapshot(settings['ss'], {'tcp', 'udp'})
-                        for item in sockets:
-                            item['namespace'] = True
-                        result = {'ok': True, 'sockets': sockets}
-                    elif operation == b'tun\n':
-                        tun.check({'ip': settings['ip'], 'device': settings['interface'],
-                                   'table': settings['table'], 'ipv6': settings['ipv6'],
-                                   'uids': [0, settings['desktopUid']]})
-                        result = {'ok': True}
-                    elif operation == b'strict-tcp4\n':
-                        lines = Path('/proc/net/tcp').read_text().splitlines()
-                        endpoint = f'0100007F:{settings["ports"]["mihomoStrict"]:04X}'
-                        selected = [line for line in lines[1:] if len(line.split()) > 9
-                                    and line.split()[1] == endpoint and line.split()[3] == '01']
-                        result = {'ok': True, 'table': '\n'.join(lines[:1] + selected)}
-                    else:
-                        result = {'ok': False}
-                except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-                    result = {'ok': False, 'detail': str(error)[:512]}
-                try:
-                    stream.sendall(json.dumps(result).encode())
-                except OSError:
-                    pass
+                observe_connection(stream, uids, operations, mismatch)
+    except Exception as error:
+        failures.put(error)
+
+
+def uplink_peers(uid, deadline):
+    peers = {4: set(), 6: set()}
+    for family in (4, 6):
+        suffix = '' if family == 4 else '6'
+        for protocol in ('tcp', 'udp'):
+            with Path(f'/proc/net/{protocol}{suffix}').open() as table:
+                next(table, '')
+                for line in table:
+                    remaining(deadline)
+                    fields = line.split()
+                    if len(fields) < 10 or fields[7] != str(uid) or fields[3] != '01':
+                        continue
+                    endpoint, port = fields[2].split(':')
+                    if port == '0000':
+                        continue
+                    packed = b''.join(int(endpoint[i:i + 8], 16).to_bytes(4, sys.byteorder)
+                                      for i in range(0, len(endpoint), 8))
+                    address = ipaddress.ip_address(packed)
+                    address = getattr(address, 'ipv4_mapped', None) or address
+                    if not (address.is_loopback or address.is_link_local or address.is_unspecified):
+                        addresses = peers[address.version]
+                        if len(addresses) < MAX_UPLINK_PEERS:
+                            addresses.add(str(address))
+                    if len(peers[family]) >= MAX_UPLINK_PEERS:
+                        break
+            if len(peers[family]) >= MAX_UPLINK_PEERS:
+                break
+    return {str(family): sorted(addresses) for family, addresses in peers.items()}
+
+
+def observe(settings):
+    listeners, tun = module('listeners', settings), module('tun', settings)
+
+    def listener_snapshot(deadline):
+        sockets = listeners.snapshot(settings['ss'], {'tcp', 'udp'}, deadline=deadline)
+        return {'sockets': [dict(item, namespace=True) for item in sockets]}
+
+    def tun_snapshot(deadline):
+        tun.check({'ip': settings['ip'], 'device': settings['interface'], 'table': settings['table'],
+                   'ipv6': settings['ipv6'], 'uids': [0, settings['desktopUid']]}, deadline=deadline)
+        return {}
+
+    def strict_snapshot(deadline):
+        endpoint = f'0100007F:{settings["ports"]["mihomoStrict"]:04X}'
+        selected, size = [], 0
+        with Path('/proc/net/tcp').open() as table:
+            header = table.readline()
+            if not header:
+                raise ObservationUnavailable('missing kernel TCP observation')
+            for line in table:
+                remaining(deadline)
+                fields = line.split()
+                if len(fields) < 10:
+                    raise ObservationUnavailable('incomplete kernel TCP observation')
+                if fields[1] == endpoint and fields[3] == '01':
+                    size += len(line)
+                    if size > MAX_OBSERVATION_SIZE:
+                        raise ObservationUnavailable('oversized kernel TCP observation')
+                    selected.append(line)
+        return {'table': header + ''.join(selected)}
+
+    trusted_uids = {0, settings['relayUid']}
+    relay_gid = grp.getgrnam('gost').gr_gid
+    listener_operations = {b'listeners\n': listener_snapshot}
+    # Each endpoint has its own accept queue and workers. The strict relay can
+    # receive bursts of browser connections without consuming supervision slots.
+    endpoints = [
+        (settings['observer'], 0o666, 4, 2, {0, settings['desktopUid']}, listener_operations),
+        (settings['supervisorObserver'], 0o660, 8, 3, trusted_uids,
+         {**listener_operations, b'tun\n': tun_snapshot,
+          b'uplink-peers\n': lambda deadline: {'peers': uplink_peers(settings['coreUid'], deadline)}}),
+        (settings['strictObserver'], 0o660, 16, 2, trusted_uids, {b'strict-tcp4\n': strict_snapshot}),
+    ]
+    failures = Queue()
+    with ExitStack() as stack:
+        for path, mode, backlog, workers, uids, operations in endpoints:
+            Path(path).unlink(missing_ok=True)
+            server = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            server.bind(path)
+            if mode == 0o660:
+                os.chown(path, -1, relay_gid)
+            os.chmod(path, mode)
+            server.listen(backlog)
+            for _ in range(workers):
+                Thread(target=observe_worker, args=(server, uids, operations, tun.TunMismatch, failures),
+                       daemon=True).start()
+        raise failures.get()
 
 
 def validate(settings):
@@ -134,7 +267,7 @@ def validate(settings):
         raise ValueError('coreLink MAC addresses must be distinct locally administered unicast addresses')
 
 
-def check_overlap(s):
+def check_overlap(s, routes_by_family=None):
     """Never take an existing LAN/VPN prefix for our internal point-to-point link."""
     networks = [ipaddress.ip_network(s['subnet4'])]
     if s['ipv6']:
@@ -147,11 +280,13 @@ def check_overlap(s):
             if any(value.version == net.version and value.overlaps(net) for net in networks):
                 raise ValueError('coreLink overlaps an existing interface address; configure a different internal subnet')
     for net in networks:
-        for item in json.loads(run(s, 'ip', '-j', f'-{net.version}', 'route', 'show', 'table', 'all').stdout):
+        routes = (routes_by_family[net.version] if routes_by_family is not None else
+                  json.loads(run(s, 'ip', '-j', f'-{net.version}', 'route', 'show', 'table', 'all').stdout))
+        for item in routes:
             destination = item.get('dst', 'default')
             if (destination == 'default' or item.get('dev') == s['interface']
                     or str(item.get('table', 'main')) == str(s['table'])
-                    or item.get('type') == 'throw'):
+                    or str(item.get('type')) in ('throw', '9')):
                 continue
             value = ipaddress.ip_network(destination, strict=False)
             if value.version == net.version and value.overlaps(net):
@@ -346,7 +481,7 @@ def teardown(s):
     validate(s)
     namespace, device = s['namespace'], s['interface']
     ns_path = Path(s['namespacePath'])
-    owner = Path('/run/mihomo-network-owner')
+    owner = TOPOLOGY_OWNER
     present = Path('/sys/class/net', device).exists()
     if not owner.exists():
         if ns_path.exists() or present:
@@ -375,8 +510,8 @@ def setup(s, policy):
     check_overlap(s)
     teardown(s)
     namespace, device = s['namespace'], s['interface']
-    owner = Path('/run/mihomo-network-owner')
-    owner.write_text('fixed core topology\n')
+    owner = TOPOLOGY_OWNER
+    owner.write_text('fixed core topology v2\n')
     run(s, 'ip', 'netns', 'add', namespace)
     run(s, 'ip', 'link', 'add', device, 'address', s['hostMac'], 'type', 'veth',
         'peer', 'name', s['peer'], 'address', s['coreMac'])
@@ -418,108 +553,376 @@ def setup(s, policy):
         run(s, 'ip', 'route', 'replace', s['fake'], 'via', s['core4'], 'dev', device)
 
 
+def rule_specs(policy):
+    # Keep the core's own transport from falling through into the TUN table
+    # if the main table no longer has a route to an upstream.
+    selectors = [('iif', policy['interface'], 'lookup', 'main'),
+                 ('iif', policy['interface'], 'unreachable'),
+                 ('fwmark', policy['coreMark'], 'lookup', 'main'),
+                 ('fwmark', policy['tailscaleMark'], 'lookup', 'main')]
+    selectors.extend(('uidrange', f'{uid}-{uid}', 'lookup', 'main') for uid in policy['bypassUids'])
+    selectors.append(('lookup', policy['table']))
+    return [(policy['rule'] + index, selector) for index, selector in enumerate(selectors)]
+
+
+def route_specs(policy, family):
+    table = str(policy['table'])
+    owns = {'table': table, 'protocol': ROUTE_PROTOCOL}
+    default = dict(owns, dst='default', gateway=str(ipaddress.ip_address(policy[f'core{family}'])),
+                   dev=policy['interface'], flags=['onlink'])
+    yield default, ('default', 'via', default['gateway'], 'dev', default['dev'], 'onlink')
+    for prefix in dict.fromkeys(policy['routeExclude']):
+        network = ipaddress.ip_network(prefix)
+        if network.version == family:
+            yield dict(owns, dst=str(network), type='throw'), ('throw', str(network))
+
+
+def route_identity(record, family):
+    route = dict(record)
+    route['table'] = str(route.get('table', 'main'))
+    if 'protocol' in route:
+        route['protocol'] = str(route['protocol'])
+    if route['dst'] != 'default':
+        route['dst'] = str(ipaddress.ip_network(route['dst'], strict=False))
+    if route.get('flags') == []:
+        route.pop('flags')
+    if str(route.get('type')) in ('unicast', '1'):
+        route.pop('type')
+    if str(route.get('type')) in ('throw', '9'):
+        route['type'] = 'throw'
+        if route.get('dev') == 'lo':
+            route.pop('dev')
+    if route.get('metric') == (1024 if family == 6 else 0):
+        route.pop('metric')
+    if route.get('pref') == 'medium':
+        route.pop('pref')
+    return route
+
+
+def atomic_json(path, value):
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, prefix='.' + path.name,
+                                     delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(value, stream)
+            stream.flush()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def route_plan(s, family, current, previous, rule_rows, route_rows, rpdb, legacy):
+    specs = rule_specs(current) if current and (family == 4 or current['ipv6']) else []
+    expected = [(rpdb.expected(priority, (*args, 'protocol', ROUTE_PROTOCOL)), args)
+                for priority, args in specs]
+    retired = [(rpdb.expected(priority, (*args, 'protocol', ROUTE_PROTOCOL)), args)
+               for policy in previous if family == 4 or policy['ipv6'] for priority, args in rule_specs(policy)]
+    if legacy and (family == 4 or s['ipv6']):
+        legacy_rules = rule_specs(s)
+        legacy_direct, legacy_stop = [args for _, args in legacy_rules[:2]]
+        for row in rule_rows:
+            priority = row['priority']
+            if row != rpdb.expected(priority, legacy_direct):
+                continue
+            if rpdb.expected(priority + 1, legacy_stop) not in rule_rows:
+                continue
+            if priority != s['rule']:
+                raise ValueError(f"IPv{family} legacy core routing at priority {priority}; stop the previous configuration first")
+            catchall, _ = legacy_rules[-1]
+            for other in rule_rows:
+                if (other['priority'] == catchall and other.get('table') not in (None, str(s['table']))
+                        and other == rpdb.expected(catchall, ('lookup', other['table']))):
+                    raise ValueError(f"IPv{family} legacy core routing uses table {other['table']}; "
+                                     "stop the previous configuration first")
+        retired += [(rpdb.expected(priority, args), args) for priority, args in legacy_rules]
+
+    commands = []
+    active_priorities = {rule['priority'] for rule, _ in expected}
+    for row in rule_rows:
+        if row['priority'] in active_priorities and not any(row == rule for rule, _ in expected + retired):
+            raise ValueError(f"IPv{family} foreign policy rule at priority {row['priority']}: {row}")
+    for rule, args in retired:
+        if any(rule == wanted for wanted, _ in expected):
+            continue
+        count = rpdb.rule_deletions(family, rule, rule_rows)
+        for _ in range(count):
+            action = ('type', 'unicast') if 'table' in rule else ()
+            protocol = ('protocol', ROUTE_PROTOCOL) if 'protocol' in rule else ()
+            commands.append(('rule', 'del', 'pref', rule['priority'], *args, *action, *protocol))
+            rule_rows.remove(rule)
+
+    targets = list(route_specs(current, family)) if specs else []
+    old_routes = [(route, args) for policy in previous if family == 4 or policy['ipv6']
+                  for route, args in route_specs(policy, family)]
+    # Old versions left the FIB table behind on off. Keep its exact useful
+    # entries and migrate them with the same route replacement as new entries.
+    legacy_targets = [(dict(route, protocol='3'), route) for route, _ in targets]
+    route_rows = [route_identity(row, family) for row in route_rows]
+    if specs:
+        for row in route_rows:
+            if row['table'] != str(current['table']):
+                continue
+            legacy_row = dict(row, protocol=row.get('protocol', '3'))
+            if not (any(row == route for route, _ in targets + old_routes)
+                    or any(legacy_row == route for route, _ in legacy_targets)):
+                raise ValueError(f"IPv{family} foreign route in table {current['table']}: {row}")
+    for route, args in old_routes:
+        if route in route_rows and not any(route == wanted for wanted, _ in targets):
+            keys = ('table', 'protocol', 'dst', 'type', 'gateway', 'dev')
+            if any(other != route and all(other.get(key) == route.get(key) for key in keys) for other in route_rows):
+                raise ValueError(f"IPv{family} ambiguous route in table {route['table']}: {route['dst']}")
+            commands.append(('route', 'del', *args, 'table', route['table'], 'proto', ROUTE_PROTOCOL))
+            route_rows.remove(route)
+    for route, args in targets:
+        if route not in route_rows:
+            commands.append(('route', 'replace', *args, 'table', route['table'], 'proto', ROUTE_PROTOCOL))
+    # Install the bypass and unreachable rules before the catch-all.
+    for rule, args in expected:
+        if rule not in rule_rows:
+            commands.append(('rule', 'add', 'pref', rule['priority'], *args, 'protocol', ROUTE_PROTOCOL))
+    return commands
+
+
 def routes(s, enabled):
-    """The host coordinator owns only fixed rule priorities and its table."""
-    if enabled:
-        check_overlap(s)
-        if not s['tun']:
-            return
-    for family, gateway in [(4, s['core4'])] + ([(6, s['core6'])] if s['ipv6'] else []):
-        rules = json.loads(run(s, 'ip', '-j', f'-{family}', 'rule', 'show').stdout)
-        priorities = {rule['priority'] for rule in rules}
-        base = s['rule']
-        if not enabled:
-            for index in range(10):
-                if base + index in priorities:
-                    run(s, 'ip', f'-{family}', 'rule', 'del', 'pref', base + index)
-            continue
-        if base in priorities:
-            continue
-        if not Path('/sys/class/net', s['interface']).exists():
-            raise ValueError('managed core veth is absent')
-        # Creating a default first makes an initially absent FIB table a valid
-        # flush target. A missing table is not an installation permission error.
-        run(s, 'ip', f'-{family}', 'route', 'replace', 'table', s['table'], 'default',
-            'via', gateway, 'dev', s['interface'], 'onlink')
-        run(s, 'ip', f'-{family}', 'route', 'flush', 'table', s['table'])
-        run(s, 'ip', f'-{family}', 'route', 'add', 'table', s['table'], 'default',
-            'via', gateway, 'dev', s['interface'], 'onlink')
-        for cidr in s['routeExclude']:
-            if ipaddress.ip_network(cidr).version == family:
-                run(s, 'ip', f'-{family}', 'route', 'replace', 'throw', cidr, 'table', s['table'])
-        # Namespace transport may use only the main routing result, after the
-        # independent ingress/forwarding grant check; its marks are scrubbed.
-        # A missing physical route must terminate lookup. Falling through the
-        # main-table rule would send the core's own transport back into itself
-        # via our later catch-all TUN table during uplink renewal/outages.
-        specifications = [(['iif', s['interface']], 'main'),
-                          (['iif', s['interface']], None),
-                          (['fwmark', str(s['coreMark'])], 'main'),
-                          (['fwmark', str(s['tailscaleMark'])], 'main')]
-        for uid in s['bypassUids']:
-            specifications.append((['uidrange', f'{uid}-{uid}'], 'main'))
-        specifications.append(([], str(s['table'])))
-        for index, (selector, table) in reversed(list(enumerate(specifications))):
-            action = ['lookup', table] if table is not None else ['unreachable']
-            run(s, 'ip', f'-{family}', 'rule', 'add', 'pref', base + index, *selector, *action)
+    with ROUTES_LOCK.open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        reconcile_routes(s, enabled)
 
 
-def renew(s):
-    """Renew only the existing proxy-intent service through a fixed operation."""
+def reconcile_routes(s, enabled):
+    if enabled and not s['tun']:
+        enabled = False
+    if enabled and not Path('/sys/class/net', s['interface']).exists():
+        raise ValueError('managed core veth is absent')
+    record = {key: s[key] for key in ('rule', 'table', 'interface', 'core4', 'core6', 'ipv6',
+                                     'coreMark', 'tailscaleMark', 'bypassUids', 'routeExclude')}
     try:
-        if Path('/run/proxy-mode/intent').read_text().strip() == 'proxy':
-            run(s, 'systemctl', 'is-active', '--quiet', 'mihomo.service')
-            run(s, 'systemctl', '--no-block', 'try-restart', 'mihomo.service')
-    except (OSError, subprocess.CalledProcessError):
-        pass
+        previous = json.loads(ROUTES_OWNER.read_text())
+    except FileNotFoundError:
+        previous = []
+    try:
+        legacy = TOPOLOGY_OWNER.read_text() == 'fixed core topology\n'
+    except FileNotFoundError:
+        legacy = False
+    if not enabled and not previous and not legacy:
+        return
+
+    families = (4, 6) if s['ipv6'] or any(policy['ipv6'] for policy in previous) else (4,)
+    observations = {family: json.loads(run(s, 'ip', '-N', '-j', f'-{family}',
+                                           'route', 'show', 'table', 'all').stdout) for family in families}
+    if enabled:
+        check_overlap(s, observations)
+    rpdb = module('rpdb', s)
+    plans = {}
+    for family in families:
+        rules = json.loads(run(s, 'ip', '-N', '-j', f'-{family}', 'rule', 'show').stdout)
+        plans[family] = route_plan(s, family, record if enabled else None, previous,
+                                   [rpdb.normalize(rule) for rule in rules], observations[family], rpdb, legacy)
+
+    if enabled and record not in previous:
+        # Record ownership before the first write so interruption can be
+        # repaired or cleaned up with either generation's configuration.
+        atomic_json(ROUTES_OWNER, [*previous, record])
+    for family, commands in plans.items():
+        for command in commands:
+            run(s, 'ip', f'-{family}', *command)
+    if enabled:
+        if previous and previous != [record]:
+            atomic_json(ROUTES_OWNER, [record])
+    else:
+        ROUTES_OWNER.unlink(missing_ok=True)
+
+
+def read_json(path, default=None):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return default
+
+
+def proxy_requested():
+    try:
+        return PROXY_INTENT.read_text().strip() == 'proxy'
+    except FileNotFoundError:
+        return False
+
+
+def resume():
+    if proxy_requested():
+        atomic_json(RESUME_REQUEST, time.monotonic_ns())
+
+
+def route_lookups(s, family, commands):
+    result = run(s, 'ip', '-j', f'-{family}', '-force', '-batch', '-', check=False, timeout=2,
+                 input='\n'.join(shlex.join(command) for command in commands) + '\n',
+                 env=dict(os.environ, LC_ALL='C'))
+    errors = [line for line in result.stderr.splitlines() if line and not line.startswith('Command failed -:')]
+    no_route = {'RTNETLINK answers: Network is unreachable', 'RTNETLINK answers: No route to host'}
+    if result.returncode and (not errors or any(line not in no_route for line in errors)):
+        result.check_returncode()
+    rows = {}
+    decoder, output = json.JSONDecoder(), result.stdout.strip()
+    while output:
+        value, end = decoder.raw_decode(output)
+        if len(value) != 1 or 'dst' not in value[0]:
+            raise ValueError('incomplete uplink route lookup')
+        route, = value
+        rows[str(ipaddress.ip_address(route['dst']))] = route
+        output = output[end:].lstrip()
+    if len(rows) + len(errors) != len(commands):
+        raise ValueError('incomplete uplink route lookup')
+    return rows
+
+
+def effective_paths(s, peers):
+    paths = {}
+    for family, representative in DEFAULT_DESTINATIONS.items():
+        if family == 6 and not s['ipv6']:
+            continue
+        destinations = sorted({representative, *peers.get(str(family), [])})
+        ingress = ['from', s[f'core{family}'], 'iif', s['interface']]
+        forwards = route_lookups(s, family, [['route', 'get', address, *ingress] for address in destinations])
+        forwarded = {address: row for address, row in forwards.items() if row.get('dev') in s['uplinks']}
+        # Forwarded lookups carry the private source. Ask the kernel which
+        # local address it would use at each selected physical output.
+        sources = route_lookups(s, family, [
+            ['route', 'get', address, 'oif', row['dev'], 'mark', str(s['coreMark'])]
+            for address, row in forwarded.items()
+        ]) if forwarded else {}
+        for address in destinations:
+            paths[address] = None
+            if address in forwarded:
+                row = forwarded[address]
+                source = sources.get(address, {}).get('prefsrc')
+                if source is None:
+                    raise ValueError(f"IPv{family} uplink source is unavailable on {row['dev']}")
+                paths[address] = {'device': row['dev'], 'gateway': row.get('gateway', row.get('via')),
+                                  'source': source}
+    return paths
+
+
+def retain_temporary_sources(s, previous, current):
+    changes = [(address, old, new) for address, old in previous.items() if old
+               and (new := current.get(address)) and ':' in address
+               and old['source'] != new['source'] and old['device'] == new['device']
+               and old['gateway'] == new['gateway']]
+    if not changes:
+        return
+    addresses = json.loads(run(s, 'ip', '-j', '-6', 'address', 'show', 'scope', 'global').stdout)
+    live = {link['ifname']: {item['local']: item for item in link.get('addr_info', [])
+                             if item.get('valid_life_time', 0) and not item.get('tentative')
+                             and not item.get('dadfailed')} for link in addresses}
+    for address, old, new in changes:
+        sources = live.get(old['device'], {})
+        if old['source'] in sources and (sources[old['source']].get('temporary')
+                                        or sources.get(new['source'], {}).get('temporary')):
+            current[address] = old
+
+
+def core_unit(s):
+    output = run(s, 'systemctl', 'show', 'mihomo.service',
+                 '--property=ActiveState,InvocationID,Job', timeout=2).stdout
+    properties = dict(line.split('=', 1) for line in output.splitlines() if '=' in line)
+    busy = properties.get('Job', '0') not in ('', '0')
+    return properties.get('InvocationID'), properties.get('ActiveState') == 'active', busy
+
+
+class UplinkRecovery:
+    """Keep pending path changes dirty until a new active core has accepted them."""
+
+    def __init__(self):
+        state = read_json(UPLINK_STATE, {})
+        self.applied = state.get('applied')
+        self.queued = state.get('queued')
+        self.retry_at = 0
+        self.delay = 1
+
+    def persist(self):
+        atomic_json(UPLINK_STATE, {'applied': self.applied, 'queued': self.queued})
+
+    def complete(self, paths, wake):
+        value = {'paths': paths, 'wake': wake}
+        if value != self.applied or self.queued is not None:
+            self.applied = value
+            self.queued = None
+            self.persist()
+        self.delay = 1
+        self.retry_at = 0
+
+    def direct(self, wake):
+        if self.applied is not None or wake is not None or self.queued is not None:
+            self.complete({}, wake)
+
+    def update(self, s, paths, wake, now):
+        instance, active, job = core_unit(s)
+        if not active or not instance or job:
+            return True
+        if self.queued is not None and instance != self.queued[0]:
+            self.complete(*self.queued[1:])
+
+        previous = self.applied or {'paths': {}, 'wake': None}
+        retain_temporary_sources(s, previous['paths'], paths)
+        dirty = wake != previous['wake'] or any(previous['paths'][address] != path
+                                                for address, path in paths.items()
+                                                if address in previous['paths'])
+        if not dirty:
+            self.complete(paths, wake)
+            return False
+        if now < self.retry_at or not any(paths.values()) or not proxy_requested():
+            return True
+        self.retry_at = now + self.delay
+        self.delay = min(15, 2 * self.delay)
+        self.queued = (instance, paths, wake)
+        self.persist()
+        run(s, 'systemctl', '--no-block', '--job-mode=fail', 'try-restart', 'mihomo.service', timeout=2)
+        return True
 
 
 def watch(s):
-    """Physical routes are invisible inside the core; renew stale transports.
-
-    Debounce rtnetlink events and compare effective addresses/routes, ignoring
-    lease timers. A fixed asynchronous restart never blocks an NM callback.
-    """
-    def configuration():
-        addresses, routes = [], []
-        for interface in s['uplinks']:
-            try:
-                for item in json.loads(run(s, 'ip', '-j', 'address', 'show', 'dev', interface).stdout):
-                    addresses.append({key: item.get(key) for key in ('ifname', 'flags', 'operstate', 'mtu', 'address')})
-                    addresses.extend({key: value.get(key) for key in ('family', 'local', 'prefixlen', 'scope', 'flags')}
-                                     for value in item.get('addr_info', []) if value.get('scope') == 'global')
-            except subprocess.CalledProcessError:
-                pass  # A physical link may not exist yet at boot.
-        for family in (4, 6) if s['ipv6'] else (4,):
-            routes.extend({key: item.get(key) for key in ('dst', 'gateway', 'dev', 'metric', 'prefsrc', 'protocol', 'pref')}
-                          for item in json.loads(run(s, 'ip', '-j', f'-{family}', 'route', 'show', 'table', 'main').stdout)
-                          if item.get('dev') in s['uplinks'])
-        return json.dumps([addresses, routes], sort_keys=True)
-
-    pattern = re.compile(r'(?<![a-zA-Z0-9_.-])(?:' + '|'.join(map(re.escape, s['uplinks'])) + r')(?=[ :@]|$)')
-    previous = configuration()
+    """Coalesce route events and recover only a changed, usable transport."""
+    recovery = UplinkRecovery()
+    peers = {}
+    next_sample = 0
+    pending, debounce_limit = None, None
+    seen_wake = None
     with subprocess.Popen([s['ip'], '-o', 'monitor', 'link', 'address', 'route'], stdout=subprocess.PIPE) as process:
-        pending, data = None, b''
         while True:
-            timeout = None if pending is None else max(0, pending - time.monotonic())
-            ready, _, _ = select.select([process.stdout], [], [], timeout)
+            now = time.monotonic()
+            deadline = next_sample if pending is None else pending
+            ready, _, _ = select.select([process.stdout], [], [], max(0, min(1, deadline - now)))
+            now = time.monotonic()
             if ready:
-                chunk = os.read(process.stdout.fileno(), 65536)
-                if not chunk:
+                if not os.read(process.stdout.fileno(), 65536):
                     raise ValueError('physical network observer exited')
-                data += chunk
-                while b'\n' in data:
-                    line, data = data.split(b'\n', 1)
-                    if pattern.search(line.decode(errors='replace')):
-                        pending = time.monotonic() + .7
-                if len(data) > 65536:
-                    raise ValueError('oversized physical network observation')
-            if pending is not None and time.monotonic() >= pending:
-                pending = None
-                current = configuration()
-                if current != previous:
-                    previous = current
-                    renew(s)
+                if debounce_limit is None:
+                    debounce_limit = now + 2
+                pending = min(now + .7, debounce_limit)
+            wake = read_json(RESUME_REQUEST)
+            if wake != seen_wake:
+                seen_wake = wake
+                next_sample = now
+            if now < (next_sample if pending is None else pending):
+                continue
+            pending, debounce_limit = None, None
+            next_sample = now + 8
+            try:
+                if not proxy_requested():
+                    recovery.direct(wake)
+                    peers = {}
+                    continue
+                if not Path('/sys/class/net', s['interface']).exists():
+                    next_sample = now + 1
+                    continue
+                try:
+                    peers = request(s['supervisorObserver'], 'uplink-peers', deadline=time.monotonic() + 1)['peers']
+                except ObservationUnavailable:
+                    pass
+                paths = effective_paths(s, peers)
+                if recovery.update(s, paths, wake, now):
+                    next_sample = now + 1
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                print(f'mihomo uplink observation: {error}', file=sys.stderr)
+                next_sample = now + 3
 
 
 def main():
@@ -538,7 +941,7 @@ def main():
     elif action == 'watch':
         watch(s)
     elif action == 'resume':
-        renew(s)
+        resume()
     else:
         raise ValueError('unknown fixed core operation')
 

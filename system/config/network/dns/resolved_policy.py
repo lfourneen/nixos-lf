@@ -302,6 +302,8 @@ if __name__ == "__main__":
             settings = json.load(stream)
         if "--publish-servers" in sys.argv[2:]:
             publish_mode(settings, sys.stdin.read())
+        elif "--check-tun" in sys.argv[2:]:
+            reconcile_tun(settings, check=True)
         else:
             reconcile(settings, check="--check" in sys.argv[2:])
     except (OSError, ValueError, subprocess.SubprocessError) as error:

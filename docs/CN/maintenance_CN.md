@@ -61,11 +61,15 @@ Root 策略由 [profile.nix](../../system/config/network/proxy/profile.nix) 生�
 
 仓库直接构建受管的 Mihomo 包，并由 `mihomo.service` 按需拉起：服务在启动前先暂存已授权快照、降权到固定核心身份和 TUN 所需网络能力，等控制口就绪后再完成启动。改动这个 unit 时，记得同步核对命名空间、UID、策略环境、快照布局、可写缓存和监听身份。
 
-在替换运行中的核心前，候选配置必须先过解析与审核，且验证、应用和回退全流程都要绑紧来源版本、已接受基线、路由代次和快照摘要。日常操作通过桌面 bridge 发起，系统 broker 核对调用者身份并执行固定动作，遇到改变来源信任、开恢复下载租约或放宽直连等操作则会单独走 Polkit 弹窗确认。动了核心生命周期或来源流程时，跑一下 `proxy-control-config`、`proxy-source-config`、路由/刷新回归检查以及受管联网 VM 检查。
+核心仍在提供服务时，刷新进程用私有副本在操作锁外解析和审核候选。接受审核决定或切换核心前，进程会重新加锁并核对来源版本、已接受基线、快照、路由绑定和运行中的核心。日常操作通过桌面 bridge 发起，系统 broker 核对调用者身份并执行固定动作，遇到改变来源信任、开恢复下载租约或放宽直连等操作则会单独走 Polkit 弹窗确认。动了核心生命周期或来源流程时，跑一下 `proxy-control-config`、`proxy-source-config`、路由/刷新回归检查以及受管联网 VM 检查。
+
+核心宿主选路会在安装前向 `/run` 写入 IPv4 和 IPv6 的规则和受管路由。修改优先级或增加地址族时，需要同步核对匹配条件、路由协议标记和记录内容。数据面测试覆盖安装中断、外部规则冲突及重复关闭。上行观察器以 systemd 报告新核心实例进入运行状态为重启完成的依据。 [选路修复与上行观察](../../system/config/network/proxy/core_network.py)
 
 ## DNS 与浏览器集成
 
-运行时路由用两组不可变策略/健康/审计包加一个 root 选定的符号链接，守住 `operator → source → authorization → policy` 锁顺序（探针在 policy 锁外跑，提交前重查路由 epoch 和策略摘要）。应用子模式和续内核租约都要完整 mixed TCP、fake-IP TCP、DNS、监听和配置证明（`proxy-only` 外加经核心验证器的真实地址 DNS 证明）。常规下载在网络等待后重查选择、登记和策略/epoch，显式恢复则在有界下载期间持登记锁并维持 **C**。保留带摘要 `source-data.json` 里的原始 `Rule` 数据和固定节点，按来源和子模式分存已接受快照；切换关旧核心/relay 流、清解析缓存并跨重启留住 fake-IP 映射；来源启动等新 helper 暴露 IPC 而不因启动延迟重启它（既有核心恢复保留 IPC 故障重起）。独立 `lf_routing` 表在基础防火墙重载后仍须检查节点传输元组（已有直连回复无例外），恢复路径双向核对同一到期元组，改这些路径记得跑 `proxy-routing` 和 `proxy-routing-vm`。
+运行时路由用两组不可变策略/健康/审计包加一个 root 选定的符号链接，守住 `operator → source → authorization → policy` 锁顺序（探针在 policy 锁外跑，提交前重查路由 epoch 和策略摘要）。应用子模式和续内核租约都要完整 mixed TCP、fake-IP TCP、DNS、监听和配置证明（`proxy-only` 外加经核心验证器的真实地址 DNS 证明）。常规下载在网络等待后重查选择、登记和策略/epoch，显式恢复则在有界下载期间持登记锁并维持 **C**。保留带摘要 `source-data.json` 里的原始 `Rule` 数据和固定节点，按来源和子模式分存已接受快照；切换关旧核心/relay 流、清解析缓存并跨重启留住 fake-IP 映射；来源启动等新 helper 暴露 IPC 而不因启动延迟重启它（既有核心恢复保留 IPC 故障重起）。恢复路径会在出站和回包时核对同一个有时限的传输元组。
+
+运行时事务将 `lf_routing`、固定出口守卫和主模式规则一起安装。入站和最终出站的核验守卫放在 `lf_policy_guard`，路由表或其中一条必要链丢失时仍会阻断流量。协调器在 LKL 内编译运行时核验基准，并在事务落地后核对内核规则。改动这道边界时跑 `proxy-routing`、`proxy-connmarks` 和 `proxy-routing-vm`。
 
 `dnsmasq` 补丁是 `network.nix` 里的内联 `--replace-fail`：确保 `strict-order` 重试时最后一台服务器的 UDP `SERVFAIL`/`REFUSED` 和 DNSSEC EDE 能回到客户端，并用 `sent-to` 数组索引支持重复端点（升 `forward.c` 时核对并保留网络 VM 真实 DNS 测试）。Unbound 用未改源码的 `pkgs.unbound-with-systemd`（留着 `--enable-systemd` 配合 `Type=notify`，并与 [DNS](dns_CN.md) 保持一致；Chrony 保留 NTS 和证书时间校验）。
 

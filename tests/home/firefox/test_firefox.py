@@ -190,7 +190,8 @@ class LaunchTests(unittest.TestCase):
                 self.prepare(lambda **_: dict(mode=mode, ready=False))
 
     def test_blocked_mode_only_opens_literal_loopback_pages(self):
-        blocked = lambda **_: dict(mode="blocked", ready=False, policy_version=8)
+        def blocked(*, path, **_):
+            return dict(mode="blocked", ready=path == "loopback", policy_version=8)
         for values in (
             ["http://127.0.0.1:37015"],
             ["http://[::1]:37015/"],
@@ -201,12 +202,37 @@ class LaunchTests(unittest.TestCase):
             ["https://example.org/"],
             ["http://localhost:37015/"],
             ["http://user@127.0.0.1:37015/"],
+            ["http://127.0.0.1:99999/"],
+            ["http://[::1]invalid:37015/"],
             ["http://127.0.0.1:37015/", "http://127.0.0.1:37016/"],
             ["--search", "loopback"],
             ["file:///etc/passwd"],
         ):
             with self.assertRaisesRegex(ValueError, "network policy is blocked"):
                 self.prepare(blocked, check_only=True, values=values)
+        with self.assertRaisesRegex(ValueError, "enforcement alarm active"):
+            self.prepare(lambda **_: dict(mode="blocked", ready=False, reasons=["enforcement alarm active"]),
+                         check_only=True, values=["http://127.0.0.1:37015"])
+
+    def test_proxy_launch_uses_the_configured_path_and_allows_local_recovery(self):
+        core = mock.Mock()
+        def readiness(*, path, **_):
+            return dict(mode="proxy", ready=path in ("transparent", "strict", "loopback"),
+                        policy_version=8, reasons=["relay listener unavailable"])
+        self.settings["networkPath"] = "transparent"
+        self.assertEqual(self.prepare(readiness, core, check_only=True), [])
+        core.assert_called_once()
+        core.reset_mock()
+        self.settings["networkPath"] = "http-proxy"
+        with self.assertRaisesRegex(ValueError, "relay listener unavailable"):
+            self.prepare(readiness, core, check_only=True)
+        self.assertEqual(self.prepare(readiness, core, check_only=True,
+                                      values=["http://127.0.0.1:37015"]), [])
+        core.assert_not_called()
+        self.settings["requireProxy"] = True
+        self.assertEqual(self.prepare(readiness, core, check_only=True,
+                                      values=["http://127.0.0.1:37015"]), [])
+        core.assert_called_once()
 
     def test_transition_or_generation_change_cannot_authorize_launch(self):
         start = dict(mode="proxy", ready=True, policy_version=7, routing_epoch=4, egress_epoch=2)
@@ -283,8 +309,14 @@ class StrictBrowserTests(unittest.TestCase):
                         guard.prepare(settings, '/unused', check_only=True)
                     self.assertFalse(profile.exists())
             publish('direct')
+            (netsec / 'dns-failed').write_text('dns-upstream.service\n')
             self.assertEqual(guard.prepare(settings, '/unused', check_only=True), [])
             self.assertEqual(settings['portalAuthority'], (boot, 5))
+            alarm = netsec / 'failed'
+            alarm.write_text('nftables-verify\n')
+            with self.assertRaisesRegex(ValueError, 'verified explicit Mode A'):
+                guard.prepare(settings, '/unused', check_only=True)
+            alarm.unlink()
             with self.assertRaisesRegex(ValueError, 'authorization changed'):
                 guard.prepare(settings, '/unused', check_fonts=lambda _: publish('direct', version=6))
 

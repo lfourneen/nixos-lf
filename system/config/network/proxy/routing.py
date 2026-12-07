@@ -16,6 +16,13 @@ import tempfile
 MODES = ('rules', 'proxy-only')
 FIELDS = ('routing_requested', 'routing_applied', 'routing_epoch', 'routing_policy_digest', 'routing_phase',
           'egress_requested', 'egress_epoch')
+GUARD_TABLE = 'lf_policy_guard'
+FIREWALL_TABLES = {'table': 'lf_routing', 'guard': GUARD_TABLE}
+INPUT_PRIORITY = -4
+POSTROUTING_PRIORITY = 101
+# policy-guard.nix reserves the six higher bits of packet priority.
+ROUTING_PROOF = 0x02000000
+PROVE_ALLOW = f'meta priority set meta priority | {ROUTING_PROOF:#010x} accept'
 
 
 def module(path, name):
@@ -344,8 +351,8 @@ def tunnel_rules(settings, nodes, uplinks):
     outer = f'{field} daddr {address} udp sport {listen_port} udp dport {port} meta mark {outer_mark}'
     incoming = (f' iifname {uplinks} ct direction reply ct state established,related '
                 f'ct original {field} daddr {address} ct protocol udp '
-                f'ct original proto-src {listen_port} ct original proto-dst {port} return\n')
-    outgoing = f' oifname {uplinks} {outer} return\n'
+                f'ct original proto-src {listen_port} ct original proto-dst {port} {PROVE_ALLOW}\n')
+    outgoing = f' oifname {uplinks} {outer} {PROVE_ALLOW}\n'
     exclusions = {
         4: settings['icmp_excluded']['ipv4'] + ['192.0.0.0/24', '198.18.0.0/15', settings['fake'], '224.0.0.0/3'],
         6: settings['icmp_excluded']['ipv6'] + ['::/96', '::ffff:0:0/96', 'ff00::/8',
@@ -354,13 +361,33 @@ def tunnel_rules(settings, nodes, uplinks):
     for family, field, echo in [(4, 'ip', 'icmp'), (6, 'ip6', 'icmpv6')]:
         client = values[f'clientIpv{family}']
         incoming += (f' iifname {wg} ct direction reply ct state established,related '
-                     f'ct reply {field} daddr {client} return\n')
+                     f'ct reply {field} daddr {client} {PROVE_ALLOW}\n')
         excluded = ', '.join(dict.fromkeys(exclusions[family]))
         outgoing += (f' oifname {wg} meta iif 0 {field} saddr {client} {field} daddr != {{ {excluded} }} '
-                     f'{echo} type echo-request return\n')
+                     f'{echo} type echo-request {PROVE_ALLOW}\n')
     relay = values['relayAddress']
     eligible = {(relay.version, str(relay), protocol, policy['relayPort']) for protocol in ('tcp', 'udp')}
     return incoming, outgoing, sorted(set(nodes) & eligible), f' oifname {wg}', f' iifname {wg}'
+
+
+def guard_firewall():
+    # The main guard table survives loss of lf_routing and is replaced by a
+    # full policy reload, including a rollback to an older configuration.
+    result = f'table inet {GUARD_TABLE} {{\n'
+    clear = f'meta priority set meta priority & {0xffffffff ^ ROUTING_PROOF:#010x}'
+    for hook, priority, interface in (('input', INPUT_PRIORITY, 'iifname'),
+                                      ('postrouting', POSTROUTING_PRIORITY, 'oifname')):
+        result += f'''chain lf_routing_clear_{hook} {{
+ type filter hook {hook} priority {priority - 1}; policy accept;
+ {clear}
+}}
+chain lf_routing_require_{hook} {{
+ type filter hook {hook} priority {priority + 1}; policy accept;
+ {interface} != "lo" meta priority & {ROUTING_PROOF:#010x} == 0 counter drop
+ {clear}
+}}
+'''
+    return result + '}\n'
 
 
 def firewall(settings, mode):
@@ -373,8 +400,7 @@ def firewall(settings, mode):
         if mode != 'blocked':
             raise
         record = None
-    strict = record is None or record['routing_requested'] == 'proxy-only'
-    if not strict:
+    if record is not None and record['routing_requested'] != 'proxy-only':
         return result + '}\n'
     nodes = []
     if record is not None and record['routing_phase'] != 'preparing':
@@ -388,7 +414,7 @@ def firewall(settings, mode):
     exit_probe = settings.get('exit_probe_connmark')
     probe_match = f'meta mark {exit_probe} ct mark {exit_probe}' if exit_probe else ''
     core_link_reply = (f'ct direction reply ct state established,related '
-                       f'ct mark & {settings["core_link_connmark_bit"]:#010x} != 0 return')
+                       f'ct mark & {settings["core_link_connmark_bit"]:#010x} != 0 {PROVE_ALLOW}')
     uplinks = '{ ' + ', '.join(map(json.dumps, settings['uplinks'])) + ' }'
     guests = '{ ' + ', '.join(map(json.dumps, settings['guest_interfaces'])) + ' }'
     tunnel_in, tunnel_out, to_tunnel, from_tunnel = '', '', '', ''
@@ -400,51 +426,51 @@ def firewall(settings, mode):
         if elements:
             result += ' elements = { ' + ', '.join(elements) + ' };'
         result += ' }\n'
-    result += f'''chain lf_routing_input {{ type filter hook input priority -4; policy accept;
- iifname "lo" return
- iifname {uplinks} meta mark {source_recovery} ct mark {source_recovery} return
-{f' {probe_match} return' if probe_match else ''}
+    result += f'''chain lf_routing_input {{ type filter hook input priority {INPUT_PRIORITY}; policy drop;
+ iifname "lo" {PROVE_ALLOW}
+ iifname {uplinks} meta mark {source_recovery} ct mark {source_recovery} {PROVE_ALLOW}
+{f' {probe_match} {PROVE_ALLOW}' if probe_match else ''}
  iifname {dev} {core_link_reply}
- iifname {dev} ip6 hoplimit 255 icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert }} return
- iifname {uplinks} udp sport 67 udp dport 68 return
- iifname {uplinks} udp sport 547 udp dport 546 return
- iifname {uplinks} ip6 hoplimit 255 icmpv6 type {{ nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert }} return
+ iifname {dev} ip6 hoplimit 255 icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert }} {PROVE_ALLOW}
+ iifname {uplinks} udp sport 67 udp dport 68 {PROVE_ALLOW}
+ iifname {uplinks} udp sport 547 udp dport 546 {PROVE_ALLOW}
+ iifname {uplinks} ip6 hoplimit 255 icmpv6 type {{ nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert }} {PROVE_ALLOW}
 {tunnel_in}
 '''
     if settings['guest_interfaces']:
-        result += f' iifname {guests} meta l4proto {{ tcp, udp }} th dport {{ 53, 67 }} return\n'
+        result += f' iifname {guests} meta l4proto {{ tcp, udp }} th dport {{ 53, 67 }} {PROVE_ALLOW}\n'
     result += ' counter drop\n}\n'
-    result += f'''chain lf_routing_output {{ type filter hook postrouting priority 101; policy accept;
- oifname "lo" return
- meta iif 0 oifname {uplinks} meta mark {source_recovery} ct mark {source_recovery} return
-{f' meta iif 0 {probe_match} return' if probe_match else ''}
- meta iif 0 oifname {dev} meta l4proto {{ tcp, udp }} return
+    result += f'''chain lf_routing_output {{ type filter hook postrouting priority {POSTROUTING_PRIORITY}; policy drop;
+ oifname "lo" {PROVE_ALLOW}
+ meta iif 0 oifname {uplinks} meta mark {source_recovery} ct mark {source_recovery} {PROVE_ALLOW}
+{f' meta iif 0 {probe_match} {PROVE_ALLOW}' if probe_match else ''}
+ meta iif 0 oifname {dev} meta l4proto {{ tcp, udp }} {PROVE_ALLOW}
 {tunnel_out}
 '''
     for guest in settings['guests']:
         sources = [value for value in guest['sources'] if ':' not in value]
         if sources:
             result += (f' iifname {json.dumps(guest["interface"])} oifname {dev} '
-                'ip saddr { ' + ', '.join(sources) + ' } meta mark 0x233 meta l4proto { tcp, udp } return\n')
+                'ip saddr { ' + ', '.join(sources) + f' }} meta mark 0x233 meta l4proto {{ tcp, udp }} {PROVE_ALLOW}\n')
             result += f' iifname {dev} oifname {json.dumps(guest["interface"])} {core_link_reply}\n'
     for family in (4, 6):
         field = 'ip' if family == 4 else 'ip6'
         core = t[f'core{family}']
         result += (f' iifname {dev}{to_tunnel} ct original {field} saddr {core} ct direction original '
-            f'meta l4proto {{ tcp, udp }} {field} daddr . meta l4proto . th dport @nodes{family} return\n')
+            f'meta l4proto {{ tcp, udp }} {field} daddr . meta l4proto . th dport @nodes{family} {PROVE_ALLOW}\n')
         result += (f' oifname {dev}{from_tunnel} ct direction reply ct state established,related '
-            f'ct original {field} saddr {core} ct original {field} daddr . ct protocol . ct original proto-dst @nodes{family} return\n')
-    result += f''' oifname {uplinks} meta skuid {{ 0, {settings['dhcp_uid']} }} udp sport 68 udp dport 67 return
- oifname {uplinks} meta skuid {{ 0, {settings['dhcp_uid']} }} udp sport 546 udp dport 547 return
- oifname {uplinks} ip6 hoplimit 255 icmpv6 type {{ nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert }} return
- oifname {dev} ip6 hoplimit 255 icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert }} return
+            f'ct original {field} saddr {core} ct original {field} daddr . ct protocol . ct original proto-dst @nodes{family} {PROVE_ALLOW}\n')
+    result += f''' oifname {uplinks} meta skuid {{ 0, {settings['dhcp_uid']} }} udp sport 68 udp dport 67 {PROVE_ALLOW}
+ oifname {uplinks} meta skuid {{ 0, {settings['dhcp_uid']} }} udp sport 546 udp dport 547 {PROVE_ALLOW}
+ oifname {uplinks} ip6 hoplimit 255 icmpv6 type {{ nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert }} {PROVE_ALLOW}
+ oifname {dev} ip6 hoplimit 255 icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert }} {PROVE_ALLOW}
 '''
     if settings['guest_interfaces']:
-        result += f' meta iif 0 oifname {guests} meta l4proto {{ tcp, udp }} th sport {{ 53, 67 }} return\n'
-    return result + ' counter drop\n}\n}\n'
+        result += f' meta iif 0 oifname {guests} meta l4proto {{ tcp, udp }} th sport {{ 53, 67 }} {PROVE_ALLOW}\n'
+    return result + ' counter drop\n}\n}\n' + guard_firewall()
 
 
-def table_view(settings, document):
+def table_view(settings, document, table='lf_routing'):
     normalizer = module(settings['rules_tool'], 'routing_rules')
     objects, rules, elements = {}, {}, {}
     for entry in normalizer.unwrap(document).get('nftables', []):
@@ -453,7 +479,9 @@ def table_view(settings, document):
         kind, item = next(iter(entry.items()))
         if kind not in ('table', 'chain', 'set', 'rule', 'element') or not isinstance(item, dict):
             continue
-        if item.get('family') != 'inet' or (item.get('table') if kind != 'table' else item.get('name')) != 'lf_routing':
+        if item.get('family') != 'inet' or (item.get('table') if kind != 'table' else item.get('name')) != table:
+            continue
+        if table == GUARD_TABLE and not normalizer.routing_guard_entry(kind, item):
             continue
         value = normalizer.normalize(item)
         if kind == 'rule':
@@ -484,36 +512,65 @@ def table_view(settings, document):
         value['elem'] = sorted(entries, key=lambda item: json.dumps(item, sort_keys=True))
     if elements:
         raise ValueError('undeclared routing elements')
-    if 'table:lf_routing' not in objects:
+    if table != GUARD_TABLE and 'table:' + table not in objects:
         raise ValueError('routing firewall is absent')
     return dict(objects=objects, rules=rules)
 
 
-def nft(settings, *args, **kwargs):
-    return subprocess.run([settings['nft'], *args], capture_output=True, text=True,
+def nft(settings, *args, reference=False, **kwargs):
+    command = settings['reference_nft'] if reference else settings['nft']
+    return subprocess.run([command, *args], capture_output=True, text=True,
                           timeout=5, check=True, **kwargs)
+
+
+def live_table(settings, table):
+    return table_view(settings, json.loads(nft(settings, '-j', 'list', 'table', 'inet', table).stdout), table)
 
 
 def check(settings, mode):
     expected = read(safe_file(Path(settings['state']) / 'routing-firewall.json', private=True))
     if expected.get('sha256') != sha(firewall(settings, mode).encode()):
         raise ValueError('routing firewall belongs to another policy or snapshot')
-    actual = table_view(settings, json.loads(nft(settings, '-j', 'list', 'table', 'inet', 'lf_routing').stdout))
-    if actual != expected['table']:
-        raise ValueError('routing firewall differs from the declared transport boundary')
+    check_tables(settings, expected)
+
+
+def check_tables(settings, expected):
+    for key, table in FIREWALL_TABLES.items():
+        if live_table(settings, table) != expected[key]:
+            raise ValueError('routing firewall differs from the declared transport boundary')
+
+
+def commit(settings, mode, prefix=''):
+    script = firewall(settings, mode)
+    # Compile the reference against an empty userspace kernel. Echoing a live
+    # mode change can crash nft when the batch flushes populated lease sets.
+    reference = nft(settings, '-e', '-j', '-f', '-', reference=True, input=script, env={'LC_ALL': 'C'})
+    expected = json.loads(reference.stdout)
+    tables = {key: table_view(settings, expected, table) for key, table in FIREWALL_TABLES.items()}
+    # Reset only existing routing guard chains before the main fragment, which
+    # may itself recreate the entire guard table on a reload.
+    try:
+        previous = live_table(settings, GUARD_TABLE)['objects']
+    except subprocess.CalledProcessError:
+        if not prefix:
+            raise
+        previous = {}
+    reset = ''.join(f'flush chain inet {GUARD_TABLE} {chain["name"]}\n'
+                    f'destroy chain inet {GUARD_TABLE} {chain["name"]}\n' for chain in previous.values())
+    transaction = reset + (f'{prefix}\n' if prefix else '') + script
+    nft(settings, '-f', '-', input=transaction)
+    check_tables(settings, tables)
+    atomic(Path(settings['state']) / 'routing-firewall.json', dict(sha256=sha(script.encode()), **tables), 0o600)
 
 
 def enforce(settings, mode):
     try:
         check(settings, mode)
-        return
+        return False
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         pass
-    script = firewall(settings, mode)
-    applied_table = nft(settings, '-e', '-j', '-f', '-', input=script)
-    atomic(Path(settings['state']) / 'routing-firewall.json',
-           dict(sha256=sha(script.encode()), table=table_view(settings, json.loads(applied_table.stdout))), 0o600)
-    check(settings, mode)
+    commit(settings, mode)
+    return True
 
 
 def view(settings):
@@ -568,15 +625,20 @@ def main():
         recover(settings)
     elif command == 'applied':
         applied(settings)
+    elif command == 'commit' and len(sys.argv) == 5 and sys.argv[3] in ('direct', 'proxy', 'blocked'):
+        commit(settings, sys.argv[3], Path(sys.argv[4]).read_text())
     elif command in ('enforce', 'check') and len(sys.argv) == 4 and sys.argv[3] in ('direct', 'proxy', 'blocked'):
-        (enforce if command == 'enforce' else check)(settings, sys.argv[3])
+        if command == 'check':
+            check(settings, sys.argv[3])
+        elif enforce(settings, sys.argv[3]):
+            print('repaired')
     elif command == 'same-ready' and len(sys.argv) in (4, 5):
         try:
             record = binding(settings)
         except StalePolicy:
             raise SystemExit(1) from None
         state = module(settings['state_tool'], 'routing_readiness')
-        ready = state.readiness(root=Path(settings['state']).parent, target='proxy')
+        ready = state.readiness(root=Path(settings['state']).parent, target='proxy', path='core')
         if (record['routing_requested'] != sys.argv[3] or ready.get('ready') is not True
                 or len(sys.argv) == 5 and record.get('egress_requested') != sys.argv[4]):
             raise SystemExit(1)
@@ -613,7 +675,7 @@ if __name__ == '__main__':
             'routing requires a complete current health proof': 'complete-health-proof-required',
         }
         code = codes.get(str(error), 'transaction-or-enforcement-unavailable')
-        if os.geteuid() == 0 and len(sys.argv) > 2 and sys.argv[2] in ('begin', 'enforce', 'check', 'applied'):
+        if os.geteuid() == 0 and len(sys.argv) > 2 and sys.argv[2] in ('begin', 'commit', 'enforce', 'check', 'applied'):
             try:
                 settings = read(sys.argv[1])
                 record = binding(settings)

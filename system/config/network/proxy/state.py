@@ -1,4 +1,4 @@
-"""One readiness contract for CLI, desktop status and automated consumers."""
+"""Shared enforcement and readiness contracts for the configured network paths."""
 import argparse
 import hashlib
 import json
@@ -18,13 +18,17 @@ def read(path):
         return {}
 
 
-def fresh(stamp, now, maximum):
-    if type(stamp) not in (int, float):
+def finite_number(value):
+    if type(value) not in (int, float):
         return False
     try:
-        return math.isfinite(stamp) and stamp >= 0 and 0 <= now - stamp <= maximum
+        return math.isfinite(value)
     except OverflowError:
         return False
+
+
+def fresh(stamp, now, maximum):
+    return finite_number(stamp) and stamp >= 0 and 0 <= now - stamp <= maximum
 
 
 REFRESH_RESULTS = ('accepted', 'fallback', 'rolled_back', 'refused', 'verifying', 'restored')
@@ -93,6 +97,33 @@ def application_health(root=Path('/run')):
     return dict(checks=checks, at=at) if checks else {}
 
 
+def observation_reasons(name, record, version, now, maximum):
+    reasons = []
+    if not fresh(record.get('monotonic_seconds'), now, maximum):
+        reasons.append(name + ' observation stale')
+    if record.get('policy_version') != version:
+        reasons.append(name + ' policy generation differs')
+    return reasons
+
+
+def enforcement_reasons(root, mode, version, heartbeat, verification, boot, now, maximum,
+                        verification_maximum):
+    reasons = observation_reasons('heartbeat', heartbeat, version, now, maximum)
+    if heartbeat.get('mode') != mode:
+        reasons.append('heartbeat belongs to a different mode')
+    verified_boot = verification.get('boot_id')
+    if (type(version) is not int or version < 1 or verification.get('result') not in ('ok', 'degraded')
+            or verification.get('version') != version or not boot or not verified_boot):
+        reasons.append('rules not verified for this generation')
+    if not fresh(verification.get('monotonic_seconds'), now, verification_maximum):
+        reasons.append('rules verification stale')
+    if boot and verified_boot and verified_boot != boot:
+        reasons.append('rules verification belongs to a different boot')
+    if (root / 'netsec/failed').exists():
+        reasons.append('enforcement alarm active')
+    return reasons
+
+
 def portal_authority(root=Path('/run'), maximum=120, verification_maximum=420):
     """Return one verified explicit A grant without depending on public DNS."""
     root = Path(root)
@@ -103,13 +134,9 @@ def portal_authority(root=Path('/run'), maximum=120, verification_maximum=420):
     heartbeat = read(directory / 'heartbeat.json')
     verification = read(root / 'netsec/state.json')
     version = policy.get('policy_version', policy.get('version'))
-    if (not boot or type(version) is not int or version < 1 or policy.get('mode') != 'direct'
-            or heartbeat.get('mode') != 'direct' or heartbeat.get('policy_version') != version
-            or not fresh(heartbeat.get('monotonic_seconds'), now, maximum)
-            or verification.get('boot_id') != boot or verification.get('version') != version
-            or verification.get('result') not in ('ok', 'degraded')
-            or not fresh(verification.get('monotonic_seconds'), now, verification_maximum)
-            or (root / 'netsec/failed').exists()):
+    if (policy.get('mode') != 'direct' or (root / 'dns-policy/sleeping').exists()
+            or enforcement_reasons(root, 'direct', version, heartbeat, verification, boot, now,
+                                   maximum, verification_maximum)):
         return None
     try:
         if (directory / 'intent').read_text().strip() == 'direct':
@@ -408,6 +435,7 @@ def routing_view(root=Path('/run'), policy=None, boot_id=None):
 
 UDP_PROBE_RESULTS = ('verified', 'no-reply', 'error')
 UDP_PROBE_SETTINGS = Path('/etc/proxy-udp-health.json')
+READINESS_PATHS = ('full', 'core', 'transparent', 'relay', 'dns', 'strict', 'loopback')
 
 
 def udp_probe_binding(root, boot, version, routing, source):
@@ -431,7 +459,8 @@ def udp_probe_binding(root, boot, version, routing, source):
 
 
 def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
-              verification_maximum=420, boot_id=None, routing_target=None, routing_epoch=None):
+              verification_maximum=420, boot_id=None, routing_target=None, routing_epoch=None,
+              path="full"):
     root = Path(root)
     now = time.clock_gettime(time.CLOCK_BOOTTIME) if now is None else now
     if boot_id is None:
@@ -449,35 +478,36 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
             target = "direct" if policy.get("mode") == "direct" else "proxy"
         if target not in {"proxy", "direct"}:
             target = "proxy"
+    mode = policy.get("mode", "unknown")
     version = policy.get("policy_version", policy.get("version", -1))
-    reasons = []
+    base = enforcement_reasons(root, mode, version, heartbeat, verification, boot_id, now,
+                               maximum, verification_maximum)
+    core = list(base)
     routing = routing_view(root, policy, boot_id)
     if routing and target == 'proxy':
         if not routing['routing_consistent']:
-            reasons.append('routing authority differs from applied policy')
+            core.append('routing authority differs from applied policy')
         if routing['routing_phase'] != 'ready' or routing['routing_applied'] != routing['routing_requested']:
-            reasons.append('routing transaction pending or failed')
+            core.append('routing transaction pending or failed')
         if routing_target is not None and routing['routing_applied'] != routing_target:
-            reasons.append('another routing target is active')
+            core.append('another routing target is active')
         if routing_epoch is not None and routing['routing_epoch'] != routing_epoch:
-            reasons.append('another routing epoch is active')
-    for name, value in [("heartbeat", heartbeat), ("DNS", dns), ("relay", relay),
-                        ("DNS leases", permissions)]:
-        stamp = value.get("monotonic_seconds", -1)
-        if not fresh(stamp, now, maximum):
-            reasons.append(name + " observation stale")
-        if value.get("policy_version", -2) != version:
-            reasons.append(name + " policy generation differs")
-    if policy.get("mode") != target:
-        reasons.append("policy is not " + target)
+            core.append('another routing epoch is active')
+    if mode != target:
+        core.append("policy is not " + target)
     directory = root / 'proxy-mode'
     authorization = read(directory / 'authorization.json')
     source = read(directory / 'source.json')
     lease_required = target == 'proxy' and policy.get('authorization_lease_seconds') is not None
+    snapshot_required = policy.get('source_snapshot_required') is True or (directory / 'source.json').exists()
     until = authorization.get('until', 0)
-    lease_active = (type(until) in (int, float) and math.isfinite(until) and until > now
+    lease_active = (bool(boot_id) and finite_number(until) and until > now
                     and authorization.get('boot_id') == boot_id
-                    and authorization.get('policy_version') == version)
+                    and authorization.get('policy_version') == version
+                    and not (root / 'dns-policy/sleeping').exists()
+                    and (not snapshot_required
+                         or (bool(source.get('snapshot')) and source.get('boot_id') == boot_id
+                             and source['snapshot'] == authorization.get('digest'))))
     if lease_active and 'authorization_epoch' in authorization:
         try:
             epoch = (directory / 'authorization-epoch').read_text().strip()
@@ -485,9 +515,7 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
             epoch = '0'
         except OSError:
             epoch = None
-        lease_active = (authorization['authorization_epoch'] == epoch and not (root / 'dns-policy/sleeping').exists()
-                        and (not source or (source.get('boot_id') == boot_id
-                             and source.get('snapshot') == authorization.get('digest'))))
+        lease_active = authorization['authorization_epoch'] == epoch
     if routing and target == 'proxy':
         lease_active = lease_active and all(authorization.get(key) == routing[key]
             for key in ('routing_epoch', 'routing_policy_digest'))
@@ -495,36 +523,70 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
             lease_active = lease_active and all(authorization.get(key) == routing[key]
                 for key in ('egress_requested', 'egress_epoch'))
     if lease_required and not lease_active:
-        reasons.append('B kernel authorization expired or pending')
-    if heartbeat.get("mode") != target:
-        reasons.append("heartbeat belongs to a different mode")
+        core.append('B kernel authorization expired or pending')
+
+    checks = verification.get('paths', {})
+    if not isinstance(checks, dict):
+        checks = {}
+    verified_at = verification.get('monotonic_seconds')
+    if not fresh(verified_at, now, verification_maximum):
+        verified_at = now
+    transparent = []
+    if checks.get('transparent') == 'disabled':
+        transparent.append('transparent path is disabled')
+    relay_reasons = observation_reasons("relay", relay, version, now, maximum)
     if relay.get("mode") != target:
-        reasons.append("relay is not " + target)
+        relay_reasons.append("relay is not " + target)
+    # The relay supervisor checks listener ownership each round. It can prove
+    # recovery between firewall verifier runs, using the current generation.
+    relay_listening = relay.get('listeners_ok')
+    relay_recovered = relay_listening is True and not relay_reasons and relay['monotonic_seconds'] > verified_at
+    if relay_listening is False or checks.get('relay') == 'unavailable' and not relay_recovered:
+        relay_reasons.append('relay listener unavailable')
+
+    dns_reasons = observation_reasons("DNS", dns, version, now, maximum)
+    dns_reasons.extend(observation_reasons("DNS leases", permissions, version, now, maximum))
+    if (root / 'netsec/dns-failed').exists():
+        dns_reasons.append('DNS service alarm active')
     if permissions.get("status") != "applied":
-        reasons.append("DNS lease authorization is suspended or pending")
+        dns_reasons.append("DNS lease authorization is suspended or pending")
     if target == "proxy" and dns.get("mode") != "proxy":
-        reasons.append("DNS is not proxy")
+        dns_reasons.append("DNS is not proxy")
     if target == "direct" and dns.get("mode") not in {
         "dot", "dot-priming", "bootstrap-plaintext", "portal-plaintext", "degraded-plaintext"
     }:
-        reasons.append("direct DNS unavailable")
+        dns_reasons.append("direct DNS unavailable")
+    window_until = dns.get("window_until", 0)
+    if not finite_number(window_until):
+        window_until = 0
     if target == "direct" and str(dns.get("mode", "")).endswith("plaintext") \
-            and dns.get("window_until", 0) <= now and not dns.get("plaintext_override", False):
-        reasons.append("plaintext window expired")
-    # A degraded verdict is the verifier's warning channel: policy is installed
-    # and every hard check passed, while an advisory observation did not. Only
-    # a failed verdict raises the alarm. Missing/unknown verdicts, stale data,
-    # generation/boot mismatches and active alarms still block readiness.
-    verified_boot = verification.get('boot_id')
-    if (verification.get("result") not in ("ok", "degraded") or verification.get("version") != version
-            or not boot_id or not verified_boot):
-        reasons.append("rules not verified for this generation")
-    if not fresh(verification.get("monotonic_seconds"), now, verification_maximum):
-        reasons.append("rules verification stale")
-    if boot_id and verified_boot and verified_boot != boot_id:
-        reasons.append("rules verification belongs to a different boot")
-    if (root / "netsec/failed").exists():
-        reasons.append("enforcement alarm active")
+            and window_until <= now and not dns.get("plaintext_override", False):
+        dns_reasons.append("plaintext window expired")
+    # Host DNS independently reconciles the forwarder, upstream and DNS leases.
+    if checks.get('dns') == 'unavailable' and not (
+            not dns_reasons and dns['monotonic_seconds'] > verified_at):
+        dns_reasons.append('host DNS listener unavailable')
+    if checks.get('dns_client') == 'unavailable':
+        dns_reasons.append('client DNS probe failed')
+    elif target == 'proxy' and checks.get('dns_client') == 'pending':
+        dns_reasons.append('client DNS probe pending')
+
+    strict = []
+    if target != 'proxy':
+        strict.append('strict inlet requires proxy mode')
+    elif checks.get('strict') == 'disabled':
+        strict.append('strict inlet is disabled')
+    elif checks.get('strict') == 'unavailable':
+        strict.append('strict inlet listener unavailable')
+    # The recovery URL is checked by its caller. Loopback uses the verified
+    # current enforcement mode even while a remote authorization is pending.
+    loopback = list(base)
+    if mode not in ('direct', 'proxy', 'blocked'):
+        loopback.append('policy does not protect local recovery')
+    scoped = dict(full=core + relay_reasons + dns_reasons, core=core,
+                  transparent=core + transparent, relay=core + relay_reasons,
+                  dns=core + dns_reasons, strict=core + strict, loopback=loopback)
+    reasons = scoped[path]
     observations = {}
     for name, value in [('heartbeat', heartbeat), ('dns', dns), ('relay', relay),
                         ('dns_leases', permissions), ('verification', verification)]:
@@ -569,7 +631,7 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
     if type(udp_declared) is not bool:
         udp_declared = None
     udp = 'unsupported' if udp_declared is False else 'not-probed'
-    if not reasons and target == 'proxy' and routing.get('routing_applied') == 'proxy-only':
+    if not core and target == 'proxy' and routing.get('routing_applied') == 'proxy-only':
         report = read(directory / 'udp-health.json')
         binding = udp_probe_binding(root, boot_id, version, routing, source)
         if (binding is not None and report.get('binding') == binding
@@ -577,20 +639,24 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
                 and fresh(report.get('monotonic_seconds'), now, 150)):
             udp = report['result']
     tunnel_health = health.get('ip_tunnel') if health_current and routing.get('routing_transport') == 'wireguard' else None
+    dns_probe = dns.get('dnssec_probe')
+    dns_probe = dns_probe if isinstance(dns_probe, dict) else {}
+    dns_local, dns_transport = dns_probe.get('local'), dns_probe.get('transport')
     return {**routing, "ready": not reasons, "target": target, "policy_version": version,
+            'path': path, 'paths': {name: {'ready': not errors, 'reasons': errors} for name, errors in scoped.items()},
             'core_mode': core_mode, 'sampled_egress_identity': identity,
             **({'ip_tunnel_health': tunnel_health} if isinstance(tunnel_health, dict) else {}),
             'capabilities': {'dns': ('validated-via-proxy' if routing.get('routing_applied') == 'proxy-only'
                 and health_current and health.get('real_dns_ok') is True else 'pending' if routing.get('routing_requested') == 'proxy-only'
                 else 'policy-selected'), 'udp': udp,
                 'udp_declared': udp_declared,
-                'icmp': ('verified-dual-stack' if not reasons and health_current and health.get('ip_tunnel_ok') is True
+                'icmp': ('verified-dual-stack' if not core and health_current and health.get('ip_tunnel_ok') is True
                          else 'pending') if routing.get('routing_transport') == 'wireguard'
                     else 'blocked' if routing.get('routing_requested') == 'proxy-only' else 'not-probed',
                 'egress': 'fixed-leaf' if routing.get('routing_requested') == 'proxy-only'
                     and routing.get('egress_requested') else 'policy-selected',
                 'remote_nat': 'not-measured', 'ipv6_target': 'node-dependent'},
-            "mode": policy.get("mode", "unknown"), "reasons": reasons,
+            "mode": mode, "reasons": reasons,
             # A failed verdict is reported, not treated as an outage: Mode A keeps
             # a bounded plaintext window while the encrypted path is retried.
             "dns_mode": dns.get("mode", "unknown"),
@@ -598,7 +664,7 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
                                     'remaining': max(0, round(until - now)) if lease_active else 0},
             "dns_verdict": dns.get("dnssec_status", "unknown"),
             "budget_remaining": dns.get("budget_remaining"),
-            "window_until": dns.get("window_until", 0),
+            "window_until": window_until,
             "reason": policy.get("reason", "unknown"),
             "observations": observations,
             "verification": verification.get('result', 'unknown'),
@@ -608,11 +674,11 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
             "dns_encryption": dns.get('encryption_policy', 'unknown'),
             "dns_validation": ('local-dnssec' if dns.get('local_dnssec') is True else
                                'mode-a-local' if policy.get('mode') == 'direct' else 'encrypted-core'),
-            "dns_local": dns.get('dnssec_probe', {}).get('local', {}).get('status', 'unknown'),
-            "dns_transport": dns.get('dnssec_probe', {}).get('transport', {}).get('status', 'unknown'),
+            "dns_local": dns_local.get('status', 'unknown') if isinstance(dns_local, dict) else 'unknown',
+            "dns_transport": dns_transport.get('status', 'unknown') if isinstance(dns_transport, dict) else 'unknown',
             "budget_total": dns.get('budget_total'),
             "plaintext_override": dns.get('plaintext_override', False),
-            "window_remaining": max(0, round(dns.get('window_until', 0) - now)),
+            "window_remaining": max(0, round(window_until - now)),
             "last_preflight": preflight,
             "last_proxy_health": health if health_current or not routing else {},
             "startup_recovery_needed": startup_recovery_needed,
@@ -634,9 +700,10 @@ if __name__ == "__main__":
     parser.add_argument("--verification-max-age", type=int, default=420)
     parser.add_argument('--routing', choices=['rules', 'proxy-only'])
     parser.add_argument('--routing-epoch', type=int)
+    parser.add_argument('--path', choices=READINESS_PATHS, default='full')
     args = parser.parse_args()
     result = readiness(target=args.target, maximum=args.max_age,
                        verification_maximum=args.verification_max_age,
-                       routing_target=args.routing, routing_epoch=args.routing_epoch)
+                       routing_target=args.routing, routing_epoch=args.routing_epoch, path=args.path)
     print(json.dumps(result, separators=(",", ":")))
     raise SystemExit(0 if result["ready"] else 1)

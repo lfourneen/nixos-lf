@@ -616,15 +616,46 @@ class SourceRefreshTests(unittest.TestCase):
                 self.run_refresh()
                 self.activate.assert_called_once()
 
-    def test_validation_keeps_authority_lock_available_to_other_writers(self):
-        import fcntl
+    def test_validation_keeps_authority_operator_and_source_locks_available(self):
         def validate(_):
-            with (self.state / 'authorization.lock').open('a') as authorization:
-                fcntl.flock(authorization, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for path in (self.state / 'authorization.lock', self.state / 'operator.lock', self.store / 'source.lock'):
+                with path.open('a') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.validate.side_effect = validate
         with patch.object(stage, 'run_audit', return_value=DENY):
             self.run_refresh()
         self.assert_unchanged()
+
+    def test_preflight_cannot_commit_across_a_changed_serving_generation(self):
+        for change in ('off', 'sleep', 'epoch', 'core'):
+            with self.subTest(change=change):
+                with patch.object(stage, 'core_pid', return_value=1234) as pid, \
+                        patch.object(stage, 'auto_approve_semantics') as approve:
+                    path, value = {
+                        'off': (self.state / 'intent', 'direct'),
+                        'sleep': (self.root / 'dns-policy/sleeping', ''),
+                        'epoch': (self.state / 'authorization-epoch', '1'),
+                        'core': (None, None),
+                    }[change]
+                    original = path.read_text() if path is not None and path.exists() else None
+
+                    def validate(_):
+                        if path is None:
+                            pid.return_value = 4321
+                        else:
+                            path.write_text(value)
+
+                    try:
+                        self.assertIn(refresh.restart_source(self.settings, stage, validate, self.activate),
+                                      ('busy', 'proxy intent changed'))
+                        approve.assert_not_called()
+                        self.assert_unchanged()
+                    finally:
+                        if path is not None:
+                            if original is None:
+                                path.unlink(missing_ok=True)
+                            else:
+                                path.write_text(original)
 
     def test_expired_authorization_does_not_preserve_an_untrusted_b_state(self):
         policy = json.loads((self.state / 'state.json').read_text())

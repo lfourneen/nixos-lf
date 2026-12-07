@@ -48,7 +48,7 @@ Use `proxy-status --json` for sanitized fetch, validation, and rollback summarie
 
 ### Portal login
 
-Run `mihomo-off` and authorize the switch back to **A**, then open a temporary portal session for the exact literal IP—for example `firefox-portal http://192.168.1.1/`. The relay restricts access to ports 80 and 443 on that single address for up to 15 minutes.
+Run `mihomo-off` and authorize the switch back to **A**, then open a temporary portal session with a literal IP, for example `firefox-portal http://192.168.1.1/`. The relay uses the verified **A** policy even during a DNS outage and restricts access to ports 80 and 443 on that address for up to 15 minutes.
 
 ## Switching modes
 
@@ -97,11 +97,11 @@ See [Direct egress](egress.md) for optional restricted **B** (which keeps negoti
 | `/run/proxy-mode/routing-firewall.json` | Root-only expected outer firewall model and selected transport script digest |
 | `/run/proxy-mode/health.json` | Probe scope, full verdict, separate HTTP/route/DNS/TUN diagnostics, proof sources, and per-layer durations |
 | `/run/proxy-mode/heartbeat.json` | Last successful supervisor round |
-| `/run/netsec/state.json` | Verification verdict, checked generation, and freshness |
+| `/run/netsec/state.json` | Shared verification verdict, checked generation, freshness, and individual path observations in `paths` |
 | `/run/dns-upstream/state.json` | DNS mode/reason, encryption policy, session, budget, deadline, and override |
 | `/run/dns-policy/state.json` | Broker lease state and applied generation |
 | `/run/gost-relay/state.json` | Relay observation and applied generation |
-| `/run/netsec/alerts/*.json` | Per-owner alarms (`/run/netsec/failed` lists owners) |
+| `/run/netsec/alerts/*.json` | Per-owner alarms, summarized in `/run/netsec/failed` for shared enforcement and `/run/netsec/dns-failed` for DNS availability |
 | `/run/proxy-mode/intent`, `core-seen` | Boot-scoped operator intent and crash-detection marker |
 | `/run/proxy-mode/authorized-config`, `config-digest`, `authorize-window` | Root-only snapshot authority and single-use import grant |
 | `/run/proxy-mode/profile-refresh.json` | Last refresh result, digests, fixed reason, audit counts, last automatic approval, and 20-entry history (mode `0644`) |
@@ -115,7 +115,9 @@ See [Direct egress](egress.md) for optional restricted **B** (which keeps negoti
 
 Atomic JSON is the primary consumer interface (standalone `status`, `reason`, `version`, `result`, and `verified-version` files are compatibility mirrors). Reason-only updates bump `revision`, kernel-policy commits bump `policy_version` (`version`), and results from older generations are ignored.
 
-Readiness requires current-generation mode, DNS, broker, and relay observations, zero active alarms, and fresh verification (`ok` and `degraded` both mean hard checks passed, with `degraded` showing `Passed · warnings`; failed or unknown verdicts block readiness). Broker state must be `applied`, **B** requires DNS status `proxy`, and **A** under strict DNS accepts `dot` or `dot-priming`. Consumer freshness defaults to 120 seconds, verifier freshness to 420 seconds (covering its 5-minute timer and bounded run), and boot IDs plus monotonic timestamps reject cross-boot, future, and stale records.
+`proxy-status --json` reports `paths` with independent `ready` and `reasons` values for `core`, `transparent`, `relay`, `dns`, `strict`, `loopback`, and `full`. Each path requires current, verified enforcement without a shared alarm. In **B**, remote paths also need the active kernel authorization where configured. Gost, public DNS, and the strict inlet each add their own checks. The loopback path can be ready even when **B** is pending, and the verifier reports guest DNS and relay availability separately.
+
+`proxy-control wait` and `proxy-control status` use `full` by default, which includes Gost and public DNS. DNS requires an applied broker state and the matching upstream mode, including `proxy` in **B** and `dot` or `dot-priming` in strict **A**. Verification records `ok` when all checks pass and `degraded` when shared enforcement passes with path or observation warnings. Consumer freshness defaults to 120 seconds and verifier freshness to 420 seconds. Boot and generation bindings plus monotonic timestamps reject obsolete records.
 
 | Reason | Where to look |
 |---|---|
@@ -173,7 +175,7 @@ Use `mihomo-source refresh` to request a refresh and `proxy-status --json` to in
 
 ## Coordination and firewall repair
 
-Socket-directory events, TUN link monitoring, `nft` events, NetworkManager dispatch, and `dhcpcd` hooks wake the supervisors, backed by adaptive polling (2 s during transitions, up to 5 s in enforced modes, 60 s in direct mode) and a 90-second mode-supervisor watchdog (cancelled probes don't count as failures).
+Socket-directory events, TUN link monitoring, `nft` policy changes, NetworkManager dispatch, and `dhcpcd` hooks wake the supervisors. Adaptive polling backs them up (2 s during transitions, up to 5 s in enforced modes, and 60 s in direct mode), and the mode supervisor has a 90-second watchdog. A wake schedules another pass. A changed authority binding or a confirmed failure invalidates the running probe. Exit-measurement lease updates leave the supervisor on its current schedule.
 
 Build-time [expected rules](../system/config/network/proxy/coordinator.nix) are generated with the same `nft` binary inside an LKL userspace kernel. The verifier compares owned tables, hooks, priorities, policies, and full ordered expressions (normalizing handles, counters, set-element order, and tightly bounded DNS leases; read/parse errors fail, and a properly installed **C** passes even with no core). `nftables-verify` publishes failures/alarms while exiting `0` so repair/rebuild jobs can continue—always check the JSON verdict, not just the unit exit code (each component clears only its own alarm, and queued verification requests survive busy rounds).
 
@@ -207,12 +209,14 @@ This root command holds the operator and policy locks and commits all three dele
 
 On the host, the `Mihomo` interface is the managed `veth`—inspect the actual core TUN and `auto-redirect` table with `sudo ip -n lf-mihomo-core link` and `sudo ip netns exec lf-mihomo-core nft list table inet mihomo`, and use `proxy-control status proxy --check` for the full readiness contract (a host interface alone doesn't prove readiness).
 
-`mihomo-on` restarts the managed core when a new runtime is required, rebuilds the private namespace, preserves source authorization, and drops existing core connections; physical uplink changes and resume restart the authorized core automatically. If a LAN or VPN overlaps the internal link, assign an unused private `/30` and `/64` via `my.proxy.coreLink` (adjusting each subnet and its host/core endpoints together—never disable the overlap check). Internal MACs are distinct local unicast addresses independent of physical MAC randomization. Keep a working previous generation before activating changes.
+`mihomo-on` restarts the managed core and rebuilds its private namespace when a new runtime is required. The restart preserves source authorization and drops existing core connections. The supervisor repairs missing managed host rules and routes in either address family. A conflicting external entry produces a diagnostic in the journal and keeps the affected proxy policy blocked until the conflict clears. An effective uplink change or resume can also trigger automatic restart and reauthorization. [Core network namespace](network.md#core-network-namespace)
+
+If a LAN or VPN overlaps the internal link, assign an unused private `/30` and `/64` via `my.proxy.coreLink`, adjusting each subnet and its host and core endpoints together. Internal MACs are distinct local unicast addresses independent of physical MAC randomization. Keep a working previous generation before activating changes.
 
 To roll back to an older generation that uses a host-owned TUN:
 
 1. Run `sudo proxy-control off` and wait for **A**.
-2. Stop `mihomo-core-network.service` (its cleanup removes only its own namespace, `veth`, and route priorities, refusing to delete foreign interfaces or a legacy TUN).
+2. Stop `mihomo-core-network.service` to clean up its own namespace, `veth`, and recorded host routing entries.
 3. Activate the chosen generation and start it with `mihomo-on`.
 
 ## Configuration

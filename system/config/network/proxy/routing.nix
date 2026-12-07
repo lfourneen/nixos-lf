@@ -54,6 +54,12 @@ let
     { name = "audit.json"; path = auditSettings mode; }
   ]);
 
+  # Require LKL at load time so the reference compiler always uses its own kernel.
+  referenceNft = pkgs.runCommand "routing-reference-nft" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
+    install -Dm755 ${pkgs.nftables}/bin/nft "$out/bin/nft"
+    patchelf --add-needed ${pkgs.lklWithFirewall.lib}/lib/liblkl-hijack.so "$out/bin/nft"
+  '';
+
   settings = pkgs.writeText "proxy-routing.json" (builtins.toJSON (if p.runtimeRouting then {
     state = "/run/proxy-mode";
     runtime = "/run/mihomo-core";
@@ -67,6 +73,7 @@ let
     rules_tool = ../firewall/rules.py;
     state_tool = ./state.py;
     nft = "${pkgs.nftables}/bin/nft";
+    reference_nft = "${referenceNft}/bin/nft";
     topology = p.coreTopology;
     source_recovery_connmark = p.firewallMarks.sourceRecoveryConnmark;
     exit_probe_connmark = p.firewallMarks.exitProbeConnmark;
@@ -93,6 +100,7 @@ let
     ip_tunnel = p.ipTunnelSettings;
     ip_tunnel_cleanup = {
       module = ./ip_tunnel.py;
+      rpdbModule = ./rpdb.py;
       ip = "${pkgs.iproute2}/bin/ip";
       ownership = "/run/proxy-mode/ip-tunnel-owner.json";
     };

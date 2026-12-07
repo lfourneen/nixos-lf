@@ -20,6 +20,12 @@
 
 终端状态显示由 `home/config/mihomo/status.py` 读取 `system/config/network/proxy/state.py` 的共用就绪状态。系统提供终端命令，并负责来源登记、快照授权及核心启停。
 
+### 家目录文件保护
+
+`home-guard.service` 默认给指定用户的 SSH 身份文件、SSH 配置、`authorized_keys` 和 age 密钥文件设置不可变标志。用 `sudo home-guard status` 查看匹配项，编辑前执行 `sudo home-guard unlock`，完成后再执行 `sudo home-guard lock`。不存在的路径和没有匹配结果的通配符会跳过，还没创建这些文件的账户也可以使用默认配置。
+
+`my.homeGuard.home` 默认取账户声明的家目录。`my.homeGuard.paths` 使用绝对路径，也可以显式指定持久化位置。守卫通过文件描述符逐级打开目录，遇到符号链接时拒绝继续，并在已打开的对象上修改标志。目标须为 `my.homeGuard.user` 所有的目录或只有一个硬链接的普通文件。涉及符号链接时，可以配置实际路径或把持久化位置挂载到声明的路径。 [家目录文件保护模块](../../system/config/home-guard.nix)
+
 ## 网络配置
 
 `system/config/network/default.nix` 负责把整套网络功能组装起来。宿主和访客的访问控制选项写在 `options.nix`，受管代理选项在 `proxy/options.nix`，而机器相关的身份、网卡名、UID 和端口都统一取自 `system/config/machine.nix`。

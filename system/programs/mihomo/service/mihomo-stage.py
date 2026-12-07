@@ -1460,7 +1460,8 @@ def early_health_failure(settings, record):
     mode = read_record(state / 'state.json')
     at, streak = health.get('at'), health.get('failure_streak')
     requests = {'mixed-tcp'} | ({'fake-ip-tcp'} if settings.get('require_tun') else set())
-    return (health.get('ok') is False and health.get('boot_id') == record['boot_id']
+    return (health.get('ok') is False and health.get('reason') != 'observer-unavailable'
+        and health.get('boot_id') == record['boot_id']
         and health.get('digest') == record['digest'] and type(streak) is int and streak >= 2
         and type(health.get('policy_version')) is int and health['policy_version'] == mode.get('policy_version')
         and type(at) in (int, float) and record['at'] <= at <= time.time() and time.time() - at <= 15
@@ -1486,6 +1487,8 @@ def verify_pending_refresh(settings, record):
     previous = Path(record['previous']) if record.get('previous') else None
     current_authority = not settings.get('source_root') or (
         source_snapshot_current(settings, (runtime / 'effective').resolve()) and record.get('audit_context') == audit_context(settings))
+    if current_authority and mode.get('reason') == 'observer-unavailable':
+        return
     if healthy and current_authority:
         remember_settled(runtime, state, current, record['snapshot_at'], settings)
         audit(state, 'accepted', record['policy'], current, record['previous_digest'],

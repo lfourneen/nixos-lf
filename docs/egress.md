@@ -16,7 +16,7 @@ Configured IPv4 transparent guests can still use their declared core inlet, wher
 
 With the [WireGuard exit](proxy.md#wireguard-exit-with-real-ping), public IPv4 and IPv6 echo requests share the same peer as the fixed relay; fake-IP echo is refused, and ordinary application echo requires a live kernel lease. Under application-proxy transport, `proxy-only` refuses echo altogether, and UDP remains outside the continuous data-plane probe.
 
-The entire switch passes through **C** and must consume a fresh, epoch-bound full proof before kernel authorization is renewed. Running `mihomo-off` restores **A**, and returning to `rules` goes through the same controlled transaction. `proxy-inspect --drops` includes the strict input and output refusal counters.
+The switch passes through **C** and consumes a fresh, epoch-bound full proof before authorizing **B**. A separate packet guard enforces the fixed-exit restriction if the runtime routing table or a required chain disappears, so an established connection still has to pass the current ingress and postrouting rules. Running `mihomo-off` restores **A**, and returning to `rules` goes through the same controlled transaction. `proxy-inspect --drops` includes the strict input and output refusal counters.
 
 ## Exception ledger
 

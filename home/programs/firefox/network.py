@@ -144,12 +144,12 @@ async def host(settings):
             if observer:
                 try:
                     table = (await asyncio.to_thread(observer.request, settings['observer'], 'strict-tcp4'))['table']
-                except OSError as error:
-                    raise ObserverUnavailable from error
-                except (KeyError, TypeError, ValueError) as error:
+                except observer.ObservationMismatch as error:
                     raise CoreIdentityMismatch from error
+                except (observer.ObservationUnavailable, KeyError, TypeError) as error:
+                    raise ObserverUnavailable from error
                 if not isinstance(table, str):
-                    raise CoreIdentityMismatch
+                    raise ObserverUnavailable
             if not peer_identity(writer, settings['coreUid'], table_text=table, source_address=source):
                 raise CoreIdentityMismatch
         except BaseException:
@@ -184,10 +184,11 @@ async def host(settings):
         observed = None
         observe_after = now + AUTHORITY_POLL_SECONDS
         try:
-            verdict = state.readiness(target='proxy', maximum=settings['maxAge'],
+            verdict = state.readiness(target='proxy', path='strict', maximum=settings['maxAge'],
                                       verification_maximum=settings['verificationMaxAge'])
             if verdict.get('mode') != 'proxy' or verdict.get('ready') is not True:
                 return None
+            lease_binding = ()
             if verdict['authorization_lease']['required']:
                 lease = state.read(Path('/run/proxy-mode/authorization.json'))
                 until = lease.get('until')
@@ -195,8 +196,9 @@ async def host(settings):
                         or type(until) not in (int, float) or not until > time.clock_gettime(time.CLOCK_BOOTTIME)):
                     return None
                 observe_after = min(observe_after, until)
+                lease_binding = tuple(lease.get(key) for key in ('boot_id', 'digest', 'authorization_epoch'))
             observed = tuple(verdict.get(key) for key in (
-                'policy_version', 'routing_epoch', 'routing_policy_digest', 'egress_epoch', 'egress_requested'))
+                'policy_version', 'routing_epoch', 'routing_policy_digest', 'egress_epoch', 'egress_requested')) + lease_binding
         except Exception:
             pass
         return observed

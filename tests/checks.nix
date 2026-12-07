@@ -428,6 +428,7 @@ let
         inherit pkgs;
         runtime = managedRuntimeFor false;
         managedSources = true;
+        sourceAuditAutoApproveIdentity = true;
       };
 
       proxy-routing = pkgs.runCommand "proxy-routing-transactions" {
@@ -462,6 +463,7 @@ let
         managedSources = true;
         assurance = true;
         routing = true;
+        sourceAuditAutoApproveIdentity = true;
       };
 
       proxy-routing-recovery-vm = import ./network/proxy/control-vm.nix {
@@ -557,6 +559,7 @@ let
         c = self.nixosConfigurations.lfour.config;
         small = self.checks.${system}.proxy-control-vm.config.nodes.machine;
         uid = c.my.machine.uids.mihomoCore;
+        observer = "mihomo-network-observer.service";
       in assert builtins.isInt uid && uid > 0 && c.users.users.mihomo-core.uid == uid;
       assert pkgs.lib.count (u: u.uid == uid) (pkgs.lib.attrValues c.users.users) == 1;
       assert small.users.users.mihomo-core.uid == uid;
@@ -568,6 +571,8 @@ let
       assert small.systemd.services.mihomo.serviceConfig.NetworkNamespacePath
         == c.systemd.services.mihomo.serviceConfig.NetworkNamespacePath;
       assert c.systemd.services.mihomo-network-observer.serviceConfig.CapabilityBoundingSet == "";
+      assert builtins.elem observer c.systemd.services.mihomo.wants;
+      assert !(builtins.elem observer (c.systemd.services.mihomo.requires ++ c.systemd.services.mihomo.bindsTo));
       assert c.systemd.services.mihomo-core-loopback.serviceConfig.User != "mihomo-core";
       assert c.systemd.services.mihomo-core-loopback.serviceConfig.CapabilityBoundingSet == "";
       assert c.systemd.services.mihomo-core-localhost.serviceConfig.NetworkNamespacePath

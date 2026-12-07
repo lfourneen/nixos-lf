@@ -36,7 +36,15 @@ in
       SNAPSHOT=""
       completed=0
       degraded=0
+      deferred=0
       version=0
+      transparent=disabled
+      strict=disabled
+      relay=disabled
+      dns=pending
+      dns_client=disabled
+      guest_dns=disabled
+      guest_relay=disabled
       shopt -s nullglob
       requests=(/run/netsec/requests/request.*)
       atomic_write() { printf '%s\n' "$2" > "$1.$$" && mv -f "$1.$$" "$1"; }
@@ -48,12 +56,18 @@ in
         read -r monotonic unused < /proc/uptime
         jq -n --arg result "$result" --arg detail "$detail" --argjson version "$version" \
           --argjson monotonic "$monotonic" --arg boot "$(cat /proc/sys/kernel/random/boot_id)" \
+          --arg transparent "$transparent" --arg strict "$strict" --arg relay "$relay" --arg dns "$dns" \
+          --arg dns_client "$dns_client" \
+          --arg guest_dns "$guest_dns" --arg guest_relay "$guest_relay" \
           --arg checked "$(date -Iseconds)" \
           '{result:$result,version:$version,checked_at:$checked,detail:$detail,
-            monotonic_seconds:$monotonic,boot_id:$boot}' > /run/netsec/state.json.$$
+            monotonic_seconds:$monotonic,boot_id:$boot,
+            paths:{transparent:$transparent,strict:$strict,relay:$relay,dns:$dns,dns_client:$dns_client,
+                   guest_dns:$guest_dns,guest_relay:$guest_relay}}' > /run/netsec/state.json.$$
         mv -f /run/netsec/state.json.$$ /run/netsec/state.json
         atomic_write "$RESULT" "$result"
         atomic_write /run/netsec/verified-version "$version"
+        rm -f /run/netsec/observer-deferred
       }
       fail() {
         completed=1
@@ -104,30 +118,74 @@ in
         if still_current; then fail "$1"; else completed=1; exit 0; fi
       }
       listeners() {
+        local rc
         for _ in 1 2 3 4 5; do
-          if ${config.my.proxy.listenerCheck} "$@"; then return 0; fi
+          rc=0
+          ${config.my.proxy.listenerCheck} "$@" || rc=$?
+          [ "$rc" != 0 ] || return 0
           sleep 1
         done
-        return 1
+        return "$rc"
       }
-      listeners dns || live_fail 'local DNS TCP/UDP listener identity mismatch'
+      defer_observation() {
+        echo "nftables-verify: waiting for $1" >&2
+        deferred=1
+      }
       [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ] || live_fail 'IPv4 forwarding disabled'
 
       case "$mode" in
         proxy)
           $IS_MIHOMO_ON || live_fail 'proxy mode without a core in the service cgroup'
-          ${pkgs.python3}/bin/python3 ${../proxy/health.py} ${config.my.proxy.activeHealthSettings} --fast >/dev/null \
-            || live_fail 'core configuration differs from managed proxy invariants'
-          ${pkgs.python3}/bin/python3 ${../dns/resolved_policy.py} ${config.my.proxy.resolvedPolicySettings} --check \
+          if ! health=$(${pkgs.python3}/bin/python3 ${../proxy/health.py} ${config.my.proxy.activeHealthSettings} --fast); then
+            if [ "$(jq -r '.reason' <<< "$health")" = observer-unavailable ]; then
+              defer_observation 'core listener observation'
+            else
+              live_fail 'core configuration differs from managed proxy invariants'
+            fi
+          fi
+          ${pkgs.python3}/bin/python3 ${../dns/resolved_policy.py} ${config.my.proxy.resolvedPolicySettings} --check-tun \
             || warn 'TUN resolver routing has not converged to the managed gateway'
           ${lib.optionalString config.my.proxy.tunMode ''
-          ${config.my.proxy.tunCheck} || live_fail 'TUN kernel path is not ready'
+          tun_status=0
+          ${config.my.proxy.tunCheck} || tun_status=$?
+          case "$tun_status" in
+            0) transparent=ready ;;
+            2) defer_observation 'TUN observation' ;;
+            *) live_fail 'TUN kernel path is not ready' ;;
+          esac
           ${lib.optionalString config.my.proxy.coreNetns "${pkgs.iproute2}/bin/ip netns exec ${config.my.proxy.coreTopology.namespace} "}$NFT list table inet mihomo >/dev/null || live_fail 'mihomo auto-redirect table missing'
           ''}
-          listeners relay core || live_fail 'proxy listener identity mismatch'
-          if [ "$(cat /run/dns-upstream/status)" != proxy ]; then
-            warn 'DNS has not converged to mihomo'
+          ${lib.optionalString config.my.proxy.strictBrowser ''
+          strict_status=0
+          ${config.my.proxy.listenerCheck} core-strict || strict_status=$?
+          case "$strict_status" in
+            0) strict=ready ;;
+            2) strict=pending; warn 'strict inlet observation unavailable' ;;
+            *) strict=unavailable; warn 'strict inlet listener identity mismatch' ;;
+          esac
+          ''}
+          ${lib.optionalString (config.my.proxy.transparentGuestInterfaces != [ ]) ''
+          if ${config.my.proxy.listenerCheck} core-guest; then
+            guest_relay=ready
           else
+            guest_relay=unavailable
+            warn 'transparent guest listener unavailable'
+          fi
+          ''}
+          if listeners relay; then
+            relay=ready
+          else
+            relay=unavailable
+            warn 'Gost relay listener identity mismatch'
+          fi
+          if listeners dns; then
+            dns=ready
+          else
+            dns=unavailable
+            warn 'host DNS TCP/UDP listener identity mismatch'
+          fi
+          dns_client=pending
+          if [ "$dns" = ready ] && [ "$(cat /run/dns-upstream/status 2>/dev/null || true)" = proxy ]; then
             # Validating and redir-host cores need existing positive names.
             # Synthetic-only cores can probe a fresh name without public DNS.
             ${if config.my.proxy.localDnssec || !config.my.proxy.tunMode then ''
@@ -145,9 +203,14 @@ in
               dns_pool=0.0.0.0/0
             fi
             ''}
-            if ! client_dns "$dns_pool" 20 "''${dns_names[@]}"; then
-              live_fail "client DNS probe failed: $client_dns_error"
+            if client_dns "$dns_pool" 20 "''${dns_names[@]}"; then
+              dns_client=ready
+            else
+              dns_client=unavailable
+              warn "client DNS probe failed: $client_dns_error"
             fi
+          else
+            warn 'DNS has not converged to mihomo'
           fi
           ;;
         blocked)
@@ -155,6 +218,7 @@ in
           # process must not make a correctly installed Mode C fail verification.
           ;;
         direct)
+          transparent=ready
           if $IS_MIHOMO_ON; then live_fail 'direct mode while a core is running'; fi
           ${lib.optionalString config.my.proxy.tunMode ''
           # With a required TUN, direct mode must have no TUN device: its
@@ -171,10 +235,32 @@ in
           ''}
           ;;
       esac
+      if [ "$mode" != proxy ]; then
+        if listeners dns direct-dns; then
+          dns=ready
+        else
+          dns=unavailable
+          warn 'host DNS TCP/UDP listener identity mismatch'
+        fi
+      fi
+      ${lib.optionalString (config.my.hardening.socketGuestUsers != [ ] || config.my.proxy.controlledSources) ''
+      if ${config.my.proxy.listenerCheck} socket-guest-dns; then
+        guest_dns=ready
+      else
+        guest_dns=unavailable
+        warn 'infrastructure DNS listener unavailable'
+      fi
+      ''}
       # Hold the writer lock through publication; requests arriving after our
       # capture remain in the immutable queue for the .path to schedule again.
       flock -x -w 10 9 || fail 'cannot acquire result publication lock'
       if ! still_current; then completed=1; exit 0; fi
+      if [ "$deferred" = 1 ]; then
+        : > /run/netsec/observer-deferred
+        ack_requests
+        completed=1
+        exit 0
+      fi
       # Do not erase an alert owned by a different failing unit.
       ${pkgs.python3}/bin/python3 ${./alerts.py} clear nftables-verify
       if [ "$degraded" = 1 ]; then result=degraded; else result=ok; fi

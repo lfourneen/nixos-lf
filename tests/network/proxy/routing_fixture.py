@@ -43,13 +43,71 @@ def request(name, allowed=True, uid=1000):
     assert (result.returncode == 0) == allowed, (name, uid, result.stdout, result.stderr)
 
 
+def lan_request(allowed=True):
+    result = run('setpriv', '--reuid=1000', '--clear-groups', 'curl', '--noproxy', '*', '-fsS',
+                 '--max-time', '3', 'http://100.67.0.1:18082/', required=False)
+    assert (result.returncode == 0) == allowed, (result.returncode, result.stdout, result.stderr)
+
+
+def ready_proxy(target):
+    current = status()
+    assert current['routing_requested'] == current['routing_applied'] == target, current
+    # The transaction returns at core readiness. The following DNS and Gost
+    # assertions need a single observation with both services and a live lease.
+    epoch = current['routing_epoch']
+
+    def consumers_ready():
+        nonlocal current
+        current = status()
+        assert current['routing_requested'] == current['routing_applied'] == target, current
+        assert current['routing_epoch'] == epoch, current
+        return current['mode'] == 'proxy' and current['ready']
+
+    wait(consumers_ready, timeout=60)
+    return current
+
+
 def route(target):
     result = run('proxy-control', 'routing', target, timeout=160)
     assert target in result.stdout and 'Network status' not in result.stdout, result.stdout
-    current = status()
-    assert current['ready'] and current['mode'] == 'proxy', current
-    assert current['routing_requested'] == current['routing_applied'] == target, current
-    return current
+    return ready_proxy(target)
+
+
+def check_routing_loss(old_replies):
+    authorization = Path('/run/proxy-mode/authorization.json')
+    lease = ('nft', 'get', 'element', 'inet', 'lf_filter', 'b_authorization', '{ ipv4 }')
+
+    def lease_remaining():
+        return json.loads(authorization.read_text())['until'] - time.clock_gettime(time.CLOCK_BOOTTIME)
+
+    def drops(hook):
+        output = run('nft', '-j', 'list', 'chain', 'inet', 'lf_policy_guard', 'lf_routing_require_' + hook)
+        return sum(statement['counter']['packets'] for entry in json.loads(output.stdout)['nftables']
+                   for statement in entry.get('rule', {}).get('expr', []) if 'counter' in statement)
+
+    for transaction, hooks in (
+        ('flush chain inet lf_routing lf_routing_input\ndelete chain inet lf_routing lf_routing_input\n', ('input',)),
+        ('delete table inet lf_routing\n', ('input', 'postrouting')),
+    ):
+        wait(lambda: lease_remaining() > 12, timeout=35)
+        run('systemctl', 'freeze', 'proxy-mode.service')
+        try:
+            run(*lease)
+            before = {hook: drops(hook) for hook in hooks}
+            previous_replies = old_replies.read_text()
+            run('nft', '-f', '-', input=transaction)
+            run('ip', 'netns', 'exec', 'outside', sys.executable, '-c',
+                'import socket\nwith socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as stream:\n'
+                '    stream.sendto(b"fixture", ("100.67.0.2", 18082))')
+            lan_request(allowed=False)
+            wait(lambda: all(drops(hook) > before[hook] for hook in hooks), timeout=4)
+            assert old_replies.read_text() == previous_replies, 'established LAN replies crossed the routing guard'
+            run(*lease)
+        finally:
+            run('systemctl', 'thaw', 'proxy-mode.service')
+        wait(lambda: run('nft', 'list', 'chain', 'inet', 'lf_routing', 'lf_routing_input', required=False).returncode == 0
+             and status()['ready'])
+        request('domestic.fixture.example')
 
 
 def interrupt_waiting_switch(runtime):
@@ -110,8 +168,7 @@ table inet routing_interrupt {
     finally:
         run('ip', 'netns', 'exec', 'outside', 'nft', 'delete', 'table', 'inet', 'routing_interrupt')
     run('proxy-control', 'on', timeout=130)
-    ready = status()
-    assert ready['ready'] and ready['routing_applied'] == 'rules', ready
+    ready_proxy('rules')
     journal = run('journalctl', '-u', 'proxy-mode.service', '--since', f'@{interrupted_at:.6f}', '--no-pager').stdout
     assert 'transaction-or-enforcement-unavailable' not in journal, journal
 
@@ -139,7 +196,7 @@ def recover_source(runtime):
     try:
         run('proxy-control', 'recover', timeout=100)
         assert (runtime / 'config-digest').read_text() != digest
-        assert status()['ready'] and status()['routing_applied'] == 'rules'
+        ready_proxy('rules')
     finally:
         change.unlink()
 
@@ -237,8 +294,7 @@ def cached_recovery():
     assert (runtime / 'config-digest').read_text().strip() == downloaded
     approval = json.loads((runtime / 'profile-refresh.json').read_text())['last_auto_approval']
     assert set(approval['categories']) == {'node_identity', 'node_authentication', 'node_transport'}, approval
-    result = status()
-    assert result['ready'] and result['mode'] == 'proxy', result
+    result = ready_proxy('rules')
     assert result['routing_epoch'] > interrupted_epoch + 1, result
     recovered = hashlib.sha256(b'Recovered').hexdigest()
     assert result['sampled_egress_identity'] == recovered[:12], result
@@ -257,7 +313,8 @@ def cached_recovery():
         '-d', '/run/netsec-original-node', '-f', '/run/netsec-node.json')
     wait(lambda: ':18080' in run('ip', 'netns', 'exec', 'outside', 'ss', '-lnt').stdout, timeout=20)
     result = run('proxy-control', 'on', timeout=210)
-    assert 'one same-source recovery (recover)' in result.stdout and status()['ready'], result
+    assert 'one same-source recovery (recover)' in result.stdout, result
+    ready_proxy('rules')
     assert Path('/run/managed-source-requests').read_bytes() == requests + b'/one\n'
     assert not (runtime / 'source-recovery').exists()
     assert all('expires' not in run('nft', 'list', 'set', 'inet', 'lf_filter', names).stdout
@@ -557,6 +614,7 @@ def check():
     run(sys.executable, '/etc/netsec-control.py', 'check_gui_controls')
     request('domestic.fixture.example')
     request('denied.fixture.example', False)
+    lan_request()
     print(run(sys.executable, '/etc/netsec-assurance.py', 'dns-roles').stdout, end='', flush=True)
     source = Path('/var/lib/mihomo-source/selected').resolve()
     wait(lambda: (source / 'approved/rules/settled.json').exists(), 100)
@@ -564,7 +622,8 @@ def check():
     original = (source / 'approved/rules' / rule_snapshot / 'source-data.json').read_bytes()
     run('systemd-run', '--unit=routing-old-client', 'setpriv', '--reuid=1000', '--clear-groups',
         sys.executable, __file__, 'client')
-    wait(lambda: Path('/tmp/routing-old-replies').exists())
+    old_replies = Path('/tmp/routing-old-replies')
+    wait(old_replies.exists)
 
     strict = route('proxy-only')
     print(run(sys.executable, '/etc/netsec-assurance.py', 'dns-roles').stdout, end='', flush=True)
@@ -577,9 +636,10 @@ def check():
     request('denied.fixture.example', uid=1100)
     request('denied.fixture.example', uid=600001)
     time.sleep(.7)
-    before = Path('/tmp/routing-old-replies').read_text()
+    before = old_replies.read_text()
     time.sleep(1)
-    assert Path('/tmp/routing-old-replies').read_text() == before, 'old LAN pushes crossed the strict boundary'
+    assert old_replies.read_text() == before, 'old LAN pushes crossed the strict boundary'
+    check_routing_loss(old_replies)
     run('systemctl', 'stop', 'routing-old-client.service', 'routing-old-peer.service')
     wait(lambda: (source / 'approved/proxy-only/settled.json').exists(), 180)
     strict_snapshot = json.loads((source / 'approved/proxy-only/settled.json').read_text())['digest']
@@ -658,6 +718,7 @@ table inet routing_wire {
     run('proxy-control', 'off')
     wait(lambda: json.loads(Path('/run/proxy-mode/state.json').read_text())['mode'] == 'direct')
     assert json.loads(Path('/run/proxy-mode/routing.json').read_text())['routing_requested'] == 'proxy-only'
+    lan_request()
     run('proxy-control', 'on', timeout=160)
     assert status()['routing_applied'] == 'proxy-only'
 

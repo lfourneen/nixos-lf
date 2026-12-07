@@ -60,7 +60,8 @@ assert policies == manifest["policies"]
 assert policies["Proxy"] == dict(Mode="manual", Locked=True,
     HTTPProxy="127.0.0.1:" + str(manifest["relayPort"]),
     SSLProxy="127.0.0.1:" + str(manifest["relayPort"]),
-    UseHTTPProxyForAllProtocols=True, Passthrough="")
+    UseHTTPProxyForAllProtocols=True,
+    Passthrough="" if settings["requireProxy"] else "127.0.0.0/8, ::1")
 assert policies["DNSOverHTTPS"] == {"Enabled": False, "Locked": True}
 u_block_id = "uBlock0@raymondhill.net"
 blocked_extensions = {"*": {"installation_mode": "blocked"}}
@@ -75,6 +76,7 @@ for name, expected in {
     isolated = Path(manifest["isolatedBrowsers"][name])
     document = json.loads((isolated / "lib/firefox/distribution/policies.json").read_text())
     assert document["policies"]["ExtensionSettings"] == expected, name
+    assert document["policies"]["Proxy"]["Passthrough"] == "", name
     autoconfig = (isolated / "lib/firefox/mozilla.cfg").read_text()
     assert f'lockPref("browser.download.dir", {json.dumps(isolated_settings[name]["downloads"])});' in autoconfig
     assert 'lockPref("network.http.referer.XOriginPolicy", 2);' in autoconfig, name
@@ -301,25 +303,36 @@ return prefs;
             # The daily profile upgrades HTTP; portal access has its own entry.
             client.call("WebDriver:Navigate", {"url": "http://privacy-fixture.invalid/"})
             assert not any(url.startswith('PLAINTEXT:') for url in requests), requests
-            # Closing the relay must cause an error, never a direct connection
-            # even to a live loopback HTTP destination.
+            # A failed relay blocks remote browsing. Only the daily host-network
+            # profile can still load its literal loopback recovery page.
             server.shutdown()
             server.server_close()
+            try:
+                client.call("WebDriver:Navigate", {"url": "https://privacy-fixture.invalid/must-use-relay"})
+                raise RuntimeError("remote navigation succeeded without a relay")
+            except AssertionError as error:
+                assert "proxyConnectFailure" in str(error), str(error)
             direct_hits = []
-            class Direct(Proxy):
+            class Direct(BaseHTTPRequestHandler):
                 def do_GET(self):
                     direct_hits.append(self.path)
-                    super().do_GET()
+                    self.send_response(200)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
             direct = ThreadingHTTPServer(("127.0.0.1", 0), Direct)
             threading.Thread(target=direct.serve_forever, daemon=True).start()
             try:
-                try:
-                    client.call("WebDriver:Navigate", {"url": "http://127.0.0.1:"
-                                + str(direct.server_port) + "/must-use-relay"})
-                    raise RuntimeError("navigation succeeded without a relay")
-                except AssertionError as error:
-                    assert "proxyConnectFailure" in str(error), str(error)
-                assert not direct_hits, direct_hits
+                local_url = "http://127.0.0.1:" + str(direct.server_port) + "/recovery"
+                if settings["requireProxy"]:
+                    try:
+                        client.call("WebDriver:Navigate", {"url": local_url})
+                        raise RuntimeError("strict browser connected directly")
+                    except AssertionError as error:
+                        assert "proxyConnectFailure" in str(error), str(error)
+                    assert not direct_hits, direct_hits
+                else:
+                    client.call("WebDriver:Navigate", {"url": local_url})
+                    assert "/recovery" in direct_hits, direct_hits
                 record["failClosed"] = True
             finally:
                 direct.shutdown()

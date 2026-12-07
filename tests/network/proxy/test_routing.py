@@ -83,6 +83,7 @@ class RoutingTests(unittest.TestCase):
         (self.state / 'boot-id').write_text('fixture-boot')
         self.settings = dict(enabled=True, state=str(self.state), runtime=str(self.root / 'core'),
                              source_recovery_connmark='0x4c460003', core_link_connmark_bit=2147483648,
+                             reference_nft='test-reference-nft',
                              authorization_tool=str(ROOT / 'system/config/network/proxy/authorization.py'),
                              rules_tool=str(ROOT / 'system/config/network/firewall/rules.py'),
                              ip_tunnel_cleanup={'ownership': self.state / 'ip-tunnel-owner.json', 'module': 'tunnel'},
@@ -141,13 +142,13 @@ class RoutingTests(unittest.TestCase):
         calls = []
 
         def firewall_call(settings, *args, **kwargs):
-            if 'input' in kwargs:
+            if 'input' in kwargs and '-e' not in args:
                 calls.append(kwargs['input'])
             return SimpleNamespace(stdout='{}')
 
         verify = Mock()
         with patch.object(routing, 'nft', side_effect=firewall_call), \
-                patch.object(routing, 'table_view', return_value={}), \
+                patch.object(routing, 'table_view', return_value=dict(objects={}, rules={})), \
                 patch.object(routing, 'module', return_value=SimpleNamespace(verify=verify)):
             routing.enforce(self.settings, 'blocked')
             effective = Path(self.settings['runtime']) / 'effective'
@@ -391,6 +392,45 @@ class RoutingTests(unittest.TestCase):
         changed = copy.deepcopy(live)
         changed['nftables'][1]['set']['elem'][0]['concat'][2] = 8443
         self.assertNotEqual(routing.table_view(self.settings, echo), routing.table_view(self.settings, changed))
+
+    def test_commit_checks_the_live_transaction_against_an_isolated_reference(self):
+        self.settings.update(topology={'core4': '10.255.253.2', 'core6': 'fd46:6c66:636f::2'},
+            interface='mihomo0', uplinks=['uplink'], guest_interfaces=[], guests=[], dhcp_uid=101)
+        names = ('lf_routing', 'lf_policy_guard')
+        live = {name: [{'table': {'family': 'inet', 'name': name}}] for name in names}
+        guard = live['lf_policy_guard']
+        guard.extend({'chain': {'family': 'inet', 'table': 'lf_policy_guard', 'name': chain}}
+                     for chain in ('lf_guard_require_input', 'lf_routing_require_input'))
+        echo = [{'add': entry} for entries in live.values() for entry in entries]
+        transactions = []
+        references = []
+
+        def firewall_call(settings, *args, **kwargs):
+            if '-e' in args:
+                references.append(kwargs['input'])
+                self.assertTrue(kwargs['reference'])
+                return SimpleNamespace(stdout=json.dumps({'nftables': echo}))
+            if '-f' in args:
+                self.assertFalse(kwargs.get('reference', False))
+                transactions.append(kwargs['input'])
+                return SimpleNamespace(stdout='')
+            return SimpleNamespace(stdout=json.dumps({'nftables': live[args[-1]]}))
+
+        prefix = 'table inet fixture_main { }\n'
+        reset = ('flush chain inet lf_policy_guard lf_routing_require_input\n'
+                 'destroy chain inet lf_policy_guard lf_routing_require_input\n')
+        with patch.object(routing, 'nft', side_effect=firewall_call), \
+                patch.object(routing, 'binding', side_effect=FileNotFoundError):
+            routing.commit(self.settings, 'blocked', prefix)
+            script = routing.firewall(self.settings, 'blocked')
+            self.assertEqual(references, [script])
+            self.assertEqual(transactions, [reset + prefix + '\n' + script])
+            with patch.dict(live, {'lf_routing': []}):
+                with self.assertRaisesRegex(ValueError, 'routing firewall is absent'):
+                    routing.check(self.settings, 'blocked')
+            guard.pop()
+            with self.assertRaisesRegex(ValueError, 'routing firewall differs'):
+                routing.check(self.settings, 'blocked')
 
     def test_fixed_tcp_alternate_is_bound_to_the_snapshot_and_port(self):
         runtime = self.root / 'runtime'

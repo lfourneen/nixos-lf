@@ -36,6 +36,7 @@ MODULE_PATHS = {'alerts': 'system/config/network/firewall/alerts.py',
  'guest_policy': 'system/config/network/guests/guest_policy.py',
  'health': 'system/config/network/proxy/health.py',
  'inspect': 'system/config/network/diagnostics/inspect.py',
+ 'ip_tunnel': 'system/config/network/proxy/ip_tunnel.py',
  'posture': 'system/config/network/diagnostics/posture.py',
  'link': 'system/config/network/identity/link.py',
  'link_identity': 'system/config/network/identity/link_identity.py',
@@ -43,6 +44,7 @@ MODULE_PATHS = {'alerts': 'system/config/network/firewall/alerts.py',
  'nm_dns': 'system/config/network/dns/nm_dns.py',
  'preflight': 'system/programs/mihomo/service/preflight.py',
  'resolved_policy': 'system/config/network/dns/resolved_policy.py',
+ 'rpdb': 'system/config/network/proxy/rpdb.py',
  'rules': 'system/config/network/firewall/rules.py',
  'state': 'system/config/network/proxy/state.py',
  'udp_health': 'system/config/network/proxy/udp_health.py',
@@ -714,14 +716,32 @@ class HealthTests(unittest.TestCase):
                     probe.target("https://probe.example/", log)
                 run.assert_not_called()
 
-    def test_listener_failure_precedes_controller_or_dns_requests(self):
+    def test_confirmed_listener_failure_precedes_controller_or_dns_requests(self):
         probe = health.Probe({'budget_seconds': 12, 'listener_check': 'check-listeners'})
-        probe.api = lambda *args: self.fail('queried controller after listener failure')
-        for result, layer in ((1, 'config'), (2, 'obs')):
-            with patch.object(health.subprocess, 'run', return_value=subprocess.CompletedProcess([], result)):
+        probe.api = lambda *args: self.fail('queried controller after confirmed listener failure')
+        with patch.object(health.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)) as run:
+            with self.assertRaises(health.ProbeFailure) as failure:
+                probe.run(fast=True)
+        self.assertEqual(run.call_args.args[0], ['check-listeners', 'core'])
+        self.assertEqual(failure.exception.layer, 'config')
+
+    def test_fixed_exit_checks_application_real_dns_directly(self):
+        probe = health.Probe({'budget_seconds': 12, 'listener_check': 'check-listeners',
+                              'real_dns_port': 10053, 'expected': {}})
+        with patch.object(probe, 'api', return_value={'mode': 'global'}), \
+                patch.object(health.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
+            probe.run(fast=True)
+        self.assertEqual(run.call_args.args[0], ['check-listeners', 'core', 'real-dns'])
+
+    def test_missing_listener_observation_preserves_confirmed_config_failure(self):
+        for mode, layer in (('rule', 'observer-unavailable'), ('direct', 'direct-mode')):
+            probe = health.Probe({'budget_seconds': 12, 'listener_check': 'check-listeners', 'expected': {}})
+            with self.subTest(mode=mode), patch.object(probe, 'api', return_value={'mode': mode}) as api, \
+                    patch.object(health.subprocess, 'run', return_value=subprocess.CompletedProcess([], 2)):
                 with self.assertRaises(health.ProbeFailure) as failure:
                     probe.run(fast=True)
-            self.assertEqual(failure.exception.layer, layer)
+                api.assert_called_once_with('/configs')
+                self.assertEqual(failure.exception.layer, layer)
 
     def test_managed_policy_and_route_scope_drift(self):
         settings = {"expected": {"managed-policy": "verified", "tun": {"include-uid": [], "route-address": []}}}
@@ -1313,6 +1333,99 @@ class TunTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tun.check(dict(self.settings, observer='fixture'), self.observer(drift_uid=1000)[0])
 
+    def test_only_confirmed_kernel_failures_are_tun_mismatches(self):
+        for detail in ('Device "Mihomo" does not exist.', 'Error: ipv4: FIB table does not exist.',
+                       'RTNETLINK answers: Network is unreachable', 'Cannot dump links: Interrupted system call'):
+            error = subprocess.CalledProcessError(1, ['ip'], stderr=detail)
+            expected = subprocess.CalledProcessError if detail.startswith('Cannot dump') else tun.TunMismatch
+            with self.subTest(detail=detail), self.assertRaises(expected):
+                tun.check(self.settings, unittest.mock.Mock(side_effect=error))
+
+    def test_namespace_mismatch_survives_unavailable_host_view(self):
+        with patch.object(tun, 'namespace_check', side_effect=tun.TunMismatch('private TUN down')):
+            with self.assertRaisesRegex(tun.TunMismatch, 'private TUN down'):
+                tun.check(dict(self.settings, observer='fixture'),
+                          unittest.mock.Mock(side_effect=TimeoutError('host observation timed out')))
+
+
+class CoreObserverTests(unittest.TestCase):
+    def setUp(self):
+        self.observer = module('core_network')
+
+    def test_each_caller_class_has_an_independent_accept_pool(self):
+        observer = self.observer
+        servers = [unittest.mock.MagicMock() for _ in range(3)]
+        for server in servers:
+            server.__enter__.return_value = server
+        failures = unittest.mock.Mock()
+        failures.get.return_value = OSError('fixture complete')
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [str(Path(directory) / name) for name in ('desktop', 'supervisor', 'strict')]
+            settings = dict(zip(('observer', 'supervisorObserver', 'strictObserver'), paths),
+                            relayUid=123, desktopUid=1000)
+            with patch.object(observer, 'module', side_effect=[listeners, tun]), \
+                    patch.object(observer.grp, 'getgrnam', return_value=unittest.mock.Mock(gr_gid=456)), \
+                    patch.object(observer, 'Queue', return_value=failures), patch.object(observer, 'Thread') as thread, \
+                    patch.object(observer.socket, 'socket', side_effect=servers), \
+                    patch.object(observer.os, 'chown') as chown, patch.object(observer.os, 'chmod') as chmod:
+                with self.assertRaisesRegex(OSError, 'fixture complete'):
+                    observer.observe(settings)
+            self.assertEqual(chown.call_args_list,
+                             [unittest.mock.call(path, -1, 456) for path in paths[1:]])
+            self.assertEqual(chmod.call_args_list,
+                             [unittest.mock.call(path, mode) for path, mode in zip(paths, (0o666, 0o660, 0o660))])
+        workers = [call.kwargs['args'] for call in thread.call_args_list]
+        for server, path, uids, operations in zip(
+                servers, paths, ({0, 1000}, {0, 123}, {0, 123}),
+                ({b'listeners\n'}, {b'listeners\n', b'tun\n', b'uplink-peers\n'}, {b'strict-tcp4\n'})):
+            server.bind.assert_called_once_with(path)
+            server.listen.assert_called_once()
+            assigned = [worker for worker in workers if worker[0] is server]
+            self.assertGreater(len(assigned), 0)
+            for _, worker_uids, handlers, _, _ in assigned:
+                self.assertEqual(worker_uids, uids)
+                self.assertEqual(set(handlers), operations)
+
+    def test_callers_are_authenticated_before_request_and_only_allowed_operations_run(self):
+        handler = unittest.mock.Mock(return_value={'sockets': []})
+        for uid, operation, allowed in ((1000, b'listeners\n', True), (1000, b'tun\n', False),
+                                        (1001, b'listeners\n', False), (1000, b'uplink-peers\n', False)):
+            with self.subTest(uid=uid, operation=operation):
+                stream = unittest.mock.Mock()
+                stream.getsockopt.return_value = struct.pack('iII', 42, uid, 100)
+                stream.recv.side_effect = [operation[:3], operation[3:]]
+                handler.reset_mock()
+                self.observer.observe_connection(stream, {1000},
+                                                 {b'listeners\n': handler, b'uplink-peers\n': handler},
+                                                 tun.TunMismatch)
+                reply = json.loads(stream.sendall.call_args.args[0])
+                self.assertIs(reply['ok'], allowed)
+                if allowed:
+                    handler.assert_called_once()
+                else:
+                    handler.assert_not_called()
+                    self.assertEqual(reply['status'], 'mismatch')
+                if uid != 1000:
+                    stream.recv.assert_not_called()
+
+    def test_request_distinguishes_transport_failure_from_authentication_failure(self):
+        observer = self.observer
+        stream = unittest.mock.MagicMock()
+        stream.__enter__.return_value = stream
+        socket_info = unittest.mock.Mock(st_uid=0, st_mode=stat.S_IFSOCK | 0o660)
+        parent_info = unittest.mock.Mock(st_uid=0, st_mode=stat.S_IFDIR | 0o755)
+        for uid, chunks, expected in (
+                (1000, [], observer.ObservationMismatch),
+                (0, [b'{"ok":false,"status":"mismatch","detail":"TUN down"}', b''], observer.ObservationMismatch),
+                (0, [TimeoutError('observation timed out')], observer.ObservationUnavailable),
+                (0, [b'{"ok":true', b''], observer.ObservationUnavailable)):
+            with self.subTest(uid=uid, chunks=chunks):
+                stream.getsockopt.return_value = struct.pack('iII', 42, uid, 100)
+                stream.recv.side_effect = chunks
+                with patch.object(observer.os, 'stat', side_effect=[socket_info, parent_info]), \
+                        patch.object(observer.socket, 'socket', return_value=stream), self.assertRaises(expected):
+                    observer.request('/run/mihomo-network/supervisor.sock', 'tun')
+
 
 class CoreLinkTests(unittest.TestCase):
     def test_existing_lan_and_vpn_overlap_refuses_the_internal_link(self):
@@ -1331,12 +1444,196 @@ class CoreLinkTests(unittest.TestCase):
                     policy.check_overlap(settings)
             routes[:] = [{'dst': 'default', 'dev': 'ens1'},
                          {'dst': '10.255.253.0/30', 'dev': 'Mihomo'},
-                         {'dst': '10.0.0.0/8', 'type': 'throw', 'table': 2022}]
+                         {'dst': '10.0.0.0/8', 'type': '9', 'table': 2021}]
             policy.check_overlap(settings)
             addresses[:] = [{'ifname': 'ens1', 'addr_info': [
                 {'local': '10.255.253.1', 'prefixlen': 24}]}]
             with self.assertRaises(ValueError):
                 policy.check_overlap(settings)
+
+
+class CoreRoutesTests(unittest.TestCase):
+    settings = dict(rule=9000, table=2022, interface='Mihomo', core4='10.255.253.2',
+                    core6='fd46:6c66:636f::2', ipv6=True, coreMark=6666, tailscaleMark=524288,
+                    bypassUids=[301, 302], routeExclude=['10.0.0.0/8', 'fd00::/8'])
+
+    def setUp(self):
+        self.network = module('core_network')
+        self.rpdb = module('rpdb')
+
+    def rows(self, settings):
+        return [self.rpdb.expected(priority, (*args, 'protocol', self.network.ROUTE_PROTOCOL))
+                for priority, args in self.network.rule_specs(settings)]
+
+    def plan(self, family, current, previous, rules, routes, legacy=False):
+        return self.network.route_plan(self.settings, family, current, previous,
+                                       list(rules), routes, self.rpdb, legacy)
+
+    def test_missing_rules_and_fib_are_restored_in_both_families(self):
+        settings = self.settings
+        for family in (4, 6):
+            with self.subTest(family=family):
+                rows = self.rows(settings)
+                rows[1] = self.rpdb.normalize(dict(rows[1], action='7'))
+                routes = [route for route, _ in self.network.route_specs(settings, family)]
+                routes[-1] = dict(routes[-1], type='9')
+                self.assertEqual(self.plan(family, settings, [settings], rows, routes), [])
+                partial = self.plan(family, settings, [settings], rows[:1], [])
+                self.assertEqual([entry[:2] for entry in partial[:2]], [('route', 'replace')] * 2)
+                self.assertEqual([entry[3] for entry in partial[2:]], [row['priority'] for row in rows[1:]])
+                self.assertEqual(self.plan(family, settings, [settings], rows, []), partial[:2])
+
+    def test_retirement_preserves_unowned_rows_and_detects_active_conflicts(self):
+        current = self.settings
+        old = dict(current, rule=9020, table=2020)
+        rules = self.rows(old)
+        routes = [route for route, _ in self.network.route_specs(old, 4)]
+        foreign = self.rpdb.expected(old['rule'], ('iif', 'wlo1', 'lookup', 'main'))
+        foreign_route = dict(routes[0], dev='wlo1')
+        commands = self.plan(4, None, [old], [foreign, *rules], [foreign_route, *routes])
+        self.assertEqual(len(commands), len(rules) + len(routes))
+        self.assertTrue(all(self.network.ROUTE_PROTOCOL == operation[-1] for operation in commands))
+        self.assertEqual(self.plan(4, None, [old], [foreign], [foreign_route]), [])
+        self.assertRaisesRegex(ValueError, 'IPv4 foreign policy rule at priority 9000',
+                               self.plan, 4, current, [old], [dict(foreign, priority=9000)], [])
+        self.assertRaisesRegex(ValueError, 'IPv4 foreign route in table 2022',
+                               self.plan, 4, current, [old], [foreign], [dict(foreign_route, table='2022')])
+        next_commands = self.plan(4, current, [old], [foreign, *rules], routes)
+        self.assertEqual([item[3] for item in next_commands if item[:2] == ('rule', 'del')],
+                         [row['priority'] for row in rules])
+
+    def test_untagged_older_rules_require_exact_legacy_ownership(self):
+        settings = self.settings
+        priority, args = self.network.rule_specs(settings)[0]
+        rule = self.rpdb.expected(priority, args)
+        self.assertEqual(self.plan(4, None, [], [rule], []), [])
+        self.assertEqual(self.plan(4, None, [], [rule], [], legacy=True),
+                         [('rule', 'del', 'pref', priority, *args, 'type', 'unicast')])
+        other_source = dict(rule, src='192.0.2.0', srclen=24)
+        self.assertRaisesRegex(ValueError, 'ambiguous policy rule',
+                               self.plan, 4, None, [], [other_source, rule], [], True)
+        retired = dict(settings, rule=9010)
+        old_rules = [self.rpdb.expected(pref, selector) for pref, selector in self.network.rule_specs(retired)]
+        self.assertRaisesRegex(ValueError, 'legacy core routing at priority 9010',
+                               self.plan, 4, None, [], old_rules, [], True)
+
+    def test_interrupted_application_keeps_ownership_for_the_next_run(self):
+        network = self.network
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            owner = root / 'owner'
+            def command(settings, tool, *arguments):
+                if 'show' in arguments:
+                    return subprocess.CompletedProcess(arguments, 0, '[]', '')
+                self.assertEqual(json.loads(owner.read_text()), [self.settings])
+                raise subprocess.CalledProcessError(1, arguments)
+            with patch.object(network, 'ROUTES_OWNER', owner), \
+                    patch.object(network, 'TOPOLOGY_OWNER', root / 'topology'), \
+                    patch.object(network, 'check_overlap'), patch.object(network.Path, 'exists', return_value=True), \
+                    patch.object(network, 'module', return_value=self.rpdb), patch.object(network, 'run', command):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    network.reconcile_routes(dict(self.settings, tun=True), True)
+                network.reconcile_routes(dict(self.settings, tun=True), False)
+            self.assertFalse(owner.exists())
+
+    def test_wireguard_cleanup_skips_a_foreign_only_collision(self):
+        tunnel = module('ip_tunnel')
+        policy = dict(device='lf-wg-unit-fixture', priority=4900, table=763, uplinks=['ens1'],
+                      outerMark='0x4c460010', echoMark='0x4c460011', endpointAddress='1.1.1.1',
+                      relayAddress='9.9.9.9', clientIpv4='172.16.1.2', clientIpv6='fd00::2',
+                      probeIpv4='8.8.8.8', probeIpv6='2606:4700:4700::1111')
+        values = tunnel.addresses(policy)
+        first, selector = tunnel.rules(policy, values, 4)[0]
+        wanted = self.rpdb.expected(first, selector)
+        foreign = self.rpdb.expected(first, ('iif', 'wlo1', 'lookup', 'main'))
+        with tempfile.TemporaryDirectory() as directory:
+            owner = Path(directory, 'owner')
+            owner.write_text(json.dumps(policy))
+            settings = {'ownership': str(owner), 'rpdbModule': ROOT / MODULE_PATHS['rpdb']}
+            def command(settings, tool, *arguments):
+                if 'show' in arguments:
+                    return json.dumps([foreign, wanted] if '-4' in arguments else [foreign])
+            with patch.object(tunnel, 'command', side_effect=command) as calls:
+                tunnel.stop(settings)
+            deletes = [call.args[2:] for call in calls.call_args_list if 'del' in call.args]
+            self.assertEqual(deletes, [('-4', 'rule', 'del', 'pref', first, *selector, 'type', 'unicast')])
+            self.assertFalse(owner.exists())
+
+
+class UplinkWatchTests(unittest.TestCase):
+    def setUp(self):
+        self.network = module('core_network')
+
+    def test_uses_selected_routes_for_the_active_peer_and_default(self):
+        network = self.network
+        settings = dict(ipv6=False, core4='10.255.253.2', interface='Mihomo', coreMark=6666,
+                        uplinks=['ens1', 'wlo1'])
+        expected_routes = {'8.8.8.8': {'dev': 'wlo1', 'gateway': '192.0.2.1'},
+                           '9.9.9.9': {'dev': 'ens1', 'gateway': '100.67.0.1'}}
+        sources = {'8.8.8.8': {'prefsrc': '192.0.2.2'}, '9.9.9.9': {'prefsrc': '100.67.0.2'}}
+        with patch.object(network, 'route_lookups', side_effect=[expected_routes, sources]) as lookups:
+            paths = network.effective_paths(settings, {'4': ['8.8.8.8']})
+        self.assertEqual(paths['8.8.8.8'], {'device': 'wlo1', 'gateway': '192.0.2.1', 'source': '192.0.2.2'})
+        self.assertEqual(paths['9.9.9.9'], {'device': 'ens1', 'gateway': '100.67.0.1', 'source': '100.67.0.2'})
+        self.assertTrue(all(query[-2:] == ['iif', 'Mihomo'] for query in lookups.call_args_list[0].args[-1]))
+
+    def test_partial_lookup_distinguishes_no_route_from_missing_observation(self):
+        network = self.network
+        commands = [['route', 'get', '8.8.8.8'], ['route', 'get', '9.9.9.9']]
+        row = {'dst': '9.9.9.9', 'dev': 'ens1', 'gateway': '192.0.2.1'}
+        no_route = subprocess.CompletedProcess([], 1, json.dumps([row]),
+                                               'RTNETLINK answers: Network is unreachable\nCommand failed -:1\n')
+        interrupted = subprocess.CompletedProcess([], -9, json.dumps([row]), '')
+        with patch.object(network, 'run', side_effect=[no_route, interrupted]):
+            self.assertEqual(network.route_lookups({}, 4, commands), {row['dst']: row})
+            with self.assertRaises(subprocess.CalledProcessError):
+                network.route_lookups({}, 4, commands)
+
+    def test_rotation_retains_a_still_valid_temporary_source(self):
+        network = self.network
+        target = '2620:fe::fe'
+        path = {'device': 'ens1', 'gateway': 'fe80::1', 'source': '2001:db8::2'}
+        observed = {target: dict(path, source='2001:db8::3')}
+        addresses = [{'ifname': 'ens1', 'addr_info': [
+            {'local': path['source'], 'temporary': True, 'deprecated': True, 'valid_life_time': 60}]}]
+        with patch.object(network, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(addresses), '')):
+            network.retain_temporary_sources({}, {target: path}, observed)
+        self.assertEqual(observed, {target: path})
+        observed = {target: dict(path, source='2001:db8::3')}
+        with patch.object(network, 'run', return_value=subprocess.CompletedProcess([], 0, '[]', '')):
+            network.retain_temporary_sources({}, {target: path}, observed)
+        self.assertEqual(observed[target]['source'], '2001:db8::3')
+
+    def test_recovery_retries_activation_and_waits_for_a_new_running_invocation(self):
+        network = self.network
+        target = '9.9.9.9'
+        original = {target: {'device': 'ens1', 'gateway': '192.0.2.1', 'source': '192.0.2.2'}}
+        moved = {target: dict(original[target], gateway='192.0.2.10')}
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory, 'recovery')
+            with patch.object(network, 'UPLINK_STATE', state), patch.object(network, 'proxy_requested', return_value=True), \
+                    patch.object(network, 'core_unit', return_value=('old', True, False)) as unit, \
+                    patch.object(network, 'run') as command:
+                recovery = network.UplinkRecovery()
+                self.assertFalse(recovery.update({}, original, None, 1))
+                command.assert_not_called()
+                unit.return_value = ('old', False, True)
+                self.assertTrue(recovery.update({}, moved, 200, 2))
+                command.assert_not_called()
+                unit.return_value = ('old', True, False)
+                command.side_effect = subprocess.CalledProcessError(1, ['systemctl'])
+                with self.assertRaises(subprocess.CalledProcessError):
+                    recovery.update({}, moved, 200, 3)
+                self.assertEqual(recovery.applied, {'paths': original, 'wake': None})
+                self.assertTrue(recovery.update({}, moved, 200, 3.5))
+                command.side_effect = None
+                self.assertTrue(recovery.update({}, moved, 200, 4))
+                self.assertEqual(command.call_count, 2)
+                restarted_watcher = network.UplinkRecovery()
+                unit.return_value = ('new', True, False)
+                self.assertFalse(restarted_watcher.update({}, moved, 200, 5))
+                self.assertEqual(restarted_watcher.applied, {'paths': moved, 'wake': 200})
+                self.assertEqual(command.call_count, 2)
 
 
 class CoreLoopbackTests(unittest.TestCase):
@@ -1438,6 +1735,18 @@ class ListenerTests(unittest.TestCase):
         listeners.verify(expected, sockets)
         with self.assertRaises(ValueError):
             listeners.verify(self.expected(), sockets)
+
+    def test_namespace_checks_select_reserved_capacity_for_root_and_gost(self):
+        observer = unittest.mock.Mock()
+        observer.request.return_value = {'sockets': []}
+        settings = dict(observer_module='/fixture/core_network.py', observer='/desktop',
+                        supervisor_observer='/supervisor', supervisor_uids=[0, 123])
+        with patch.object(listeners.importlib.util, 'module_from_spec', return_value=observer), \
+                patch.object(listeners.importlib.util, 'spec_from_file_location'):
+            for uid, endpoint in ((0, '/supervisor'), (123, '/supervisor'), (1000, '/desktop')):
+                with self.subTest(uid=uid), patch.object(listeners.os, 'geteuid', return_value=uid):
+                    self.assertEqual(listeners.namespace_snapshot(settings), [])
+                    observer.request.assert_called_with(endpoint, 'listeners')
 
 
 class LinkTests(unittest.TestCase):
@@ -1670,6 +1979,105 @@ class DNSPolicyTests(unittest.TestCase):
 
 
 class StateTests(unittest.TestCase):
+    def path_fixture(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        boot = '00000000-1111-2222-3333-444444444444'
+        snapshot = 'a' * 64
+        observed = dict(mode='proxy', policy_version=8, monotonic_seconds=100)
+        verification = dict(boot_id=boot, version=8, monotonic_seconds=100, result='degraded',
+                            paths=dict(transparent='ready', strict='ready', relay='ready',
+                                       dns='ready', dns_client='ready'))
+        records = {'proxy-mode/state.json': observed | dict(authorization_lease_seconds=60,
+                                                           source_snapshot_required=True),
+                   'proxy-mode/heartbeat.json': observed,
+                   'proxy-mode/source.json': dict(boot_id=boot, snapshot=snapshot),
+                   'proxy-mode/authorization.json': dict(boot_id=boot, policy_version=8, until=160,
+                                                         digest=snapshot, authorization_epoch='0'),
+                   'netsec/state.json': verification, 'dns-upstream/state.json': observed,
+                   'gost-relay/state.json': observed, 'dns-policy/state.json': observed | dict(status='applied')}
+
+        def write(name, value):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(value))
+
+        for name, value in records.items():
+            write(name, value)
+        (root / 'proxy-mode/boot-id').write_text(boot)
+        return root, records, write
+
+    def test_readiness_uses_path_health_and_allows_independent_recovery(self):
+        root, records, write = self.path_fixture()
+        verification = records['netsec/state.json']
+
+        def paths():
+            result = state.readiness(root, now=101)
+            self.assertEqual(result['ready'], result['paths']['full']['ready'])
+            return result['paths']
+
+        self.assertTrue(all(path['ready'] for path in paths().values()))
+        # Missing guest/infrastructure services and a conditional resolver
+        # warning leave these independently observed paths available.
+        write('netsec/state.json', verification | dict(paths=verification['paths'] |
+              dict(guest_dns='unavailable', guest_relay='unavailable')))
+        self.assertTrue(all(path['ready'] for path in paths().values()))
+
+        write('netsec/state.json', verification | dict(paths=verification['paths'] | dict(relay='unavailable')))
+        self.assertFalse(paths()['relay']['ready'])
+        self.assertFalse(paths()['full']['ready'])
+        self.assertTrue(paths()['strict']['ready'])
+        self.assertTrue(paths()['transparent']['ready'])
+        write('gost-relay/state.json', records['gost-relay/state.json'] | dict(monotonic_seconds=101, listeners_ok=False))
+        self.assertFalse(paths()['relay']['ready'])
+        write('gost-relay/state.json', records['gost-relay/state.json'] | dict(monotonic_seconds=101, listeners_ok=True))
+        self.assertTrue(paths()['relay']['ready'])
+
+        write('dns-upstream/state.json', records['dns-upstream/state.json'] |
+              dict(mode='resolver-error', dnssec_probe=None))
+        alerts.update(root / 'netsec', 'dns-upstream.service', 'failed')
+        self.assertFalse(paths()['dns']['ready'])
+        self.assertFalse(paths()['full']['ready'])
+        self.assertTrue(all(paths()[path]['ready'] for path in ('relay', 'strict', 'transparent', 'loopback')))
+        alerts.update(root / 'netsec', 'dns-upstream.service')
+        write('dns-upstream/state.json', records['dns-upstream/state.json'] | dict(monotonic_seconds=101))
+        write('netsec/state.json', verification | dict(paths=verification['paths'] |
+              dict(dns='unavailable', strict='unavailable')))
+        self.assertTrue(paths()['dns']['ready'])
+        self.assertFalse(paths()['strict']['ready'])
+        self.assertTrue(paths()['transparent']['ready'])
+        write('netsec/state.json', verification | dict(paths=verification['paths'] | dict(dns_client='unavailable')))
+        self.assertIn('client DNS probe failed', paths()['dns']['reasons'])
+        self.assertTrue(paths()['strict']['ready'])
+
+    def test_verified_loopback_survives_expired_but_never_failed_shared_enforcement(self):
+        root, records, write = self.path_fixture()
+        egress_paths = ('full', 'core', 'transparent', 'relay', 'dns', 'strict')
+        for name, change in (
+                ('proxy-mode/authorization.json', dict(until=101)),
+                ('proxy-mode/authorization.json', dict(authorization_epoch='1')),
+                ('proxy-mode/source.json', dict(snapshot='b' * 64)),
+                ('proxy-mode/source.json', {})):
+            with self.subTest(name=name, change=change):
+                write(name, records[name] | change if change else {})
+                paths = state.readiness(root, now=101)['paths']
+                self.assertTrue(paths['loopback']['ready'])
+                for path in egress_paths:
+                    self.assertIn('B kernel authorization expired or pending', paths[path]['reasons'])
+                write(name, records[name])
+        for name, change in (
+                ('netsec/state.json', dict(boot_id='old-boot')),
+                ('netsec/state.json', dict(version=7)),
+                ('netsec/state.json', dict(result='failed')),
+                ('proxy-mode/heartbeat.json', dict(policy_version=7))):
+            with self.subTest(name=name, change=change):
+                write(name, records[name] | change)
+                self.assertTrue(all(not path['ready'] for path in state.readiness(root, now=101)['paths'].values()))
+                write(name, records[name])
+        alerts.update(root / 'netsec', 'nftables-verify', 'mismatch')
+        self.assertTrue(all(not path['ready'] for path in state.readiness(root, now=101)['paths'].values()))
+
     def test_freshness_and_both_modes_require_current_verification(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1808,11 +2216,16 @@ class StateTests(unittest.TestCase):
             (root / 'proxy-mode').mkdir(exist_ok=True)
             (root / 'proxy-mode/boot-id').write_text(Path('/proc/sys/kernel/random/boot_id').read_text())
             alerts.update(root, "dns-policy.service", "failed")
+            alerts.update(root, "nftables.service", "failed")
             alerts.update(root, "nftables-verify", "mismatch")
             alerts.update(root, "nftables-verify")
             self.assertTrue((root / "failed").exists())
-            self.assertEqual((root / "failed").read_text().strip(), "dns-policy.service")
+            self.assertEqual((root / "failed").read_text().strip(), "nftables.service")
+            self.assertEqual((root / "dns-failed").read_text().strip(), "dns-policy.service")
             alerts.update(root, "dns-policy.service")
+            self.assertFalse((root / "dns-failed").exists())
+            self.assertTrue((root / "failed").exists())
+            alerts.update(root, "nftables.service")
             self.assertFalse((root / "failed").exists())
 
 
@@ -1821,6 +2234,11 @@ class EventTests(unittest.TestCase):
         self.assertFalse(events.needs_wake('flush set inet lf_filter b_authorization'))
         self.assertFalse(events.needs_wake('add element inet lf_filter b_authorization { ipv4 timeout 30s }'))
         self.assertTrue(events.needs_wake('delete set inet lf_filter b_authorization'))
+        for name in ('exit_probe4', 'exit_probe6'):
+            self.assertFalse(events.needs_wake(f'add element inet lf_filter {name} {{ fixture }}'))
+            self.assertFalse(events.needs_wake(f'delete element inet lf_filter {name} {{ fixture }}'))
+            self.assertFalse(events.needs_wake(f'flush set inet lf_filter {name}'))
+            self.assertTrue(events.needs_wake(f'delete set inet lf_filter {name}'))
         for name in ("dns_plaintext4", "dns_split4", "dns_split6"):
             for operation in ("add", "delete"):
                 self.assertFalse(events.needs_wake(f"{operation} element inet lf_filter {name} {{ 192.0.2.53 timeout 2m }}"))
@@ -2032,7 +2450,7 @@ set -- --request-proxy
     def setup_shell(self, directory):
         for name, value in {"status": "proxy", "reason": "", "version": "10", "rules": "rules"}.items():
             (directory / name).write_text(value + "\n")
-        return f'''
+        return shell_function('decision_current') + f'''
 STATUS={str(directory / 'status')!r}; REASON={str(directory / 'reason')!r}; VERSION={str(directory / 'version')!r}
 MARKER={str(directory / 'marker')!r}; RULES={str(directory / 'rules')!r}
 CAT=cat; IS_MIHOMO_ON=true; CORE_ROUTES=true; REQUIRE_TUN=1; static_ok=1; installed=proxy
@@ -2041,6 +2459,7 @@ last_full_repair=-30
 lock_state() {{ :; }}; unlock_state() {{ :; }}
 read_intent() {{ echo proxy; }}; read_version() {{ cat "$VERSION"; }}
 core_stamp() {{ echo 123; }}; rules_present() {{ return 0; }}
+authorization_epoch() {{ echo 0; }}; routing_stamp() {{ :; }}; proof_context_current() {{ return 0; }}
 tun_ready() {{ return 0; }}; mode_direct() {{ return 1; }}
 forget_snapshot() {{ snapshots=$((snapshots+1)); }}; loud() {{ :; }}; log() {{ :; }}
 request_verify() {{ verifies=$((verifies+1)); }}; request_wake() {{ :; }}
@@ -2056,6 +2475,74 @@ rules_on_proxy() {{ applies=$((applies+1)); installed=proxy; }}
 rules_on_blocked() {{ installed=blocked; }}
 health_ok() {{ return 0; }}
 '''
+
+    def test_probe_survives_ordinary_wakes_and_discards_changed_authority(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            functions = ('authorization_epoch', 'routing_stamp', 'proof_context_current', 'stop_health',
+                         'health_ok', 'publish_health', 'sync_pass')
+            body = '\n'.join(map(shell_function, functions)).replace('/run/proxy-mode/', str(directory) + '/')
+            body = body.replace('/run/dns-policy/sleeping', str(directory / 'sleeping'))
+            body = body.replace('${pkgs.coreutils}/bin/date', 'date')
+            script = self.setup_shell(directory) + body + '''
+JQ=jq; SLEEP=sleep; FLOCK=false; ROUTING=true
+HEALTH=health; HEALTH_SCRIPT=fixture; HEALTH_SETTINGS=fixture
+AUTHORIZATION_ENABLED=1; AUTHORIZATION=grant; grants=0
+grant() { grants=$((grants+1)); }
+read_intent() { cat intent; }; core_stamp() { cat core; }
+seed() {
+  echo fixture-boot > boot-id
+  echo proxy > intent
+  echo 123 > core
+  echo 10 > version
+  echo 6 > authorization-epoch
+  echo fixture-snapshot > config-digest
+  cp config-digest authorized-config
+  echo '{"boot_id":"fixture-boot","routing_requested":"proxy-only","routing_epoch":7,"routing_policy_digest":"policy","egress_requested":"first","egress_epoch":3}' > routing.json
+  rm -f sleeping
+}
+trap 'woken=1' WINCH
+probe() {
+  for round in 1 2 3 4 5; do kill -WINCH "$$"; sleep .04; done
+  echo '{"ok":true,"reason":"","duration_ms":200}'
+}
+fast_probe() { echo '{"reason":""}'; }
+SETSID=probe; TIMEOUT=fast_probe
+seed
+sync_pass
+[ "$woken" = 1 ] && [ "$grants" = 1 ] || exit 1
+jq -e '.boot_id == "fixture-boot" and .policy_version == 10 and .authorization_epoch == "6" and .core_stamp == "123" and .digest == "fixture-snapshot"' health.json || exit 2
+cp health.json previous-health.json
+lock_state() { locked=1; }; unlock_state() { locked=0; }
+tun_ready() { [ "$locked" = 0 ]; }
+sync_pass
+[ "$grants" = 1 ] && [ "$mode" = blocked ] && [ "$reason" = no-tun ] && cmp -s health.json previous-health.json || exit 3
+tun_ready() { return 0; }
+echo proxy > status; installed=proxy
+health_ok() {
+  health_attempted=1
+  health_pending="$PWD/stale-proof.json"
+  echo '{"ok":true,"duration_ms":1}' > "$health_pending"
+  case "$change" in
+    boot) echo another-boot > boot-id ;;
+    off) echo direct > intent ;;
+    core) echo 124 > core ;;
+    version) echo 11 > version ;;
+    epoch) echo 7 > authorization-epoch ;;
+    digest) echo new-snapshot > config-digest ;;
+    authority) echo new-snapshot > authorized-config ;;
+    route) jq '.routing_epoch += 1' routing.json > changed.json; mv changed.json routing.json ;;
+    egress) jq '.egress_requested = "second"' routing.json > changed.json; mv changed.json routing.json ;;
+    sleeping) touch sleeping ;;
+  esac
+}
+for change in boot off core version epoch digest authority route egress sleeping; do
+  seed
+  sync_pass
+  [ "$grants" = 1 ] && [ ! -e stale-proof.json ] && cmp -s health.json previous-health.json || exit 4
+done
+'''
+            self.run_shell(script, directory)
 
     def test_failed_tun_check_blocks_before_health_and_before_commit(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -2093,6 +2580,41 @@ sync_pass
 health_ok() { return 0; }
 sync_pass
 [ "$mode" = proxy ] && [ "$grants" = 1 ]
+'''
+            self.run_shell(script, directory)
+
+    def test_observer_outage_keeps_only_an_existing_lease(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            script = self.setup_shell(directory) + shell_function("sync_pass") + '''
+AUTHORIZATION_ENABLED=1; AUTHORIZATION=authorize
+NFT=true; grants=0; lease_ok=1; tun_status_for_test=2
+tun_ready() { return "$tun_status_for_test"; }
+authorize() {
+  if [ "$1" = --existing-observer-lease ]; then
+    [ "$lease_ok" = 1 ] && [ "$2" = 10 ]
+  else
+    grants=$((grants+1))
+  fi
+}
+health_ok() { health_gate=observer-unavailable; return 1; }
+sync_pass
+[ "$mode" = proxy ] && [ "$reason" = observer-unavailable ] && [ "$changed" = 1 ] || exit 1
+[ "$grants" = 0 ] && [ "$applies" = 0 ] && [ "$(read_version)" = 10 ] || exit 2
+tun_status_for_test=0
+health_ok() { tun_status_for_test=2; return 0; }
+sync_pass
+[ "$mode" = proxy ] && [ "$grants" = 0 ] && [ "$applies" = 0 ] || exit 3
+lease_ok=0
+sync_pass
+[ "$mode" = blocked ] && [ "$installed" = blocked ] && [ "$reason" = authorization-expired ] || exit 4
+lease_ok=1
+sync_pass
+[ "$mode" = blocked ] && [ "$grants" = 0 ] && [ "$applies" = 0 ] || exit 5
+tun_status_for_test=0
+health_ok() { return 0; }
+sync_pass
+[ "$mode" = proxy ] && [ "$grants" = 1 ] && [ "$applies" = 1 ]
 '''
             self.run_shell(script, directory)
 
@@ -2264,6 +2786,7 @@ test -e {str(directory / 'new')!r}
             directory = Path(temporary)
             source = shell_function("publish_state").replace("/run/proxy-mode", str(directory))
             source = source.replace("${pkgs.coreutils}/bin/date", "date")
+            source = source.replace("${lib.boolToString config.my.proxy.managedCoreEnabled}", "true")
             script = f'''JQ=jq; VERSION={str(directory / 'version')!r}; STATUS={str(directory / 'status')!r}; REASON={str(directory / 'reason')!r}
 mode=proxy; reason=""; verifies=0
 read_version() {{ cat "$VERSION" 2>/dev/null || echo 0; }}
@@ -2273,7 +2796,8 @@ request_verify() {{ verifies=$((verifies+1)); }}
 publish_state
 reason=obs:1/3; publish_state observation
 reason=""; publish_state observation
-[ "$(jq -r '.policy_version' ''' + str(directory / "state.json") + ''')" = 1 ] && [ "$verifies" = 1 ]
+[ "$(jq -r '.policy_version' ''' + str(directory / "state.json") + ''')" = 1 ] && [ "$verifies" = 1 ] &&
+    [ "$(jq -r '.source_snapshot_required' ''' + str(directory / "state.json") + ''')" = true ]
 '''
             self.run_shell(script, directory)
 

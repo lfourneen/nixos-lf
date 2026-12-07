@@ -68,7 +68,7 @@ let
     table = config.my.proxy.routeTable;
     ipv6 = config.networking.enableIPv6;
     uids = lib.unique [ 0 config.users.users.${m.desktopUser}.uid ];
-    observer = if config.my.proxy.coreNetns then config.my.proxy.coreTopology.observer else null;
+    observer = if config.my.proxy.coreNetns then config.my.proxy.coreTopology.supervisorObserver else null;
     observer_module = ./core_network.py;
   });
 
@@ -118,6 +118,9 @@ let
 
   dnsListeners = service: uids: port:
     map (protocol: listener service uids protocol "127.0.0.1" port) [ "tcp" "udp" ];
+  hostDnsListeners = service: uids: port:
+    dnsListeners service uids port ++ lib.optionals config.networking.enableIPv6
+      (map (protocol: listener service uids protocol "::1" port) [ "tcp" "udp" ]);
 
   validatorListeners = lib.optionals config.my.proxy.localDnssec
     (map (value: value // { namespace = true; })
@@ -129,34 +132,29 @@ let
   listenerSettings = pkgs.writeText "proxy-listeners.json" (builtins.toJSON {
     ss = "${pkgs.iproute2}/bin/ss";
     observer = config.my.proxy.coreTopology.observer;
+    supervisor_observer = config.my.proxy.coreTopology.supervisorObserver;
+    supervisor_uids = [ 0 m.uids.gost ];
     observer_module = ./core_network.py;
     groups = {
       core-dns = dnsListeners "mihomo" coreUids port.mihomoDns ++ validatorListeners;
       core-mixed = [ (listener "mihomo" coreUids "tcp" "127.0.0.1" port.mihomoMixed) ];
 
       core = [ (listener "mihomo" coreUids "tcp" "127.0.0.1" port.mihomoMixed) ]
-        ++ dnsListeners "mihomo" coreUids port.mihomoDns ++ validatorListeners
-        ++ lib.optionals (config.my.proxy.transparentGuestInterfaces != [ ])
-          (map (protocol: listener "mihomo" coreUids protocol "0.0.0.0" port.mihomoTproxy) [ "tcp" "udp" ]);
+        ++ dnsListeners "mihomo" coreUids port.mihomoDns ++ validatorListeners;
+      core-guest = lib.optionals (config.my.proxy.transparentGuestInterfaces != [ ])
+        (map (protocol: listener "mihomo" coreUids protocol "0.0.0.0" port.mihomoTproxy) [ "tcp" "udp" ]);
+      core-strict = lib.optional config.my.proxy.strictBrowser
+        (listener "mihomo" coreUids "tcp" "127.0.0.1" port.mihomoStrict);
 
-      dns = dnsListeners "dnsmasq" [ 0 config.users.users.dnsmasq.uid ] port.dnsmasq
-        ++ dnsListeners "unbound" [ 0 config.users.users.unbound.uid ] port.unbound
-        ++ lib.optionals config.my.proxy.runtimeRouting
-          (dnsListeners "proxy-real-dns" [ m.uids.socketGuestDns ] port.coreRealDns
-            ++ dnsListeners "proxy-real-dns" [ m.uids.socketGuestDns ] port.coreInfrastructureDns
-            ++ dnsListeners "socket-guest-dns" [ m.uids.socketGuestDns ] port.socketGuestDns
-            ++ lib.optionals config.networking.enableIPv6 (lib.concatMap (protocol: [
-              (listener "proxy-real-dns" [ m.uids.socketGuestDns ] protocol "::1" port.coreRealDns)
-              (listener "proxy-real-dns" [ m.uids.socketGuestDns ] protocol "::1" port.coreInfrastructureDns)
-              (listener "socket-guest-dns" [ m.uids.socketGuestDns ] protocol "::1" port.socketGuestDns)
-            ]) [ "tcp" "udp" ]))
-        ++ lib.optionals config.networking.enableIPv6
-          (map (protocol: listener "dnsmasq" [ 0 config.users.users.dnsmasq.uid ] protocol "::1" port.dnsmasq) [ "tcp" "udp" ]);
+      dns = hostDnsListeners "dnsmasq" [ 0 config.users.users.dnsmasq.uid ] port.dnsmasq;
+      direct-dns = dnsListeners "unbound" [ 0 config.users.users.unbound.uid ] port.unbound;
+      real-dns = lib.optionals config.my.proxy.runtimeRouting
+        (hostDnsListeners "proxy-real-dns" [ m.uids.socketGuestDns ] port.coreRealDns);
 
-      socket-guest-dns = lib.optionals (config.my.hardening.socketGuestUsers != [ ])
-        (dnsListeners "socket-guest-dns" [ m.uids.socketGuestDns ] port.socketGuestDns
-          ++ lib.optionals config.networking.enableIPv6
-            (map (protocol: listener "socket-guest-dns" [ m.uids.socketGuestDns ] protocol "::1" port.socketGuestDns) [ "tcp" "udp" ]));
+      socket-guest-dns = lib.optionals (config.my.hardening.socketGuestUsers != [ ] || config.my.proxy.controlledSources)
+        (hostDnsListeners "socket-guest-dns" [ m.uids.socketGuestDns ] port.socketGuestDns
+          ++ lib.optionals config.my.proxy.runtimeRouting
+            (hostDnsListeners "proxy-real-dns" [ m.uids.socketGuestDns ] port.coreInfrastructureDns));
 
       relay = [
         (listener "gost-relay" [ m.uids.gost ] "tcp" "127.0.0.1" port.gostHttp)
@@ -265,8 +263,7 @@ let
       routing_mode = mode;
       dns_leaf_group = mode == "rules" && healthConfig.dns_leaf_group;
       session_urls = lib.optionals (mode == "rules") healthConfig.session_urls;
-      real_dns_port = if mode != "proxy-only" then null
-        else if config.my.proxy.ipTunnel != null then port.coreRealDns else port.socketGuestDns;
+      real_dns_port = if mode == "proxy-only" then port.coreRealDns else null;
       ip_tunnel = if mode == "proxy-only" then config.my.proxy.ipTunnelSettings else null;
       tun_route_classes = if mode == "proxy-only"
         then lib.mapAttrs (_: _: "proxy") healthConfig.tun_route_classes else healthConfig.tun_route_classes;
@@ -401,8 +398,10 @@ let
       $JQ -n --arg mode "$mode" --arg reason "$reason" --argjson version "$version" \
         --argjson routing "$([ -z "''${ROUTING:-}" ] && echo '{}' || "$ROUTING" view)" \
         --argjson lease "''${LEASE_SECONDS:-null}" \
+        --argjson snapshot_required ${lib.boolToString config.my.proxy.managedCoreEnabled} \
         --argjson revision "$((revision + 1))" --arg updated "$(${pkgs.coreutils}/bin/date -Iseconds)" \
-        '$routing + {mode:$mode,reason:$reason,version:$version,policy_version:$version,revision:$revision,updated_at:$updated,authorization_lease_seconds:$lease}' > /run/proxy-mode/state.json.$$ || return 1
+        '$routing + {mode:$mode,reason:$reason,version:$version,policy_version:$version,revision:$revision,
+                     updated_at:$updated,authorization_lease_seconds:$lease,source_snapshot_required:$snapshot_required}' > /run/proxy-mode/state.json.$$ || return 1
       mv -f /run/proxy-mode/state.json.$$ /run/proxy-mode/state.json || return 1
       [ "''${1:-policy}" != policy ] || request_verify
     }
@@ -433,12 +432,9 @@ let
       ${pkgs.systemd}/bin/systemd-cat -t proxy-mode -p err ${pkgs.coreutils}/bin/echo "proxy-mode: $*" || true
     }
 
-    # Event-driven sleep: `proxy-net-wake.service` sends SIGWINCH when the Mihomo
-    # core appears or disappears, and a trapped SIGWINCH interrupts `wait`, so the
-    # loop reacts at once instead of waiting out the backstop interval. SIGWINCH
-    # (not SIGUSR1) because its default action is to be ignored: a wake that lands
-    # before this trap is installed cannot kill the process. The interval adapts
-    # while the mode is settled, bounded by cap_for (5 s enforced / 60 s direct).
+    # SIGWINCH schedules another pass or interrupts the idle wait. Its default
+    # action is to ignore early signals before the trap is installed. A running
+    # probe is canceled by a change to its authority or a confirmed failure.
     trap 'woken=1' WINCH
     # woken=1 when a wake arrived (during a nap OR while a pass was running). The
     # wait's exit status is not discarded, and the flag is consumed at the next
@@ -525,8 +521,11 @@ let
 
     # The fragments tear down and re-create their own NAT tables, so each is a
     # single atomic transaction.
-    rules_on_proxy() { $NFT -f "$RULES" ${lib.optionalString config.my.proxy.runtimeRouting ''&& "$ROUTING" enforce proxy''}; }
-    rules_on_blocked() { $NFT -f "$B_RULES" ${lib.optionalString config.my.proxy.runtimeRouting ''&& "$ROUTING" enforce blocked''}; }
+    commit_rules() {
+      ${if config.my.proxy.runtimeRouting then ''"$ROUTING" commit "$1" "$2"'' else ''$NFT -f "$2"''}
+    }
+    rules_on_proxy() { commit_rules proxy "$RULES"; }
+    rules_on_blocked() { commit_rules blocked "$B_RULES"; }
 
     # Caller holds the policy lock: never recursively run --reload here.
     load_complete() {
@@ -549,13 +548,12 @@ let
       # policy commit together, so rejection retains both the old and owned rules.
       if [ "''${2:-}" = migrate-legacy ]; then sources+=("$LEGACY_RULES"); fi
       if $CAT "''${sources[@]}" > "$transaction"; then
-        $NFT -f "$transaction" || rc=$?
+        commit_rules "$target" "$transaction" || rc=$?
       else
         rc=$?
       fi
       rm -f "$transaction"
       forget_snapshot
-      ${lib.optionalString config.my.proxy.runtimeRouting ''[ "$rc" != 0 ] || "$ROUTING" enforce "$target" || rc=$?''}
       [ "$rc" = 0 ] && matches "$target" || return 1
       if [ -n "$ARP_SYNC" ]; then "$ARP_SYNC" sync >/dev/null || true; fi
       return 0
@@ -614,34 +612,53 @@ let
       wait "$health_pid" 2>/dev/null || true
       health_pid=""
     }
+    authorization_epoch() {
+      if [ -e /run/proxy-mode/authorization-epoch ]; then
+        $CAT /run/proxy-mode/authorization-epoch
+      else
+        echo 0
+      fi
+    }
+    routing_stamp() {
+      if [ -n "''${ROUTING:-}" ]; then
+        $JQ -ec '[.boot_id, .routing_requested, .routing_epoch, .routing_policy_digest, .egress_requested, .egress_epoch]' \
+          /run/proxy-mode/routing.json 2>/dev/null
+      fi
+    }
+    decision_current() {
+      [ "$(read_version)" = "$decision_version" ] && [ "$(read_intent)" = "$intent" ] && \
+        [ "$(core_stamp)" = "$decision_core" ]
+    }
+    proof_context_current() {
+      local current_routing current_epoch
+      current_routing=$(routing_stamp) && current_epoch=$(authorization_epoch) || return 1
+      [ ! -e /run/dns-policy/sleeping ] && [ -n "$decision_boot" ] && [ -n "$decision_core" ] && \
+        [ "$($CAT /run/proxy-mode/boot-id 2>/dev/null)" = "$decision_boot" ] && \
+        [ -n "$decision_epoch" ] && [ "$current_epoch" = "$decision_epoch" ] && \
+        [ "$($CAT /run/proxy-mode/config-digest 2>/dev/null || true)" = "$decision_digest" ] && \
+        [ "$($CAT /run/proxy-mode/authorized-config 2>/dev/null || true)" = "$decision_authority" ] && \
+        [ "$current_routing" = "$decision_routing" ]
+    }
     health_ok() {
       local output=/run/proxy-mode/health.$$.json next_fast=$SECONDS
-      local health_digest health_at proof_time proof_id proof_epoch
+      local tun_status fast fast_reason
       read -r proof_time _ < /proc/uptime
       proof_id=$($CAT /proc/sys/kernel/random/uuid)
-      proof_epoch=$($CAT /run/proxy-mode/authorization-epoch 2>/dev/null || echo 0)
-      health_digest=$decision_digest
       health_at=$(${pkgs.coreutils}/bin/date +%s)
       health_gate=obs
       ${lib.optionalString config.my.proxy.runtimeRouting ''
       if ! "$ROUTING" probe-ready; then health_gate=config; return 1; fi
       ''}
-      # The operator lock covers core replacement. Sample it without holding
-      # it during the probe so an off or reload request can still interrupt us.
-      if ! $FLOCK -sn /run/proxy-mode/operator.lock ${pkgs.coreutils}/bin/true; then
-        $SLEEP 0.5
+      if ! decision_current || ! proof_context_current; then
         health_gate=interrupted; return 1
       fi
+      health_attempted=1
       $SETSID "$HEALTH" "$HEALTH_SCRIPT" "$HEALTH_SETTINGS" > "$output" 9>&- &
       health_pid=$!
       while kill -0 "$health_pid" 2>/dev/null; do
-        if [ "$woken" = 1 ]; then
-          stop_health; rm -f "$output"
-          health_gate=interrupted; return 1
-        fi
         if [ "$SECONDS" -ge "$next_fast" ]; then
           next_fast=$((SECONDS + 1))
-          if ! $FLOCK -sn /run/proxy-mode/operator.lock ${pkgs.coreutils}/bin/true; then
+          if ! decision_current || ! proof_context_current; then
             stop_health; rm -f "$output"
             health_gate=interrupted; return 1
           fi
@@ -649,9 +666,13 @@ let
             stop_health; rm -f "$output"
             health_gate=core-gone; return 1
           fi
-          if [ "$REQUIRE_TUN" = 1 ] && ! tun_ready; then
-            stop_health; rm -f "$output"
-            health_gate=no-tun; return 1
+          if [ "$REQUIRE_TUN" = 1 ]; then
+            tun_status=0
+            tun_ready || tun_status=$?
+            if [ "$tun_status" != 0 ] && [ "$tun_status" != 2 ]; then
+              stop_health; rm -f "$output"
+              health_gate=no-tun; return 1
+            fi
           fi
           fast=$($TIMEOUT 2 "$HEALTH" "$HEALTH_SCRIPT" "$HEALTH_SETTINGS" --fast 9>&- 2>/dev/null || true)
           fast_reason=$(printf '%s' "$fast" | $JQ -r '.reason // "obs"')
@@ -664,21 +685,26 @@ let
       done
       wait "$health_pid" 2>/dev/null || true
       health_pid=""
-      if [ "$woken" = 1 ] || [ "$(core_stamp)" != "$decision_core" ] ||
-         ! $FLOCK -sn /run/proxy-mode/operator.lock ${pkgs.coreutils}/bin/true; then
+      if ! decision_current || ! proof_context_current; then
         rm -f "$output"
         health_gate=interrupted; return 1
       fi
       if ! $JQ -e 'has("ok") and has("duration_ms")' "$output" >/dev/null 2>&1; then
         rm -f "$output"; return 1
       fi
-      if [ "''${health_streak_digest:-}" != "$health_digest" ] || [ "''${health_streak_version:-}" != "$decision_version" ]; then
+      health_pending=$output
+      health_gate=$($JQ -r '.reason' "$output")
+      $JQ -e '.ok == true' "$output" >/dev/null
+    }
+    publish_health() {
+      local output=$health_pending
+      if [ "''${health_streak_digest:-}" != "$decision_digest" ] || [ "''${health_streak_version:-}" != "$decision_version" ]; then
         health_failure_streak=0
         startup_data_failure_streak=0
-        health_streak_digest="$health_digest"
+        health_streak_digest="$decision_digest"
         health_streak_version="$decision_version"
       fi
-      if $JQ -e '.ok == true' "$output" >/dev/null; then
+      if $JQ -e '.ok == true or .reason == "observer-unavailable"' "$output" >/dev/null; then
         health_failure_streak=0
       else
         health_failure_streak=$(( ''${health_failure_streak:-0} + 1 ))
@@ -688,16 +714,12 @@ let
       else
         startup_data_failure_streak=0
       fi
-      $JQ --arg digest "$health_digest" --argjson at "$health_at" \
+      $JQ --arg digest "$decision_digest" --argjson at "$health_at" \
         --argjson monotonic "$proof_time" --arg proof "$proof_id" --argjson version "$decision_version" \
         --argjson streak "$health_failure_streak" --argjson startup_streak "$startup_data_failure_streak" \
-        --arg epoch "$proof_epoch" \
-        --arg boot "$($CAT /run/proxy-mode/boot-id)" \
-        '. + {digest:$digest, at:$at, boot_id:$boot,monotonic_seconds:$monotonic,proof_id:$proof,policy_version:$version,authorization_epoch:$epoch,failure_streak:$streak,startup_data_failure_streak:$startup_streak}' "$output" > "$output.stamped"
-      mv -f "$output.stamped" /run/proxy-mode/health.json
-      rm -f "$output"
-      health_gate=$($JQ -r '.reason' /run/proxy-mode/health.json)
-      $JQ -e '.ok == true' /run/proxy-mode/health.json >/dev/null
+        --arg epoch "$decision_epoch" --arg core "$decision_core" --arg boot "$decision_boot" \
+        '. + {digest:$digest, at:$at, boot_id:$boot,core_stamp:$core,monotonic_seconds:$monotonic,proof_id:$proof,policy_version:$version,authorization_epoch:$epoch,failure_streak:$streak,startup_data_failure_streak:$startup_streak}' "$output" > "$output.stamped" \
+        && mv -f "$output.stamped" /run/proxy-mode/health.json
     }
     # mihomo "direct" mode routes everything DIRECT even with the TUN up, so the
     # core-mark exemption would let every flow leave from the real address. Read
@@ -713,6 +735,9 @@ let
     }
 
     sync_pass() {
+      local tun_status=0
+      local decision_boot decision_epoch decision_authority decision_routing
+      local health_pending="" health_attempted=0 health_at proof_time proof_id
       pass_verified=0
       proof_renew=0
       lock_state
@@ -775,8 +800,6 @@ let
           request_wake
         fi
         decision_version=$(read_version)
-        # tun_ok is 1 unless we require a TUN and it is not ready. In the plain
-        # HTTP-proxy model (REQUIRE_TUN=0) a missing TUN is not a failure.
         # Serialize host route changes with off and reload; a discarded health
         # observation must not reinstall proxy routing after A was committed.
         tun_ok=1
@@ -787,21 +810,31 @@ let
           # already active. Verify/reinstall it before any network probe.
           transport_mode=blocked
           if [ "$mode" = proxy ]; then transport_mode=proxy; fi
-          if ! "$ROUTING" enforce "$transport_mode"; then tun_ok=0; fi
+          if ! transport_result=$("$ROUTING" enforce "$transport_mode"); then
+            tun_ok=0
+          elif [ "$transport_result" = repaired ]; then
+            request_verify
+          fi
         fi
         ''}
+        decision_boot=$($CAT /run/proxy-mode/boot-id 2>/dev/null || true)
+        decision_epoch=$(authorization_epoch) || decision_epoch=""
         decision_digest=$($CAT /run/proxy-mode/config-digest 2>/dev/null || true)
+        decision_authority=$($CAT /run/proxy-mode/authorized-config 2>/dev/null || true)
+        decision_routing=$(routing_stamp) || decision_routing=invalid
         unlock_state
-        if [ "$REQUIRE_TUN" = "1" ] && ! tun_ready; then tun_ok=0; fi
+        if [ "$REQUIRE_TUN" = "1" ]; then tun_ready || tun_status=$?; fi
 
         if [ "$intent" = direct ]; then
           want=blocked; want_reason="stopping"
         elif [ "$intent" != proxy ]; then
           # An independently started core cannot grant Mode B without proxy intent.
           want=blocked; want_reason="unauthorized-core"
+        elif [ -e /run/dns-policy/sleeping ]; then
+          want=blocked; want_reason=suspended
         elif [ "$arp_ok" != 1 ]; then
           want=blocked; want_reason="arp-binding"
-        elif [ "$tun_ok" = "1" ]; then
+        elif [ "$tun_ok" = "1" ] && { [ "$tun_status" = 0 ] || [ "$tun_status" = 2 ]; }; then
           # A TUN-up core in "direct" mode leaks exactly like a node-dead one:
           # everything leaves DIRECT under the exempt mark. The mode is read over
           # loopback, so it can be checked whether or not the guard is up.
@@ -825,15 +858,16 @@ let
               want=proxy; want_reason=""
             else
               if [ "$health_gate" = interrupted ]; then
-                changed=1; woken=1
+                changed=1
                 return 0
               fi
               case "$health_gate" in
+                observer-unavailable) ;;
                 obs|dns|node|application|controller-unavailable) obs_fails=$((obs_fails + 1)) ;;
                 *) obs_fails=0 ;;
               esac
               want_reason="$health_gate"
-              if [ "$health_gate" = rules-degraded ]; then
+              if [ "$health_gate" = rules-degraded ] || [ "$health_gate" = observer-unavailable ]; then
                 # Validate the old lease again below, under the commit lock.
                 want=proxy
               elif [ "$mode" = "proxy" ] && [ "$obs_fails" -gt 0 ] && [ "$obs_fails" -lt 3 ]; then
@@ -864,15 +898,28 @@ let
       lock_state
       # Probes released the lock; foreign writers need not update our version.
       forget_snapshot
-      if [ "$(read_version)" != "$decision_version" ] || [ "$(read_intent)" != "$intent" ] \
-         || { [ "$proof_renew" = 1 ] && [ "$($CAT /run/proxy-mode/config-digest 2>/dev/null || true)" != "$decision_digest" ]; } \
-         || [ "$(core_stamp)" != "$decision_core" ]; then
+      if ! decision_current || { [ "$health_attempted" = 1 ] && ! proof_context_current; }; then
+        [ -z "$health_pending" ] || rm -f "$health_pending"
         unlock_state
         changed=1; woken=1
         return 0
       fi
-      if [ "$want" = proxy ] && [ "$REQUIRE_TUN" = 1 ] && ! tun_ready; then
-        want=blocked; want_reason=no-tun
+      if [ "$want" = proxy ] && [ "$REQUIRE_TUN" = 1 ]; then
+        tun_status=0
+        tun_ready || tun_status=$?
+        case "$tun_status" in
+          0) ;;
+          2) want_reason=observer-unavailable; proof_renew=0 ;;
+          *) want=blocked; want_reason=no-tun; proof_renew=0 ;;
+        esac
+      fi
+      if [ "$want_reason" = observer-unavailable ]; then
+        if [ "$mode" != proxy ] || [ "$AUTHORIZATION_ENABLED" != 1 ]; then
+          want=blocked
+        elif ! matches proxy || ! "$AUTHORIZATION" --existing-observer-lease "$decision_version" \
+          || ! $NFT get element inet lf_filter b_authorization '{ ipv4, ipv6 }' >/dev/null; then
+          want=blocked; want_reason=authorization-expired
+        fi
       fi
       if [ "$want_reason" = rules-degraded ] &&
          { [ "$mode" != proxy ] || [ "$AUTHORIZATION_ENABLED" != 1 ] || ! "$AUTHORIZATION" --existing-rules-lease; }; then
@@ -882,6 +929,21 @@ let
         if ! arp_after=$("$ARP_SYNC" sync) || [ "$arp_after" != "$arp_before" ]; then
           want=blocked; want_reason=arp-binding; proof_renew=0
         fi
+      fi
+      if [ -n "$health_pending" ]; then
+        if [ "$(core_stamp)" != "$decision_core" ]; then
+          rm -f "$health_pending"
+          unlock_state
+          changed=1; woken=1
+          return 0
+        fi
+        if { [ "$proof_renew" = 1 ] || ! $JQ -e '.ok == true' "$health_pending" >/dev/null; } && ! publish_health; then
+          rm -f "$health_pending" "$health_pending.stamped"
+          unlock_state
+          changed=1
+          return 1
+        fi
+        rm -f "$health_pending"
       fi
       ${lib.optionalString config.my.proxy.runtimeRouting ''
       if [ "$want" = proxy ] && [ "$proof_renew" = 1 ] && ! "$ROUTING" applied; then
@@ -938,7 +1000,7 @@ let
       # Hysteresis never renews a lease. A complete fresh proof is consumed
       # once under the same lock as the policy and operator generation.
       if [ "''${AUTHORIZATION_ENABLED:-0}" = 1 ] && [ "$mode" = proxy ] && [ "$proof_renew" = 1 ]; then
-        if ! "$AUTHORIZATION" "$decision_version"; then
+        if ! proof_context_current || [ "$(core_stamp)" != "$decision_core" ] || ! "$AUTHORIZATION" "$decision_version"; then
           applied=0
           if rules_on_blocked; then applied=1; fi
           forget_snapshot
@@ -953,6 +1015,10 @@ let
           fi
           request_wake
         fi
+      fi
+
+      if [ "$mode" = proxy ] && [ "$proof_renew" = 1 ] && [ -e /run/netsec/observer-deferred ]; then
+        request_verify && rm -f /run/netsec/observer-deferred
       fi
 
       # Post-condition of the recorded mode; a mismatch keeps the user offline
@@ -986,7 +1052,8 @@ let
 
       # Back off only when the mode is stable and the post-condition holds; any
       # change or mismatch keeps the loop at the fast interval.
-      if [ "$mode" != "$prev" ] || [ "$ok" != "1" ] || [[ "$reason" = *:[12]/3 || "$reason" = rules-degraded ]]; then
+      if [ "$mode" != "$prev" ] || [ "$ok" != "1" ] \
+         || [[ "$reason" = *:[12]/3 || "$reason" = rules-degraded || "$reason" = observer-unavailable ]]; then
         changed=1
       else
         changed=0
@@ -1152,8 +1219,8 @@ let
       }
 
       wait_policy() {
-        local target="$1" deadline="$2" attempt=0 observation
-        shift 2
+        local target="$1" deadline="$2" path="$3" attempt=0 observation
+        shift 3
         local -a routing_args=()
         if [ "$#" = 2 ]; then routing_args=(--routing "$1" --routing-epoch "$2"); fi
         while true; do
@@ -1163,7 +1230,7 @@ let
             return 1
           fi
           ''}
-          if observation=$(${pkgs.python3}/bin/python3 ${./state.py} "$target" --max-age ${toString config.my.proxy.stateMaxAgeSeconds} --verification-max-age ${toString config.my.proxy.verificationMaxAgeSeconds} "''${routing_args[@]}"); then
+          if observation=$(${pkgs.python3}/bin/python3 ${./state.py} "$target" --path "$path" --max-age ${toString config.my.proxy.stateMaxAgeSeconds} --verification-max-age ${toString config.my.proxy.verificationMaxAgeSeconds} "''${routing_args[@]}"); then
             return 0
           fi
           if (( SECONDS >= deadline )); then return 124; fi
@@ -1381,14 +1448,15 @@ let
             if [ "$recovery" = 1 ]; then flock -u 7; fi
             transaction_step=stop
             systemctl stop mihomo.service
-            systemctl restart gost-relay.service
+            systemctl restart --no-block gost-relay.service || echo 'Could not queue the Gost relay restart' >&2
             transaction_step=prepare
             LF_ROUTING_SOURCE_FD="$source_lock_fd" ${config.my.proxy.routingCommand} begin "$2" "''${egress_args[@]}"
             if [ -n "$source_lock_fd" ]; then exec 6>&-; source_lock_fd=""; fi
             transaction_epoch=$(${config.my.proxy.routingCommand} view | jq -r .routing_epoch)
             transaction_step=dns
-            systemctl restart dnsmasq.service socket-guest-dns.service
-            ${pkgs.systemd}/bin/resolvectl flush-caches
+            systemctl restart --no-block socket-guest-dns.service || echo 'Could not queue the infrastructure DNS restart' >&2
+            systemctl restart dnsmasq.service || echo 'Could not restart the host DNS forwarder' >&2
+            timeout 4 ${pkgs.systemd}/bin/resolvectl flush-caches || echo 'Could not flush the system DNS cache' >&2
             transaction_step=namespace
             systemctl restart mihomo-core-network.service
             transaction_step=core
@@ -1410,7 +1478,7 @@ let
             ${lib.optionalString config.my.proxy.controlledSources ''
             if [ "$explicit_start" = 1 ] && [ "$recovery" = 0 ]; then watch_startup_recovery=1; fi
             ''}
-            if wait_policy proxy "$deadline" "$2" "$transaction_epoch" 2>/dev/null; then break; else wait_result=$?; fi
+            if wait_policy proxy "$deadline" core "$2" "$transaction_epoch" 2>/dev/null; then break; else wait_result=$?; fi
             if [ "$wait_result" != 75 ]; then
               if [ "$wait_result" = 124 ]; then transaction_failed timeout; else transaction_failed superseded; fi
               exit 1
@@ -1447,7 +1515,7 @@ let
             fi
             flock -u 8
             ''}
-            if wait_policy proxy "$deadline" "$2" "$transaction_epoch" 2>/dev/null; then break; else wait_result=$?; fi
+            if wait_policy proxy "$deadline" core "$2" "$transaction_epoch" 2>/dev/null; then break; else wait_result=$?; fi
             if [ "$wait_result" = 124 ]; then transaction_failed timeout; else transaction_failed superseded; fi
             exit 1
           done
@@ -1550,7 +1618,7 @@ let
           case "$target" in proxy|direct) ;; *) exit 2 ;; esac
           duration=90
           if [ "$target" = proxy ]; then duration=30; fi
-          if wait_policy "$target" "$((SECONDS + duration))" "''${@:3}"; then
+          if wait_policy "$target" "$((SECONDS + duration))" full "''${@:3}"; then
             echo "Proxy ready: $target"
             exit 0
           fi

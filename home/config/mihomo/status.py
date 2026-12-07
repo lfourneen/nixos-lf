@@ -18,6 +18,7 @@ REASONS = {'controller-unavailable': 'Core controller unavailable', 'node': 'Man
            'application': 'System DNS probe failed for an application user', 'tun': 'Transparent path check failed',
            'no-tun': 'TUN device or routes unavailable', 'core-gone': 'Proxy core is not running', 'config': 'Core configuration or listener identity mismatch',
            'route': 'Probe did not use the authorized proxy path', 'obs': 'Connection observation unavailable', 'direct-mode': 'Core is in Direct mode',
+           'observer-unavailable': 'Local network observation temporarily unavailable', 'authorization-expired': 'Kernel proxy authorization expired or invalidated',
            'request': 'Waiting for proxy startup', 'reload': 'Reloading policy', 'stopping': 'Stopping services',
            'unauthorized-core': 'Core configuration is not authorized', 'policy-mismatch': 'Kernel policy differs from configuration',
            'policy-repair': 'Repairing policy', 'policy-repair-failed': 'Policy repair failed',
@@ -247,6 +248,18 @@ def rows(state):
         yield 'Application egress', 'Blocked · core recovery and link maintenance retained'
     if state.get('reason'):
         yield 'Transition reason', REASONS.get(str(state['reason']).split(':')[0], 'Inspect coordinator state with proxy-inspect')
+    if paths := state.get('paths'):
+        labels = {'transparent': 'Transparent', 'relay': 'Gost', 'dns': 'Public DNS',
+                  'strict': 'Strict inlet', 'loopback': 'Local recovery'}
+        values = []
+        for name, label in labels.items():
+            if name not in paths or name == 'strict' and mode != 'proxy':
+                continue
+            verdict = paths[name]
+            if any(reason.endswith(' is disabled') for reason in verdict.get('reasons', [])):
+                continue
+            values.append(label + (' ready' if verdict.get('ready') else ' unavailable'))
+        yield 'Network paths', ' · '.join(values)
     yield 'System DNS', DNS.get(state.get('dns_mode'), 'Unknown')
     lease = state.get('authorization_lease', {})
     if mode == 'proxy':

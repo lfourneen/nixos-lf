@@ -148,7 +148,9 @@ mihomo-routing proxy-only APPROVED_NODE_ID
 
 `proxy-status --json` 在严格选择下报 `capabilities.egress="fixed-leaf"`，`capabilities.udp_declared` 显示所选适配器的 UDP 声明（不支持为 `unsupported`，否则为 `not-probed`；IPv6 仍看节点，不支持的请求不会转到别的叶子或 `DIRECT`）。需要主动测 UDP 的话，可以把 `my.proxy.udpHealth.address` 和 `my.proxy.udpHealth.port` 设成已批准的公网字面 UDP 回显端点：透明 `proxy-only` 就绪后每两分钟以普通桌面进程身份发一个随机数据报，在 `capabilities.udp` 里报 `verified`、`no-reply` 或 `error`（150 秒过期，只供诊断，不影响租约、自动刷新和选点）。`capabilities.remote_nat="not-measured"` 提醒你同一节点对 TCP/UDP 或不同目标仍可能用不同的 NAT 地址。
 
-每次切换都会先装 **C** 并撤销 **B** 授权，停掉旧核心和 relay 流，装上选定的不可变策略再重建核心命名空间，等 parser、内容审计、监听、路由、DNS/TUN 和完整健康检查全过了才放回 **B**（失败就停在所求模式和 **C**，绝不自动退回 **A** 或 `rules`；重复选已就绪的模式只要快照还匹配就保留现核心）。`mihomo-off` 切 **A** 时会留着本次启动的路由选择给下次 `mihomo-on` 用，重启则回到 `rules`（开机选 **A** 还是代理归 `bootMode` 管）。
+每次切换都会先进入 **C** 并撤销 **B** 授权，关闭旧核心和中继连接，再用选定的策略重建命名空间。核心通过解析、内容审计、监听、路由、DNS 和 TUN 检查并取得新 **B** 授权后，事务就会返回。Gost 和宿主 DNS 各自恢复，需要等两者均可用时可以执行 `proxy-control wait proxy`。核心失败时保留所求模式并停在 **C**，已就绪且快照仍匹配时重复选择会复用正在运行的核心。 [就绪状态与诊断](operations_CN.md#状态与定位)
+
+`mihomo-off` 切到 **A** 时会保留路由选择，供下次 `mihomo-on` 使用。重启会把路由选择重置为 `rules`，由 `bootMode` 决定开机进入 **A** 还是请求代理。
 
 `proxy-only` 要求当前来源修订已有本地接受快照且节点地址已固定为字面 IP，新修订得先在 `rules` 跑通健康接受再离线进严格模式。切换和严格启动都不需要直连 DNS 或拉订阅（应用和 worker DNS 都经远程加密传输拿本地验证结果，见 [DNS](dns_CN.md#b受管-mihomo-dns)），同时禁用 LAN、组播、时间同步、Tailscale 和入站服务回复，只留限定的 DHCP、NDP 和必要传输错误（见[严格出口](egress_CN.md#proxy-only-出口)）。可复用模块里 `runtimeRouting` 默认为 `false`（启用它要求受控来源、隔离 TUN、本地 DNSSEC、严格加密 DNS 和内核授权租约，且使用时保持旧构建期 `proxyOnly=false`）。
 

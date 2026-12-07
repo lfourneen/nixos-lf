@@ -47,7 +47,7 @@ def publish(settings, settings_path, root=Path('/run')):
 
     def current():
         boot = state.boot_identity(root)
-        info = state.readiness(root, boot_id=boot)
+        info = state.readiness(root, boot_id=boot, path='core')
         if not info['ready']:
             return None
         binding = state.udp_probe_binding(root, boot, info['policy_version'], info,

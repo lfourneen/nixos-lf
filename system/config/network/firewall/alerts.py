@@ -1,10 +1,22 @@
-"""Serialize per-owner alerts while retaining the legacy aggregate flag."""
+"""Publish independent enforcement and DNS availability alarms."""
 import fcntl
 import json
 from pathlib import Path
 import re
 import sys
 import time
+
+
+DNS_OWNERS = frozenset(('dns-upstream.service', 'dns-policy.service', 'dns-split-policy'))
+
+
+def publish_flag(flag, owners):
+    if owners:
+        temporary = flag.with_suffix(".tmp")
+        temporary.write_text("\n".join(owners) + "\n")
+        temporary.replace(flag)
+    else:
+        flag.unlink(missing_ok=True)
 
 
 def update(root, owner, detail=None):
@@ -18,9 +30,10 @@ def update(root, owner, detail=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         # Preserve an older generation's alert on first use of the new format.
         if flag.exists() and not list(alerts.glob("*.json")):
-            legacy = flag.read_text().strip().split(":", 1)[0]
-            if re.fullmatch(r"[A-Za-z0-9_.@-]+", legacy):
-                (alerts / (legacy + ".json")).write_text(json.dumps({"owner": legacy, "detail": "legacy alarm"}))
+            for line in flag.read_text().splitlines():
+                legacy = line.strip().split(":", 1)[0]
+                if re.fullmatch(r"[A-Za-z0-9_.@-]+", legacy):
+                    (alerts / (legacy + ".json")).write_text(json.dumps({"owner": legacy, "detail": "legacy alarm"}))
         target = alerts / (owner + ".json")
         if detail is None:
             target.unlink(missing_ok=True)
@@ -30,12 +43,8 @@ def update(root, owner, detail=None):
                                              "monotonic_seconds": time.monotonic()}) + "\n")
             temporary.replace(target)
         owners = sorted(path.stem for path in alerts.glob("*.json"))
-        if owners:
-            temporary = flag.with_suffix(".tmp")
-            temporary.write_text("\n".join(owners) + "\n")
-            temporary.replace(flag)
-        else:
-            flag.unlink(missing_ok=True)
+        publish_flag(flag, [name for name in owners if name not in DNS_OWNERS])
+        publish_flag(root / 'dns-failed', [name for name in owners if name in DNS_OWNERS])
 
 
 if __name__ == "__main__":

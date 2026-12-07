@@ -6,9 +6,9 @@
 
 这里的 Firefox 是原生 Nix 包。[firefox.nix](../../home/programs/firefox/firefox.nix) 把二进制、enterprise policies、AutoConfig 和固定字体打包进同一个不可变的 store closure，Home Manager 负责管理 `~/.config/mozilla/firefox/lfour` 这个独立 profile。更新跟着锁定的 Nixpkgs 和系统重建走，自带的二进制自更新是关掉的，旧 Flatpak profile 也不会自动导入或删除。
 
-启动浏览器前，启动器会先跑一遍 [guard.py](../../home/programs/firefox/guard.py)。在 **B** 模式下，它会核对模式、DNS、relay 和验证状态是否新鲜且属于同一代次，再通过桌面控制 socket 核对监听身份和实时控制策略（开启运行时路由时，按当前生效的 `rules` 或 `proxy-only` 选择对应的快检；私有配置快照由 root 服务负责校验并发布结果）。
+启动 **B** 模式下的浏览器时，启动器先确认所选链路与当前已验证的策略及核心授权一致。透明路径需要宿主 TUN，HTTP 代理入口需要 Gost，身份浏览器需要严格入口。启动远程网络入口时，还会经桌面控制 socket 检查监听身份和当前 `rules` 或 `proxy-only` 策略。公网域名解析可能独立于这些链路发生故障。 [启动检查](../../home/programs/firefox/guard.py)
 
-**C**、未知状态和 `unenforced` 都会直接拒绝启动。预检结束时还会再核对一遍策略代次、路由 epoch 和出口 epoch，往已经打开的浏览器实例里传链接也走同样的检查。浏览器跑起来之后，后续的状态变化由 relay 和防火墙负责兜底。
+预检结束时还会复核当前模式和策略代次，使用 **B** 的远程链路时也会复核路由与出口 epoch。往已经打开的实例里传链接同样走这些检查。启动后的状态变化由中继和防火墙处理，下文的本机恢复入口也需要当前模式的策略已通过验证。
 
 通过预检后，身份浏览器会在严格隐私下检查字体，再把浏览器放进下面的外层沙箱里跑；日常 Firefox 跳过固定字体清单。宿主侧的实例记录会结合进程启动时间和包身份来拒绝复用旧包，stale profile lock 里的命名空间 PID 也不会被当成宿主桌面进程。桌面入口和 MIME 关联都指向它（原来的 Zen/Chrome 入口 ID 也重定到了 Firefox）。策略改动后需要完整重启浏览器；如果只想检查前提条件而不创建 profile 或开窗口，可以跑 `firefox --check` 或 `firefox-identity --check`。
 
@@ -50,13 +50,13 @@
 
 | 入口 | 可用模式 | Profile 与网络 |
 |---|---|---|
-| `firefox` | **A**、健康 **B**，以及 **C** 下仅限 loopback 的本机 WebUI | 持久化日常 profile，本机使用原生 socket |
-| `firefox-identity` | 仅健康 **B** | 独立 profile、缓存和下载目录，只允许 uBlock Origin |
+| `firefox` | **A**、所选链路就绪的 **B**，或已验证的 **A**、**B**、**C** 下的字面回环恢复 URL | 持久化日常 profile，使用宿主网络 |
+| `firefox-identity` | 严格入口就绪的 **B** | 独立 profile、缓存和下载目录，配有 uBlock Origin |
 | `firefox-portal URL` | 仅显式 **A** | 临时 profile，只能通过 relay 连接一个字面 IP 的 80/443 端口，最多运行 15 分钟 |
 
-保持 `my.firefox.dailyRequireProxy=false` 时，日常 Firefox 在 **A** 下直连，在 **B** 下按订阅 `Rule` 分流（里面可能包含 `DIRECT`）。如果设为 `true`，日常浏览器也会走跟身份浏览器一样的严格入口（旧选项 `my.firefox.requireProxy` 作为日常设置的兼容别名保留）。在 **C** 下，使用宿主网络的日常浏览器可以打开字面 loopback HTTP(S) URL，让本机 WebUI 仍可用于恢复；非 loopback URL 仍会被拒绝。
+保持 `my.firefox.dailyRequireProxy=false` 时，日常 Firefox 在 **A** 下直连，在 **B** 下按订阅 `Rule` 分流，其中可以包含 `DIRECT`。在已验证的 **C** 下，或 **B** 的远程路径恢复期间，日常浏览器可以用单个字面回环 HTTP(S) URL 打开 WebUI。使用可选的 Gost 配置时，访问这些回环地址会直接连接宿主。设为 `true` 时，日常浏览器走身份浏览器使用的严格入口，每次启动都要求 **B** 就绪（`my.firefox.requireProxy` 仍可作为别名）。
 
-严格入口需要开启 `my.proxy.strictBrowser=true`。浏览器里只有 loopback 网络，通过 `/run/mihomo-strict/proxy.sock` 访问宿主；宿主 relay 只在健康 **B** 下接流量，核对已连接核心 socket 的 UID，一旦失去就绪状态就立刻掐断连接（在监督器检测之外每 100 ms 轮询一次已发布状态），同时 `nftables` 在 **A** 和 **C** 下也会直接封死这个入口。
+严格入口需要开启 `my.proxy.strictBrowser=true`。浏览器里只有回环网络，并通过 `/run/mihomo-strict/proxy.sock` 访问宿主。宿主中继核对核心 socket 的 UID，每 100 ms 读取严格入口的策略、监听和授权状态。该链路失去就绪状态时会关闭连接，`nftables` 也会在 **A** 和 **C** 下封闭入口。
 
 核心侧的固定入口 `lf-strict` 走 `lf-remote`，拒绝 `DIRECT`、`COMPATIBLE` 和私网目标。`rules` 模式下这个组可以单独选节点；到了运行时 `proxy-only` 下，它会被绑死到和普通应用、DNS 相同的固定叶子，只有 root 出口事务才能换。WebUI 选组或 Global 模式都放宽不了这些规则，浏览器也没法直接碰宿主 TCP、LAN、本机 DNS 或公网。当然，已经排进队列或发出去的字节没法撤回，同桌面 UID 下其他未隔离的程序也依然受信任。
 

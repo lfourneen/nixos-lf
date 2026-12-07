@@ -480,7 +480,7 @@ class SnapshotTests(unittest.TestCase):
             digest=pending['digest'], policy_version=7, failure_streak=2,
             scope={'requests': ['mixed-tcp', 'fake-ip-tcp']})
         self.settings['require_tun'] = True
-        for wrong in (dict(ok=True), dict(boot_id='other'), dict(digest=old), dict(failure_streak=1),
+        for wrong in (dict(ok=True), dict(reason='observer-unavailable'), dict(boot_id='other'), dict(digest=old), dict(failure_streak=1),
                       dict(policy_version=6), dict(at=time.time() - 30), dict(scope={'requests': []})):
             (self.state / 'health.json').write_text(json.dumps(dict(health, **wrong)))
             stage.verify_refresh(self.settings, restart=lambda: self.fail('insufficient proof'))
@@ -491,6 +491,17 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(restarted, [old])
         self.assertEqual((self.record()['result'], self.record()['reason']), ('rolled_back', 'obs'))
         self.assertTrue(self.record('profile-refresh-pin.json')['health'])
+
+    def test_profile_stays_pending_until_local_observation_recovers(self):
+        self.auto_baseline()
+        self.config.write_text(self.config.read_text() + '# candidate\n')
+        self.restart()
+        self.assertEqual(self.settle(ok=False, reason='observer-unavailable'), [])
+        self.assertEqual(self.record()['result'], 'verifying')
+        self.assertEqual(self.settle(ok=True, reason='observer-unavailable'), [])
+        self.assertEqual(self.record()['result'], 'verifying')
+        self.settle(ok=True, reason='')
+        self.assertEqual(self.record()['result'], 'accepted')
 
     def test_startup_import_keeps_full_window_despite_repeated_cold_health_failures(self):
         self.auto_baseline()

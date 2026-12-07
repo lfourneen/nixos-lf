@@ -100,7 +100,7 @@ def selections(settings):
 
 def run(settings, settings_path, state, root=Path('/run')):
     def authority():
-        view = state.readiness(root=root, target='proxy', maximum=settings['max_age'],
+        view = state.readiness(root=root, target='proxy', path='core', maximum=settings['max_age'],
                                verification_maximum=settings['verification_max_age'])
         return state.application_probe_binding(root) if view['ready'] else None
 
@@ -155,7 +155,7 @@ def main():
         if os.geteuid() != settings['uid']:
             print('Run application checks as the desktop user.', file=sys.stderr)
             return 1
-        ready = state.readiness(target='proxy', maximum=settings['max_age'],
+        ready = state.readiness(target='proxy', path='core', maximum=settings['max_age'],
                                 verification_maximum=settings['verification_max_age'])
         binding = state.application_probe_binding()
         if not ready['ready'] or binding is None:

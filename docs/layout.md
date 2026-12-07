@@ -20,6 +20,12 @@ System services and policy live under `system/`, while Home Manager modules unde
 
 The status renderer in `home/config/mihomo/status.py` reads the shared readiness contract in `system/config/network/proxy/state.py`. The system provides the CLI and owns source registration, snapshot authorization, and core lifecycle.
 
+### Home file guard
+
+`home-guard.service` applies the immutable flag to the configured user's SSH identity files, SSH config, `authorized_keys`, and age key file by default. Use `sudo home-guard status` to inspect the matches, `sudo home-guard unlock` before editing, and `sudo home-guard lock` when finished. The guard skips missing paths and unmatched globs, so the default list works on accounts that have yet to create these files.
+
+`my.homeGuard.home` defaults to the account's declared home. Entries in `my.homeGuard.paths` are absolute paths and can also name an explicitly configured persistent location. The guard walks directories by file descriptor without following symbolic links and applies flags to the opened object. It accepts directories and single-link regular files owned by `my.homeGuard.user`. For a symlinked location, configure the real path or mount it at the declared path. [Home guard module](../system/config/home-guard.nix)
+
 ## Network feature
 
 `system/config/network/default.nix` ties the network stack together. Host and guest access options are defined in `options.nix`, managed proxy options in `proxy/options.nix`, and machine-specific identities—interface names, UIDs, and ports—all come from `system/config/machine.nix`.

@@ -1,5 +1,6 @@
 """Root-owned WireGuard path shared by the strict relay and native ICMP."""
 from concurrent.futures import ThreadPoolExecutor
+import importlib.util
 import ipaddress
 import json
 import os
@@ -63,13 +64,18 @@ def stop(settings):
         return
     policy = json.loads(owner.read_text())
     device = policy['device']
-    # Exact selectors avoid deleting another RPDB user's rule on a collision.
     values = addresses(policy)
+    spec = importlib.util.spec_from_file_location('rpdb', settings['rpdbModule'])
+    rpdb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rpdb)
     for family in (4, 6):
+        existing = [rpdb.normalize(rule) for rule in
+                    json.loads(command(settings, 'ip', '-N', '-j', f'-{family}', 'rule', 'show'))]
         for priority, arguments in rules(policy, values, family):
-            existing = json.loads(command(settings, 'ip', '-j', f'-{family}', 'rule', 'show', 'pref', priority))
-            if existing:
-                command(settings, 'ip', f'-{family}', 'rule', 'del', 'pref', priority, *arguments)
+            wanted = rpdb.expected(priority, arguments)
+            for _ in range(rpdb.rule_deletions(family, wanted, existing)):
+                action = ('type', 'unicast') if 'table' in wanted else ()
+                command(settings, 'ip', f'-{family}', 'rule', 'del', 'pref', priority, *arguments, *action)
     if Path('/sys/class/net', device).exists():
         links = json.loads(command(settings, 'ip', '-j', '-d', 'link', 'show', 'dev', device))
         if (links[0].get('ifalias') not in (None, 'lf-managed-ip-tunnel')

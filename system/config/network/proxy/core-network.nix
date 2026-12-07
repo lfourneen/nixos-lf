@@ -49,6 +49,7 @@ let
     loopbackDirectory = "/run/mihomo-loopback";
     loopbackReplyMark = lib.fromHexString p.firewallMarks.loopbackReplyMark;
     desktopUid = config.users.users.${m.desktopUser}.uid;
+    relayUid = m.uids.gost;
 
     guests = map (iface: {
       interface = iface;
@@ -60,6 +61,7 @@ let
     sysctl = "${pkgs.procps}/bin/sysctl";
     systemctl = "${pkgs.systemd}/bin/systemctl";
     listenersModule = ./listeners.py;
+    rpdbModule = ./rpdb.py;
     tunModule = ./tun.py;
   }));
 
@@ -127,6 +129,9 @@ in
       after = [ "network.target" "proxy-mode.service" ];
       serviceConfig = {
         ExecStart = "${command} watch";
+        RuntimeDirectory = "mihomo-core-uplink-watch";
+        RuntimeDirectoryMode = "0700";
+        RuntimeDirectoryPreserve = true;
         NoNewPrivileges = true;
         CapabilityBoundingSet = "";
         RestrictNamespaces = true;
@@ -157,6 +162,7 @@ in
         RuntimeDirectory = "mihomo-network";
         RuntimeDirectoryMode = "0755";
         UMask = "0077";
+        SupplementaryGroups = [ "gost" ];
         NoNewPrivileges = true;
         CapabilityBoundingSet = "";
         RestrictNamespaces = true;

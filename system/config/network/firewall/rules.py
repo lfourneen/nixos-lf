@@ -15,6 +15,8 @@ DYNAMIC_CHAINS = {"proxymode_drops", "proxymode_tail", "proxymode_forward",
                   "lf_lease_output", "lf_lease_input", "lf_lease_forward", "lf_lease_ingress",
                   "lf_guard_require_output", "lf_guard_require_input", "lf_guard_require_forward",
                   "lf_guard_require_prerouting"}
+ROUTING_GUARD_CHAINS = {"lf_routing_clear_input", "lf_routing_require_input",
+                        "lf_routing_clear_postrouting", "lf_routing_require_postrouting"}
 LEASE_SETS = {"dns_plaintext4": 4, "dns_split4": 4, "dns_split6": 6, "b_authorization": None,
               "source_recovery4": 4, "source_recovery6": 6, "magic_dns_link": None,
               "exit_probe4": 4, "exit_probe6": 6}
@@ -128,6 +130,12 @@ def normalize(value):
     return result
 
 
+def routing_guard_entry(kind, obj):
+    return (kind in {"chain", "rule"} and obj.get("family") == "inet"
+            and obj.get("table") == "lf_policy_guard"
+            and obj.get("name" if kind == "chain" else "chain") in ROUTING_GUARD_CHAINS)
+
+
 def policy(document):
     tables = {}
     for entry in document["nftables"]:
@@ -135,6 +143,9 @@ def policy(document):
             raise ValueError("invalid nft entry")
         kind, obj = next(iter(entry.items()))
         if kind == "metainfo":
+            continue
+        # The runtime routing checker owns the hook definitions and rules for these chains.
+        if routing_guard_entry(kind, obj):
             continue
         table = obj.get("name") if kind == "table" else obj.get("table")
         key = (obj["family"], table)

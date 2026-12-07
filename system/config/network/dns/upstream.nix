@@ -252,6 +252,7 @@ in
         ready_sent=0
         policy_version=-1
         split='{"entries":[],"context":null}'
+        client_probe_retry=""
         last_success=0
         mkdir -p "$runtime/budgets"
         atomic_write() { printf '%s\n' "$2" > "$1.$$" && mv -f "$1.$$" "$1"; }
@@ -346,7 +347,12 @@ in
           fi
         }
         dns_listener_up() {
-          ${config.my.proxy.listenerCheck} core-dns >/dev/null 2>&1
+          local rc=0
+          ${config.my.proxy.listenerCheck} "$proxy_dns_listener" >/dev/null 2>&1 || rc=$?
+          [ "$rc" = 0 ] || {
+            [ "$rc" = 2 ] && [ "$current" = proxy ] && [ "$policy_version" = "$previous_version" ] &&
+              ${config.my.proxy.authorizationCommand} --existing-observer-lease "$policy_version"
+          }
         }
         dns_ok() {
           for name in ${lib.concatStringsSep " " config.my.proxy.tunProbeNames}; do
@@ -417,7 +423,7 @@ in
           fi
         }
         apply_state() {
-          local target="$1" notify=0
+          local target="$1" notify=0 client_probe_sample
           # A stale budget file or override cannot reopen strict transport.
           if [ "$allow_plaintext" = 0 ]; then
             window_until=0
@@ -472,6 +478,17 @@ in
             esac
             [ "$target" != proxy ] || notify=1
           fi
+          if [ "$target" = proxy ] && [ "$notify" = 0 ]; then
+            # Publishing healthy upstreams cannot clear a failed client probe.
+            # Recheck a pending or failed observation after the route applies.
+            client_probe_sample=$(jq -er --argjson version "$policy_version" \
+              'select(.version == $version and (.paths.dns_client == "pending" or .paths.dns_client == "unavailable")) | .monotonic_seconds' \
+              /run/netsec/state.json 2>/dev/null || true)
+            if [ -n "$client_probe_sample" ] && [ "$client_probe_sample" != "$client_probe_retry" ]; then
+              client_probe_retry="$client_probe_sample"
+              notify=1
+            fi
+          fi
           if [ "$until" = 0 ] && [ -n "$last_ident" ]; then
             local -a observation=()
             if [ "$target" = dot ] && [ "$dot_state" = secure ]; then observation+=(--secure); fi
@@ -496,7 +513,9 @@ in
             exit 1
           fi
           woken=0
-          timeout 15 systemctl start dns-resolved-policy.service || true
+          # Conditional resolvers can wait for their own daemon. Keep their
+          # retries independent of the public forwarder's mode switch.
+          timeout 3 systemctl start --no-block dns-resolved-policy.service || true
           split_ok=1
           if split=$(${pkgs.python3}/bin/python3 ${./dns_policy.py} ${policySettings} --split); then
             if [ -e /run/netsec/alerts/dns-split-policy.json ]; then
@@ -515,9 +534,11 @@ in
           if [ "$policy_version" != "$previous_version" ]; then hits=0; misses=0; fi
           if [ "$mode" != direct ]; then dot_stalls=0; dot_recovery_attempted=0; fi
           proxy_dns_port=${toString port.mihomoDns}
+          proxy_dns_listener=core-dns
           ${lib.optionalString (config.my.proxy.ipTunnel != null) ''
           if [ "$(jq -r '.routing_requested' <<< "$policy")" = proxy-only ]; then
             proxy_dns_port=${toString port.coreRealDns}
+            proxy_dns_listener=real-dns
             split='{"entries":[],"context":null}'
           fi
           ''}
@@ -526,7 +547,9 @@ in
           servers=""
           dot_state=not-probed
           dot_result='{"status":"not-probed","rcode":null,"ede":[],"detail":"not-probed"}'
-          if ! ${config.my.proxy.listenerCheck} dns >/dev/null 2>&1; then
+          host_dns=(dns)
+          if [ "$mode" != proxy ]; then host_dns+=(direct-dns); fi
+          if ! ${config.my.proxy.listenerCheck} "''${host_dns[@]}" >/dev/null 2>&1; then
             new_status=resolver-error; state_reason='local DNS listener identity mismatch'
           elif [ "$mode" = proxy ] && { ! $MIHOMO_ON || ! dns_listener_up; }; then
             new_status=resolver-error; state_reason='mihomo DNS listener identity mismatch'
