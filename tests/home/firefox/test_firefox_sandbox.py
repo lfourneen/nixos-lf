@@ -299,18 +299,28 @@ Promise.all(arguments[0].map(path => IOUtils.exists(path))).then(done);
         "newSandbox": True})["value"] == [False, False]
     identity_probe = """
 from pathlib import Path
+import subprocess
 import sys
-downloads, daily_file, daily_grant = map(Path, sys.argv[1:])
+downloads, daily_file, daily_grant = map(Path, sys.argv[1:4])
+pactl, gdbus, host_id = sys.argv[4:]
 assert (downloads / "old-download.txt").read_text() == "existing identity download"
 assert (downloads / "other-download.txt").read_text() == "ungranted identity download"
 assert not daily_file.exists()
 assert not daily_grant.exists()
 (downloads / "new-download.txt").write_text("new identity download")
+value = Path('/etc/machine-id').read_text().strip()
+assert len(value) == 32 and value != host_id
+subprocess.run([pactl, 'info'], capture_output=True, check=True)
+subprocess.run([gdbus, 'call', '--session', '--dest', 'org.freedesktop.portal.Desktop',
+    '--object-path', '/org/freedesktop/portal/desktop', '--method',
+    'org.freedesktop.DBus.Properties.Get', 'org.freedesktop.portal.FileChooser', 'version'],
+    capture_output=True, check=True)
 """
     identity_binary = manifest["identityPackage"] + "/bin/.firefox-unchecked"
     assert sandbox.run(identity_settings, identity_binary,
         [manifest["python"], "-I", "-c", identity_probe, str(identity_downloads),
-         str(Path(settings["downloads"]) / "allowed.txt"), result["path"]]) == 0
+         str(Path(settings["downloads"]) / "allowed.txt"), result["path"], manifest["pactl"],
+         manifest["gdbus"], Path("/etc/machine-id").read_text().strip()]) == 0
     assert (identity_downloads / "old-download.txt").read_text() == "existing identity download"
     assert (identity_downloads / "new-download.txt").read_text() == "new identity download"
     assert Path(settings["downloads"], "allowed.txt").read_text() == "download"

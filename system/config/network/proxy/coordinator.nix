@@ -47,6 +47,7 @@ let
       LD_PRELOAD="${pkgs.lklWithFirewall.lib}/lib/liblkl-hijack.so" ${pkgs.nftables}/bin/nft -e -j -f rules.nft > "$out/$mode.raw.json"
       ${rulesCheck} expected "$out/static.raw.json" "$out/$mode.raw.json" "$fragment" "$out/$mode.json"
     done
+    ${rulesCheck} prepare-window "$out"
     rm -f "$out"/*.raw.json static.nft rules.nft
   '';
 
@@ -318,7 +319,6 @@ let
     NFT=${pkgs.nftables}/bin/nft
     IP=${pkgs.iproute2}/bin/ip
     SYSTEMCTL=${pkgs.systemd}/bin/systemctl
-    GREP=${pkgs.gnugrep}/bin/grep
     SED=${pkgs.gnused}/bin/sed
     JQ=${pkgs.jq}/bin/jq
     CAT=${pkgs.coreutils}/bin/cat
@@ -469,60 +469,50 @@ let
       done
     }
 
-    # --- live state readers -------------------------------------------------
-    # Table existence is not enough: `nft flush table` leaves an empty table that
-    # would pass, so require the redirect rule itself.
-    rules_loaded() { $NFT list table ip lf_proxymode_nat 2>/dev/null | $GREP -q "redirect to :$GOST_REDIRECT"; }
-    rules_loaded6() { $NFT list table ip6 lf_proxymode_nat 2>/dev/null | $GREP -q "redirect to :$GOST_REDIRECT"; }
-    chains_loaded() { $NFT list chain inet lf_filter proxymode_drops 2>/dev/null | $GREP -q 'counter'; }
-    # The Mode-C guard is filled iff its terminal drop is present. nft prints it
-    # as "counter packets N bytes N drop", so match the verdict, not the counter.
-    guard_active() { $NFT list chain inet lf_filter lf_blocked_guard 2>/dev/null | $GREP -q 'drop'; }
-    # Guest/VM refusal lives in proxymode_forward (both fragments fill it); an
-    # emptied chain would silently drop the refusal, so probe its content too.
-    forward_loaded() { $NFT list chain inet lf_filter proxymode_forward 2>/dev/null | $GREP -q 'counter'; }
-    # Anything that would still redirect or drop after a tear-down.
-    rules_present() {
-      guard_active && return 0
-      rules_loaded && return 0
-      rules_loaded6 && return 0
-      chains_loaded && return 0
-      forward_loaded && return 0
-      return 1
-    }
-    # Live-policy snapshot: taken at most once per pass and reused until an
-    # apply invalidates it. The same dump decides both "already correct" and the
-    # post-condition, so a stable pass no longer dumps the ruleset twice.
+    # Reuse one normalized view for the static, mode and guard checks until
+    # a write or lock release requires a new observation.
     source ${../firewall/rules-snapshot.sh}
     SNAPSHOT=""
     snapshot_ok=0
+    snapshot_checks=""
+    snapshot_routing=""
     take_snapshot() {
       new_rules_snapshot /run/proxy-mode check || return 1
-      if $NFT -j list ruleset > "$SNAPSHOT"; then
+      if $NFT -j list ruleset > "$SNAPSHOT" &&
+        snapshot_checks=$("$RULE_CHECK" window "$EXPECTED/window.json" "$SNAPSHOT" "$GOST_REDIRECT"); then
         snapshot_ok=1
       else
         forget_snapshot
         return 1
       fi
     }
-    forget_snapshot() { snapshot_ok=0; remove_rules_snapshot; }
+    forget_snapshot() { snapshot_ok=0; snapshot_checks=""; snapshot_routing=""; remove_rules_snapshot; }
+    snapshot_has() {
+      [ "$snapshot_ok" = 1 ] || take_snapshot || return 1
+      [[ " $snapshot_checks " == *" $1 "* ]]
+    }
     matches() {
       case "$1" in proxy|blocked|direct) ;; *) return 1 ;; esac
-      [ "$snapshot_ok" = 1 ] || take_snapshot
-      [ "$snapshot_ok" = 1 ] || return 1
-      "$RULE_CHECK" compare "$EXPECTED/$1.json" "$SNAPSHOT" ${lib.optionalString config.my.proxy.runtimeRouting ''&& "$ROUTING" check "$1"''}
+      snapshot_has "$1" || return 1
+      ${lib.optionalString config.my.proxy.runtimeRouting ''
+      if [ "$snapshot_routing" != "$1" ]; then
+        "$ROUTING" check "$1" "$SNAPSHOT" || return 1
+        snapshot_routing="$1"
+      fi
+      ''}
     }
-    static_matches() {
-      [ "$snapshot_ok" = 1 ] || take_snapshot
-      [ "$snapshot_ok" = 1 ] || return 1
-      "$RULE_CHECK" compare-static "$EXPECTED/direct.json" "$SNAPSHOT"
-    }
+    static_matches() { snapshot_has static; }
+    rules_present() { snapshot_has active; }
     trap remove_rules_snapshot EXIT
 
     # The fragments tear down and re-create their own NAT tables, so each is a
     # single atomic transaction.
     commit_rules() {
-      ${if config.my.proxy.runtimeRouting then ''"$ROUTING" commit "$1" "$2"'' else ''$NFT -f "$2"''}
+      local rc=0
+      ${if config.my.proxy.runtimeRouting then ''"$ROUTING" commit "$1" "$2" "$SNAPSHOT"'' else ''$NFT -f "$2"''} || rc=$?
+      # Even a failed invocation may have written the kernel.
+      forget_snapshot
+      return "$rc"
     }
     rules_on_proxy() { commit_rules proxy "$RULES"; }
     rules_on_blocked() { commit_rules blocked "$B_RULES"; }
@@ -553,7 +543,6 @@ let
         rc=$?
       fi
       rm -f "$transaction"
-      forget_snapshot
       [ "$rc" = 0 ] && matches "$target" || return 1
       if [ -n "$ARP_SYNC" ]; then "$ARP_SYNC" sync >/dev/null || true; fi
       return 0
@@ -810,10 +799,14 @@ let
           # already active. Verify/reinstall it before any network probe.
           transport_mode=blocked
           if [ "$mode" = proxy ]; then transport_mode=proxy; fi
-          if ! transport_result=$("$ROUTING" enforce "$transport_mode"); then
+          if ! transport_result=$("$ROUTING" enforce "$transport_mode" "$SNAPSHOT"); then
+            forget_snapshot
             tun_ok=0
           elif [ "$transport_result" = repaired ]; then
+            forget_snapshot
             request_verify
+          elif [ "$snapshot_ok" = 1 ]; then
+            snapshot_routing="$transport_mode"
           fi
         fi
         ''}
@@ -970,9 +963,6 @@ let
             if load_complete direct; then applied=1; fi
             ;;
         esac
-        # Any apply (even a failed one) may have changed the kernel; the next
-        # comparison must read it afresh instead of reusing the stale snapshot.
-        forget_snapshot
         if [ "$applied" = 1 ] && ! matches "$want"; then applied=0; fi
         if [ "$applied" = "1" ]; then
           mode="$want"; reason="$want_reason"
@@ -1003,7 +993,6 @@ let
         if ! proof_context_current || [ "$(core_stamp)" != "$decision_core" ] || ! "$AUTHORIZATION" "$decision_version"; then
           applied=0
           if rules_on_blocked; then applied=1; fi
-          forget_snapshot
           reason=authorization-failed
           if [ "$applied" = 1 ] && matches blocked; then
             mode=blocked
@@ -1014,6 +1003,8 @@ let
             request_verify
           fi
           request_wake
+        else
+          forget_snapshot
         fi
       fi
 
@@ -1030,7 +1021,7 @@ let
         # Always loud: Mihomo is on and our enforcement is not loaded.
         ok=0
       else
-        rules_present && ok=0
+        matches direct || ok=0
       fi
       if [ "$ok" = "1" ]; then
         fails=0

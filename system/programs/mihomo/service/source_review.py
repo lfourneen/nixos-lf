@@ -55,6 +55,32 @@ def node_changes(before, after):
     return result, sorted(old.keys() - new.keys())
 
 
+def grant_changes(settings, source, before, after):
+    grants = after.get('lf-private-targets', {}).get('remote-target-grants', [])
+    if not grants:
+        return []
+    audit = module('review_audit', settings['audit_tool'])
+    nodes = [{node['name']: node for node in value.get('proxies', [])} for value in (before, after)]
+    result = []
+    for index, grant in enumerate(grants, start=1):
+        name = grant['proxy']
+        binding = grant.get('binding')
+        baseline, candidate = (audit.transport_peer(entries.get(name, {})) for entries in nodes)
+        if not binding:
+            status = 'unbound'
+        elif binding['source'] != source:
+            status = 'source differs'
+        elif not candidate or grant['network'] == 'udp' and name in nodes[1] and nodes[1][name].get('type') in ('http', 'socks5'):
+            status = 'peer unverifiable'
+        elif binding['peer'] != candidate:
+            status = 'peer differs'
+        else:
+            status = 'configured peer matches'
+        result.append(dict(grant=index, proxy=name, source=source, baseline_peer=baseline,
+                           candidate_peer=candidate, binding=binding, status=status))
+    return result
+
+
 def compare(settings, source, private):
     stage_settings = json.loads(Path(settings['stageSettings']).read_text())
     stage = module('review_stage', stage_settings['snapshot_tool'])
@@ -104,6 +130,8 @@ def compare(settings, source, private):
                   audit_current=current_audit,
                   mode=stage.read_record(Path(stage_settings['state']) / 'state.json').get('mode', 'unknown'),
                   intent=(Path(stage_settings['state']) / 'intent').read_text().strip())
+    if grants := grant_changes(stage_settings, source.name, before, after):
+        report['remote_target_grants'] = grants
     return report
 
 
@@ -164,6 +192,13 @@ def render(report):
         panel(('Added · ' if node['added'] else '') + node['name'], change_lines(node['changes']))
     if report['removed_nodes']:
         panel('Removed nodes', report['removed_nodes'])
+    for grant in report.get('remote_target_grants', []):
+        rows = [grant['status'], 'Source    ' + grant['source'],
+                'Accepted  ' + (grant['baseline_peer'] or '(unavailable)'),
+                'Candidate ' + (grant['candidate_peer'] or '(unavailable)')]
+        if binding := grant['binding']:
+            rows.append('Expected  ' + binding['source'] + ' · ' + binding['peer'])
+        panel(f"Remote target grant {grant['grant']} · {grant['proxy']}", rows)
     for group in report['groups']:
         panel('Group · ' + group['name'], change_lines(group['changes']))
     if report['removed_groups']:

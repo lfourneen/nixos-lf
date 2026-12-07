@@ -3,6 +3,7 @@ package lfguard
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,61 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 	D "github.com/miekg/dns"
 )
+
+func TestLFManagedRemoteGrantBindsPeerAndSource(t *testing.T) {
+	node := map[string]any{"name": "node", "type": "vless", "tls": true, "server": "1.1.1.1",
+		"reality-opts": map[string]any{"public-key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"}}
+	peer := transportPeer(node)
+	if peer == "" {
+		t.Fatal("Reality identity was not recognized")
+	}
+	if err := Configure(map[string]any{"prefixes": []string{"10.0.0.0/8"},
+		"remote-target-grants": []map[string]any{
+			{"proxy": "node", "cidr": "10.0.0.0/24", "network": "udp", "ports": []int{443}, "inlets": []string{"SOCKS5"},
+				"binding": map[string]string{"source": "registered", "peer": peer}},
+			{"proxy": "node", "cidr": "10.0.0.0/24", "network": "udp", "ports": []int{444}, "inlets": []string{"SOCKS5"}},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	defer Configure(nil)
+	m := &C.Metadata{DstIP: netip.MustParseAddr("10.0.0.5"), DstPort: 443, Type: C.SOCKS5, NetWork: C.UDP, LFLocalTarget: true}
+	check := func(source string, allowed bool) {
+		t.Helper()
+		if err := CheckLeafEgress(m.Clone(), false, "node", GrantLeafIdentity(node, source)); (err == nil) != allowed {
+			t.Fatalf("grant verdict with source %q differs: %v", source, err)
+		}
+	}
+	check("registered", true)
+	node["server"] = "2606:4700:4700::1111"
+	node["lf-node-alternates"] = []any{"9.9.9.9"}
+	check("registered", true)
+	check("other", false)
+	check("", false)
+	node["reality-opts"] = map[string]any{"public-key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI"}
+	check("registered", false)
+	m.DstPort = 444
+	check("registered", true)
+	m.DstPort, m.DstIP = 443, netip.MustParseAddr("203.0.113.10")
+	check("registered", true)
+}
+
+func TestLFManagedGrantDoesNotUseAChainPinAsLeafEvidence(t *testing.T) {
+	ca, leaf := &x509.Certificate{Raw: []byte("fake CA")}, &x509.Certificate{Raw: []byte("fake leaf")}
+	identity := C.LFLeafIdentity{Source: "registered", Peer: fmt.Sprintf("trojan:tls-leaf:%x", sha256.Sum256(ca.Raw))}
+	metadata := &C.Metadata{LFEgressIdentity: identity, LFGrantPeerRequired: true}
+	ctx := BeginGrantTLS(context.Background(), metadata)
+	if VerifyGrantTLS(ctx, []*x509.Certificate{leaf, ca}) == nil {
+		t.Fatal("chain pin served as a bound leaf")
+	}
+	metadata.LFEgressIdentity, metadata.LFGrantPeerRequired = identity, false
+	ctx = BeginGrantTLS(context.Background(), metadata)
+	if err := VerifyGrantTLS(ctx, []*x509.Certificate{leaf, ca}); err != nil || !FinishGrantTLS(ctx, metadata) {
+		t.Fatal("legacy public connection should retain its CA-chain verification", err)
+	}
+	if metadata.LFEgressIdentity != (C.LFLeafIdentity{}) {
+		t.Fatal("association retained evidence of a leaf it did not verify")
+	}
+}
 
 func TestDesktopFallbackUsesOnlyFreshSupervisorEvidenceForThisPrimary(t *testing.T) {
 	primary, other := "https://primary.example/check", "https://other.example/check"

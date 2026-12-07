@@ -24,6 +24,8 @@
 | 会话总线 | 过滤代理仅允许文件选择、只读设置、请求/会话关闭、协议支持查询及当前精确 profile 的链接复用 |
 | 其它宿主接口 | 不开放系统总线、SSH/GPG agent、容器或核心控制 socket；Landlock 禁止连接宿主抽象 Unix socket 和向作用域外发信号 |
 
+身份浏览器和临时门户默认挂载各自的只读 `/etc/machine-id`。身份浏览器把稳定的随机值保存在 `$XDG_STATE_HOME/firefox-identity/machine-id`，临时门户每次会话生成新值。如果这两个入口需要使用宿主机标识，可设置 `my.firefox.isolateMachineId = false`。 [Firefox 选项](../../home/programs/firefox/options.nix)
+
 ### 证书与图形设备
 
 系统证书信任使用 `/etc/ssl/certs/ca-certificates.crt` 下的 NixOS CA bundle（包含声明的系统 CA）。启动器会解析它的符号链接，把实际文件只读挂载到对应路径，让 NSS/p11-kit 能读到，同时不暴露 `/etc/static` 或整个宿主证书目录。找不到 CA bundle 就直接拒绝启动，证书校验也始终保持开启。

@@ -28,6 +28,8 @@ in
   };
   systemd.user.services.test-wayland = {
     wantedBy = [ "default.target" ];
+    wants = [ "graphical-session.target" ];
+    before = [ "graphical-session.target" ];
     serviceConfig.ExecStart = "${pkgs.weston}/bin/weston --backend=headless --renderer=pixman --socket=wayland-0 --idle-time=0";
   };
   systemd.user.services.test-audio = {

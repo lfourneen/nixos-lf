@@ -9,6 +9,12 @@
     description = "Run Firefox without host IP networking, using only the B-only remote proxy Unix relay. Refuses A/C and DIRECT selections.";
   };
 
+  options.my.firefox.isolateMachineId = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = "Use separate machine IDs for the identity and temporary portal browsers.";
+  };
+
   options.my.firefox.nvidiaAcceleration = lib.mkOption {
     type = lib.types.bool;
     default = osConfig.hardware.nvidia.enabled or false;

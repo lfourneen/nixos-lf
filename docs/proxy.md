@@ -212,7 +212,11 @@ my.proxy.remoteTargetGrants = [{
 }];
 ```
 
-This authorizes the IP as interpreted by that node—nothing else (no remote DNS, other nodes, inlets, transports, or ports; for a hostname, declare its internal suffix and provide an answer via authorized `hosts` or the core resolver). Because grants match leaf names rather than authenticating remote servers, only use trusted sources and avoid reusing a granted name on another node. Remember that inlets reflect what the core actually receives (Gost's forwarded `CONNECT`—including from its transparent inlet—arrives as `HTTPS`, without authenticating the app or preserving its UID). Each new destination in a reused UDP association is validated and pinned against the association's leaf, and cached mappings recheck inlet, destination port, and egress grants on every packet so switching ports can't reuse a narrower grant. Established TCP connections aren't retroactively checked—rebuild and re-import/restart the core after policy changes.
+The grant covers that IP as interpreted by the selected node. For a hostname, declare its internal suffix and provide an answer through authorized `hosts` or the core resolver. Choose the inlet the core receives. A `CONNECT` forwarded by Gost arrives as `HTTPS`, including connections from Gost's transparent inlet.
+
+For grants from a registered source, set the optional `binding.source` to the source ID and `binding.peer` to the reviewed peer fingerprint. `mihomo-diff` shows the accepted and candidate peer for each grant, alongside any configured binding and mismatch. Bound grants support inline VLESS, VMess and Trojan with plain TCP Reality or a TLS leaf-certificate pin, and HTTP or SOCKS5 over TCP with a TLS leaf-certificate pin. The core checks authentication before sending private target data. An address rotation with the same authenticated peer keeps the grant eligible. A source or peer change suspends that grant, while the subscription's usual audit governs snapshot acceptance. Grants with the default `binding = null` use the leaf name.
+
+Each new destination in a reused UDP association is validated against the association's leaf and verified identity. Cached mappings recheck the inlet, destination port and egress grants on every packet. Rebuild and restart the core to apply grant changes to new connections.
 
 ### Address classes and modes
 

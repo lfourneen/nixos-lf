@@ -267,12 +267,14 @@ def validate(settings):
         raise ValueError('coreLink MAC addresses must be distinct locally administered unicast addresses')
 
 
-def check_overlap(s, routes_by_family=None):
+def check_overlap(s, routes_by_family=None, addresses=None):
     """Never take an existing LAN/VPN prefix for our internal point-to-point link."""
     networks = [ipaddress.ip_network(s['subnet4'])]
     if s['ipv6']:
         networks.append(ipaddress.ip_network(s['subnet6']))
-    for item in json.loads(run(s, 'ip', '-j', 'address', 'show').stdout):
+    if addresses is None:
+        addresses = json.loads(run(s, 'ip', '-j', 'address', 'show').stdout)
+    for item in addresses:
         if item['ifname'] == s['interface']:
             continue
         for address in item.get('addr_info', []):
@@ -689,6 +691,29 @@ def routes(s, enabled):
         reconcile_routes(s, enabled)
 
 
+def ip_observations(output):
+    """ip emits one complete JSON array per successful batch command."""
+    decoder, output = json.JSONDecoder(), output.strip()
+    while output:
+        items, end = decoder.raw_decode(output)
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise ValueError('invalid ip batch observation')
+        yield items
+        output = output[end:].lstrip()
+
+
+def host_route_snapshot(s, family, *, addresses):
+    commands = ['route show table all', 'rule show']
+    if addresses:
+        commands.append('address show')
+    output = run(s, 'ip', '-N', '-j', f'-{family}', '-batch', '-',
+                 input='\n'.join(commands) + '\n').stdout
+    values = list(ip_observations(output))
+    if len(values) != len(commands):
+        raise ValueError(f'incomplete IPv{family} host routing observation')
+    return values if addresses else [*values, []]
+
+
 def reconcile_routes(s, enabled):
     if enabled and not s['tun']:
         enabled = False
@@ -708,16 +733,20 @@ def reconcile_routes(s, enabled):
         return
 
     families = (4, 6) if s['ipv6'] or any(policy['ipv6'] for policy in previous) else (4,)
-    observations = {family: json.loads(run(s, 'ip', '-N', '-j', f'-{family}',
-                                           'route', 'show', 'table', 'all').stdout) for family in families}
+    observations = {family: host_route_snapshot(s, family, addresses=enabled) for family in families}
     if enabled:
-        check_overlap(s, observations)
+        check_overlap(s, {family: rows[0] for family, rows in observations.items()},
+                      (item for _, _, addresses in observations.values() for item in addresses))
     rpdb = module('rpdb', s)
     plans = {}
-    for family in families:
-        rules = json.loads(run(s, 'ip', '-N', '-j', f'-{family}', 'rule', 'show').stdout)
+    tables = {str(policy['table']) for policy in previous}
+    if enabled:
+        tables.add(str(record['table']))
+    for family, (routes, rules, _) in observations.items():
         plans[family] = route_plan(s, family, record if enabled else None, previous,
-                                   [rpdb.normalize(rule) for rule in rules], observations[family], rpdb, legacy)
+                                   [rpdb.normalize(rule) for rule in rules],
+                                   [route for route in routes if str(route.get('table', 'main')) in tables],
+                                   rpdb, legacy)
 
     if enabled and record not in previous:
         # Record ownership before the first write so interruption can be
@@ -761,14 +790,11 @@ def route_lookups(s, family, commands):
     if result.returncode and (not errors or any(line not in no_route for line in errors)):
         result.check_returncode()
     rows = {}
-    decoder, output = json.JSONDecoder(), result.stdout.strip()
-    while output:
-        value, end = decoder.raw_decode(output)
+    for value in ip_observations(result.stdout):
         if len(value) != 1 or 'dst' not in value[0]:
             raise ValueError('incomplete uplink route lookup')
         route, = value
         rows[str(ipaddress.ip_address(route['dst']))] = route
-        output = output[end:].lstrip()
     if len(rows) + len(errors) != len(commands):
         raise ValueError('incomplete uplink route lookup')
     return rows

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/metacubex/mihomo/component/lfguard"
 	C "github.com/metacubex/mihomo/constant"
 	D "github.com/miekg/dns"
 )
@@ -61,6 +62,14 @@ func lfUsableValidationReply(reply *D.Msg) bool {
 func (s *lfTransportService) ServeMsg(ctx context.Context, request *D.Msg) (*D.Msg, error) {
 	if len(request.Question) != 1 {
 		return new(D.Msg).SetRcode(request, D.RcodeFormatError), nil
+	}
+	if lfguard.IsPrivateSplitName(request.Question[0].Name) {
+		if reply := lfBlockedReply(request); reply != nil {
+			return reply, nil
+		}
+		if reply, matched := lfguard.ExchangePrivateSplit(ctx, request); matched {
+			return reply, nil
+		}
 	}
 	query := request.Copy()
 	query.CheckingDisabled = true

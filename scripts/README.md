@@ -176,6 +176,8 @@ Runs the checks for selected network components from `system/config/network/main
 
 Evidence defaults to `audit/validation/<timestamp>` (mode `0700`), containing `results.json`, per-check logs, the lockfile, and a manifest recording commit, working-tree diff, build inputs (failing if untracked build inputs exist unless `--allow-untracked` is passed), lock hash, package versions, and every check's derivation and output.
 
+The tool evaluates the selected checks together and builds the recorded derivations, with input checks around evaluation and at the end of the run. Small regression checks use up to two workers when available memory and CPU allow it. Each worker limits Nix to a single build job, and VM and other heavy checks run one at a time. The archive retains each check's verdict, build kind, and log in either case.
+
 | Option | Meaning |
 | --- | --- |
 | `--component NAME` | Select a component; repeat for more than one |
@@ -184,7 +186,7 @@ Evidence defaults to `audit/validation/<timestamp>` (mode `0700`), containing `r
 | `--archive DIR` | Write evidence to a specific directory |
 | `--online` | Allow checks that need the network |
 | `--timeout SECONDS` | Per-check timeout |
-| `--allow-untracked` | Include untracked build inputs and mark them accepted |
+| `--allow-untracked` | Include untracked build inputs by running from a private copy when they are present |
 | `--runtime-verification` | Also require fresh successful `nftables` JSON for the active boot and policy |
 | `--frozen` | Copy the exact input to a private temporary directory and run from it |
 

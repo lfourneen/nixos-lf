@@ -10,6 +10,14 @@ import (
 
 func lfServiceRecords() bool { return lfguard.Managed() }
 
+func lfExchangePrivateSplit(ctx context.Context, request *D.Msg, ipv6 bool) (*D.Msg, bool) {
+	if !ipv6 && len(request.Question) == 1 && request.Question[0].Qtype == D.TypeAAAA &&
+		lfguard.IsPrivateSplitName(request.Question[0].Name) {
+		return handleMsgWithEmptyAnswer(request), true
+	}
+	return lfguard.ExchangePrivateSplit(ctx, request)
+}
+
 func lfBlockedReply(request *D.Msg) *D.Msg {
 	for _, question := range request.Question {
 		if lfguard.CheckDomain(question.Name) != nil {
@@ -55,6 +63,9 @@ func lfDomainFilter(next handler, ipv6 bool) handler {
 		}
 		if lfguard.Managed() && len(request.Question) != 1 {
 			return new(D.Msg).SetRcode(request, D.RcodeFormatError), nil
+		}
+		if reply, matched := lfExchangePrivateSplit(ctx, request, ipv6); matched {
+			return reply, nil
 		}
 		if reply, matched, err := lfExchangeMagicDNS(ctx, request, ipv6); matched {
 			return reply, err

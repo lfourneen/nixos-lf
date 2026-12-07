@@ -145,4 +145,15 @@ Before NetworkManager edits uplink DNS, the dispatcher saves the six original DN
 
 `my.proxy.splitDnsProfileUuids` is empty by default. Approved profiles can provide private/ULA conditional resolvers already excluded from TUN by the shared [direct-egress routing policy](egress.md) (including restricted **B**), with `dnsmasq` binding queries to the managed Wi-Fi interface; leases bind UUID, `ActiveConnection`, `ifindex`, carrier-down counter, and revocation epoch, expire within 120 seconds of observation, and are revoked on dispatcher transitions. Public upstreams or unreadable/unsupported profiles enter `split-error` instead of opening default forwarding, while local resolver identity failures enter `resolver-error` without opening plaintext fallback.
 
+Use `my.proxy.privateSplitDns` for suffixes that must stay local when you leave an approved Wi-Fi network. Each entry names a UUID in `splitDnsProfileUuids` and a literal private or ULA resolver in that profile's explicit DNS settings.
+
+```nix
+my.proxy.privateSplitDns."corp.example" = {
+  profileUuid = "00000000-0000-4000-8000-000000000001";
+  resolver = "10.1.2.53";
+};
+```
+
+In **A** and Rules **B**, these suffixes use the configured resolver while its link-scoped lease is valid. DNS requests through the system resolver and the managed core receive a local refusal when that lease is unavailable or fixed-exit policy is active. Where suffixes overlap, the longest match wins. A CNAME that crosses into another declared suffix needs that suffix's own lease, and private answers carry a zero TTL so clients recheck through the current path. [Private split DNS module](../system/config/network/dns/private-split.nix)
+
 [resolved_policy.py](../system/config/network/dns/resolved_policy.py) keeps the managed TUN out of `resolved`'s default selection, and Tailscale automatic DNS/routes stay off. `resolved` installs the active authenticated tailnet's suffix on its link with `DefaultRoute=no`, and in Rules **B** the core uses that same authenticated suffix to pick MagicDNS ahead of public DNS caching or fake-IP synthesis (other `.ts.net` names follow normal managed DNS). The core returns MagicDNS records without public DNSSEC validation, tying the route to the authenticated account, tailnet, and interface instance—a confirmed switch or logout revokes the old route, while a brief status timeout can ride out the remainder of the current 135-second authorization (on a suspend-inclusive clock, requiring a fresh observation on resume). The firewall binds MagicDNS resolver queries to that interface instance and deadline, and the managed resolver keeps previously authenticated suffixes local for the rest of the boot across logout, expiry, and interface replacement. Literal peer addresses and the verified suffix preserve intentional private access, the host gateway binds local resolver endpoints, and serving LAN/tailnet clients requires a separate listener, client ACL, and answer-routing policy.

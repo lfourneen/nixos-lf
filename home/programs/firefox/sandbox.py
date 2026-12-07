@@ -20,10 +20,12 @@ import stat
 import subprocess
 import tempfile
 import time
+from uuid import uuid4
 
 
 APP_ID = "org.nixos.ManagedFirefox"
 CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+MACHINE_ID = "/etc/machine-id"
 
 
 def remote_name(settings):
@@ -154,6 +156,41 @@ def graphics_devices(nvidia, devices=Path("/dev"), sysfs=Path("/sys")):
     return sorted(p for p in result if character_device(p))
 
 
+def identity_machine_id(path):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        descriptor = os.open(path, flags)
+    except FileNotFoundError:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".machine-id-") as staging:
+            staging.write(uuid4().hex.encode("ascii") + b"\n")
+            staging.flush()
+            os.fsync(staging.fileno())
+            try:
+                os.link(staging.name, path)
+            except FileExistsError:
+                pass
+        descriptor = os.open(path, flags)
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError(f"identity machine ID must be a private regular file: {path}")
+        value = stream.read(34)
+    if not re.fullmatch(rb"[0-9a-f]{32}\n", value) or value == b"0" * 32 + b"\n":
+        raise ValueError(f"invalid identity machine ID: {path}")
+    return value
+
+
+def machine_id_mount(settings, instance):
+    if not settings.get("isolateMachineId"):
+        return ["--ro-bind-try", MACHINE_ID, MACHINE_ID]
+    value = (uuid4().hex.encode("ascii") + b"\n" if settings.get("portalOnly") else
+             identity_machine_id(Path(settings["machineIdFile"])))
+    source = instance / "machine-id"
+    source.write_bytes(value)
+    return ["--ro-bind", str(source), MACHINE_ID]
+
+
 @contextmanager
 def session(settings):
     wayland = prerequisites(settings)
@@ -236,9 +273,9 @@ def session(settings):
                 empty.mkdir(mode=0o700)
                 command += ["--ro-bind", str(empty), hidden_downloads]
             for path in ("/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf",
-                         "/etc/localtime", "/etc/machine-id",
-                         "/run/opengl-driver"):
+                         "/etc/localtime", "/run/opengl-driver"):
                 command += ["--ro-bind-try", path, path]
+            command += machine_id_mount(settings, instance)
             if settings.get('portalOnly'):
                 path = instance / 'portal.sock'
                 boot, version = settings['portalAuthority']

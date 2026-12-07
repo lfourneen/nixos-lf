@@ -25,6 +25,8 @@ let
     nmcli = "${pkgs.networkmanager}/bin/nmcli";
     wireless = m.wireless.name;
     split_profiles = config.my.proxy.splitDnsProfileUuids;
+    private_split = config.my.proxy.privateSplitDns;
+    proxy_only = config.my.proxy.proxyOnly;
 
     # Private exclusions are also what keep conditional upstreams outside
     # Mihomo's DNS hijack. Public split upstreams are deliberately unsupported.

@@ -106,7 +106,7 @@ in
       "$RULE_CHECK" compare "$EXPECTED/$mode.json" "$SNAPSHOT" \
         || fail "ordered rules/hook/policy differ from this generation ($mode)"
       ${lib.optionalString config.my.proxy.runtimeRouting ''
-      ${config.my.proxy.routingCommand} check "$mode" || fail 'routing outer-transport boundary differs'
+      ${config.my.proxy.routingCommand} check "$mode" "$SNAPSHOT" || fail 'routing outer-transport boundary differs'
       ''}
       remove_rules_snapshot
       flock -u 9

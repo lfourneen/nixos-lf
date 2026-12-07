@@ -57,11 +57,24 @@ let
       do-not-query-localhost: no
       ${lib.concatMapStrings (cidr: "private-address: ${cidr}\n")
         (config.services.unbound.settings.server.private-address or [ ])}
+      ${lib.concatMapStrings (suffix: ''
+        local-zone: "${suffix}." transparent
+        domain-insecure: "${suffix}."
+        private-domain: "${suffix}."
+      '') (lib.attrNames p.privateSplitDns)}
     forward-zone:
       name: "."
       forward-tcp-upstream: yes
       forward-first: no
       forward-addr: 127.0.0.1@${toString value.transport}
+    ${lib.concatMapStrings (suffix: ''
+      forward-zone:
+        name: "${suffix}."
+        forward-tcp-upstream: yes
+        forward-first: no
+        forward-no-cache: yes
+        forward-addr: 127.0.0.1@${toString value.transport}
+    '') (lib.attrNames p.privateSplitDns)}
   '';
 
 in

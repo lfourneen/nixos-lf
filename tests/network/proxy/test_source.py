@@ -1,5 +1,7 @@
 """Controlled-source attack fixtures; no personal subscriptions or credentials."""
 import importlib.util
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -7,6 +9,7 @@ from pathlib import Path
 import socket
 import ssl
 import sys
+from threading import Barrier, Lock
 import time
 import unittest
 from types import SimpleNamespace
@@ -272,7 +275,7 @@ class SourceTests(unittest.TestCase):
             self.assertEqual(lookup('1.1.1.1', 8443)[0][4], ('1.1.1.1', 8443))
         factory.assert_called_once_with(configure=False)
         self.assertEqual((backend.nameservers, backend.port), (['127.0.0.1'], 1056))
-        self.assertEqual([x[1] for x in calls], ['A', 'AAAA'])
+        self.assertEqual(sorted(x[1] for x in calls), ['A', 'AAAA'])
         self.assertTrue(all(x[2]['search'] is False and 0 < x[2]['lifetime'] <= 4 for x in calls))
 
         with patch('dns.resolver.Resolver', return_value=backend):
@@ -299,6 +302,119 @@ class SourceTests(unittest.TestCase):
         with patch.object(w, 'fetch', side_effect=download):
             w.prepare(request, resolver=resolver)
         self.assertEqual(hosts, ['source.example', 'proxy.example'])
+
+    def test_fixed_gateway_overlaps_families_and_deduplicates_names_across_ports(self):
+        calls = []
+        together = Barrier(2)
+
+        def resolve(host, family, *, search, lifetime):
+            calls.append((host, family, lifetime))
+            self.assertFalse(search)
+            together.wait(timeout=5)
+            address = '1.1.1.1' if family == 'A' else '2606:4700:4700::1111'
+            return [SimpleNamespace(address=address)]
+
+        backend = SimpleNamespace(resolve=resolve)
+        with patch('dns.resolver.Resolver', return_value=backend), ThreadPoolExecutor(max_workers=2) as clients:
+            lookup = w.real_resolver({'address': '127.0.0.1', 'port': 1056})
+            first = clients.submit(lookup, 'Node.Example.', 443)
+            second = clients.submit(lookup, 'node.example', 8443)
+            self.assertEqual([item[4] for item in first.result()], [('1.1.1.1', 443), ('2606:4700:4700::1111', 443, 0, 0)])
+            self.assertEqual([item[4] for item in second.result()], [('1.1.1.1', 8443), ('2606:4700:4700::1111', 8443, 0, 0)])
+        self.assertEqual(sorted((host, family) for host, family, _ in calls), [('node.example', 'A'), ('node.example', 'AAAA')])
+        self.assertTrue(all(0 < lifetime <= 4 for _, _, lifetime in calls))
+
+    def test_node_pool_preserves_first_input_and_tls_names_and_bounds_inflight(self):
+        together = Barrier(w.HOST_WORKERS)
+        lock, calls = Lock(), Counter()
+        current, maximum = 0, 0
+        workers = [f'origin-{i}.example' for i in range(2 * w.HOST_WORKERS)]
+        nodes = [dict(NODE, name=f'n{i}', type='trojan', server=host, tls=True,
+                      **{'ws-opts': {}}) for i, host in enumerate(workers)]
+        nodes.append(dict(nodes[0], name='alias', port=8443, server=workers[0].upper()))
+
+        def resolver(host, port, **kwargs):
+            nonlocal current, maximum
+            with lock:
+                calls[host] += 1
+                current += 1
+                maximum = max(maximum, current)
+            try:
+                together.wait(timeout=5)
+                return public()
+            finally:
+                with lock:
+                    current -= 1
+
+        doc = dict(DOC, proxies=nodes, **{'proxy-groups': [{'name': 'P', 'type': 'select', 'proxies': [n['name'] for n in nodes]}]})
+        result, dropped = w.pin_servers(json.dumps(doc).encode(), resolver)
+        rendered = w.load(result)['proxies']
+        self.assertEqual(dropped, 0)
+        self.assertEqual(calls, Counter(workers))
+        self.assertEqual(maximum, w.HOST_WORKERS)
+        self.assertEqual([node['name'] for node in rendered], [node['name'] for node in nodes])
+        self.assertEqual([node['sni'] for node in rendered], [node['server'] for node in nodes])
+        self.assertEqual([node['ws-opts']['headers']['Host'] for node in rendered], [node['server'] for node in nodes])
+
+    def test_provider_fetches_overlap_under_one_deadline_in_source_order(self):
+        together = Barrier(w.PROVIDER_WORKERS)
+        requests = []
+        names = ['z', 'a', 'p']
+        providers = {name: {'type': 'http', 'url': f'https://{name}.example/providers'} for name in names}
+        doc = {'proxy-providers': providers, 'proxy-groups': [{'name': 'P', 'type': 'select', 'use': names}],
+               'rules': ['MATCH,P']}
+        subscription = 'https://fixture.example/sub'
+
+        def fetch(spec, deadline, budget, **kwargs):
+            requests.append((spec['url'], deadline, budget))
+            if spec['url'] == subscription:
+                return json.dumps(doc).encode()
+            together.wait(timeout=5)
+            return json.dumps({'proxies': [dict(NODE, name=w.endpoint(spec['url'])[0])]}).encode()
+
+        request = {'registry': {'subscription': {'url': subscription}, 'providers': providers}, 'policy': {}}
+        with patch.object(w, 'fetch', side_effect=fetch):
+            result = w.prepare(request, resolver=public)
+        self.assertEqual([node['name'] for node in w.load(result['yaml'])['proxies']], [name + '.example' for name in names])
+        self.assertEqual(len({deadline for _, deadline, _ in requests}), 1)
+        self.assertEqual(len({id(budget) for _, _, budget in requests}), 1)
+
+    def test_concurrent_fetches_cannot_commit_beyond_the_shared_budget(self):
+        together = Barrier(2)
+
+        class SynchronizedBody(Response):
+            def read1(self, count):
+                if not self.body.tell():
+                    together.wait(timeout=5)
+                return super().read1(count)
+
+        class Connection:
+            sock = None
+
+            def __init__(self, *_):
+                pass
+
+            def request(self, *_, **kwargs):
+                pass
+
+            def getresponse(self):
+                return SynchronizedBody(body=b'data')
+
+            def close(self):
+                pass
+
+        budget, deadline = [7], time.monotonic() + 10
+
+        def fetch(url):
+            try:
+                return w.fetch({'url': url}, deadline, budget, public, Connection)
+            except w.Refused as error:
+                return str(error)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outputs = list(pool.map(fetch, ('https://a.example/list', 'https://b.example/list')))
+        self.assertCountEqual(outputs, [b'data', 'response size'])
+        self.assertEqual(budget, [3])
 
     def test_recovery_fetch_uses_pinned_answers_and_node_lookup_grants_no_download(self):
         request = {'registry': {'id': 'fixture', 'subscription': {'url': 'https://source.example/sub'}},

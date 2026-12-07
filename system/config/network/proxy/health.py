@@ -1,6 +1,7 @@
 """Bounded Mihomo health checks and recovery within managed proxy groups."""
 
 import hashlib
+from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 import errno
@@ -25,6 +26,12 @@ FAILED_DOH_SAMPLES = {'node-auth', 'session-unavailable'}
 # A hedged candidate proves only its own HTTP route. Results for these layers
 # replace the parent's values when the winning trial is merged back.
 TARGET_DIAGNOSTICS = frozenset(('data_plane_ok', 'route_ok', 'delay_primary_ok', 'delay_fallback'))
+MAX_CONNECTION_PROOFS = 64
+MAX_ROUTE_LOG_RECORDS = 1024
+MAX_ROUTE_LOG_LINE = 32 * 1024
+ROUTE_LOG_READ = 128 * 1024
+ROUTE_LOG_CHECKPOINT = 128
+LOG_ROUTE = re.compile(r"\[TCP\] (\S+) --> (\S+)(?:\s|$)")
 
 
 def failure_stage(detail):
@@ -190,27 +197,251 @@ def effective_policy(text, proxies, route_class='proxy'):
     raise ProbeFailure("obs", "recorded leaf no longer matches the current selection")
 
 
+def flow_key(metadata):
+    if not isinstance(metadata, dict) or metadata.get("network") != "tcp":
+        return None
+    host, source = metadata.get("host"), metadata.get("sourceIP")
+    if not isinstance(host, str) or not isinstance(source, str):
+        return None
+    return host, str(metadata.get("destinationPort")), source, str(metadata.get("sourcePort"))
+
+
+def log_record(line):
+    try:
+        payload = json.loads(line).get("payload", "")
+    except (ValueError, AttributeError, RecursionError):
+        return None
+    match = LOG_ROUTE.search(payload) if isinstance(payload, str) else None
+    if not match:
+        return None
+    source, _, sport = match[1].rpartition(":")
+    host, _, dport = match[2].rpartition(":")
+    if not (source and host and sport.isdigit() and dport.isdigit() and "using " in payload):
+        return None
+    return (host.strip("[]"), dport, source.strip("[]"), sport), payload.rsplit("using ", 1)[1].strip()
+
+
 def route_line(contents, host, port, address='127.0.0.1', destination_port=None):
-    source = '[' + address + ']' if ':' in address else address
-    destination = r':[0-9]+' if destination_port is None else ':' + re.escape(str(destination_port))
-    pattern = re.compile(r'\[TCP\] ' + re.escape(source) + ':' + re.escape(str(port)) + r" --> "
-                         + re.escape(host) + destination + r"(?:\s|$)")
     result = None
     for line in contents.splitlines():
-        try:
-            payload = json.loads(line).get("payload", "")
-        except (ValueError, AttributeError):
-            continue
-        if isinstance(payload, str) and pattern.search(payload) and "using " in payload:
-            result = payload.rsplit("using ", 1)[1].strip()
+        if record := log_record(line):
+            (target, dport, source, sport), policy = record
+            if (target, source, sport) == (host, address, str(port)) and (
+                    destination_port is None or dport == str(destination_port)):
+                result = policy
     return result
 
 
+class ConnectionObservation:
+    """One live controller reader for the active requests in a health round."""
+
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.active = {}
+        self.worker = None
+        self.sequence = self.complete = 0
+
+    def start(self, api, host, port, source):
+        token = object()
+        with self.changed:
+            self.active[token] = dict(api=api, endpoint=(host, str(port)), source=source,
+                                      start=time.time(), records={}, closing=False, overflow=False)
+            if self.worker is None:
+                self.worker = threading.Thread(target=self.poll, daemon=True)
+                self.worker.start()
+            self.changed.notify_all()
+        return token
+
+    def finish(self, token):
+        with self.changed:
+            watch = self.active[token]
+            watch["closing"] = True
+            self.changed.notify_all()
+            # Keep an observation already in flight, without starting another
+            # request after curl releases this connection.
+            sequence = self.sequence
+            complete = self.changed.wait_for(lambda: self.complete >= sequence, timeout=0.3)
+            del self.active[token]
+            self.changed.notify_all()
+        return None if watch["overflow"] or not complete else list(watch["records"].values())
+
+    def poll(self):
+        while True:
+            with self.changed:
+                active = next((watch for watch in self.active.values() if not watch["closing"]), None)
+                if active is None:
+                    self.worker = None
+                    return
+                self.sequence += 1
+            try:
+                value = active["api"]('/connections', 0.25)
+            except (ProbeFailure, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                value = {}
+            with self.changed:
+                try:
+                    self.index(value)
+                finally:
+                    self.complete = self.sequence
+                    self.changed.notify_all()
+                self.changed.wait_for(lambda: not any(not watch["closing"] for watch in self.active.values()),
+                                      timeout=0.05)
+
+    def index(self, value):
+        rows = value.get("connections") if isinstance(value, dict) else None
+        if not isinstance(rows, list):
+            return
+        targets = {}
+        observed = time.time()
+        for watch in self.active.values():
+            targets.setdefault(watch["endpoint"], []).append(watch)
+        for item in rows:
+            metadata = item.get("metadata") if isinstance(item, dict) else None
+            if not isinstance(metadata, dict) or not isinstance(item.get("id"), str):
+                continue
+            key = flow_key(metadata)
+            if key is None or key[:2] not in targets:
+                continue
+            try:
+                stamp = datetime.fromisoformat(item["start"].replace("Z", "+00:00"))
+                if stamp.tzinfo is None:
+                    continue
+                started = stamp.timestamp()
+            except (OSError, ValueError, OverflowError, KeyError, TypeError, AttributeError):
+                continue
+            policy = connection_policy(item)
+            if policy is None or len(policy) > MAX_ROUTE_LOG_LINE:
+                continue
+            chains = item["chains"]
+            record = dict(metadata=dict(zip(("host", "destinationPort", "sourceIP", "sourcePort"), key),
+                                        network="tcp"), chains=[chains[0], chains[-1]] if len(chains) > 1 else chains,
+                          rule=item["rule"][:256], rulePayload=item["rulePayload"][:256])
+            for watch in targets[key[:2]]:
+                if not watch["start"] <= started <= observed or watch["source"] not in (None, key[2]):
+                    continue
+                records = watch["records"]
+                proof = (key, policy)
+                if proof not in records and len(records) == MAX_CONNECTION_PROOFS:
+                    watch["overflow"] = True
+                else:
+                    records[proof] = record
+
+
+def connection_policy(item):
+    chains = item.get('chains')
+    if (not isinstance(chains, list) or not chains or len(chains) > 32
+            or not all(isinstance(name, str) and 0 < len(name) <= 4096 for name in chains)
+            or not isinstance(item.get('rule'), str) or not isinstance(item.get('rulePayload'), str)):
+        return None
+    return chains[0] if len(chains) == 1 else chains[-1] + '[' + chains[0] + ']'
+
+
+class RouteLog:
+    """Read each log byte once, with a small checkpoint for copy-truncate."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.targets = set()
+        self.generation = 0
+        self.reset()
+
+    def reset(self, identity=None):
+        self.identity = identity
+        self.generation += 1
+        self.stamp = None
+        self.offset = 0
+        self.checkpoint = b""
+        self.partial = b""
+        self.trailing = None
+        self.oversized = False
+        self.records = OrderedDict()
+        self.evicted_until = -1
+
+    def position(self, path, stream):
+        info = os.fstat(stream.fileno())
+        identity = path, info.st_dev, info.st_ino
+        stamp = info.st_size, info.st_mtime_ns, info.st_ctime_ns
+        if self.identity != identity or info.st_size < self.offset:
+            self.reset(identity)
+        elif stamp != self.stamp and self.checkpoint:
+            stream.seek(self.offset - len(self.checkpoint))
+            if stream.read(len(self.checkpoint)) != self.checkpoint:
+                self.reset(identity)
+        self.stamp = stamp
+        return info.st_size
+
+    def follow(self, endpoint):
+        if endpoint not in self.targets and len(self.targets) == MAX_CONNECTION_PROOFS:
+            raise ProbeFailure("obs", "too many route log targets in one probe round")
+        self.targets.add(endpoint)
+
+    def mark(self, path, host, port):
+        if path is None:
+            return None
+        with self.lock:
+            first = not self.targets
+            self.follow((host, str(port)))
+            try:
+                with path.open("rb", buffering=0) as stream:
+                    size = self.position(path, stream)
+                    if first and size:
+                        # The first request cannot use older lines.
+                        stream.seek(max(0, size - ROUTE_LOG_CHECKPOINT))
+                        self.checkpoint = stream.read(ROUTE_LOG_CHECKPOINT)
+                        self.offset = size
+                    return self.generation, size
+            except OSError:
+                self.reset()
+                return self.generation, 0
+
+    def append(self, data):
+        base = self.offset - len(self.partial)
+        self.offset += len(data)
+        self.checkpoint = (self.checkpoint + data)[-ROUTE_LOG_CHECKPOINT:]
+        *lines, self.partial = (self.partial + data).split(b"\n")
+        for line in lines:
+            if not self.oversized and len(line) <= MAX_ROUTE_LOG_LINE and (record := log_record(line)):
+                if record[0][:2] in self.targets:
+                    self.records[record] = base
+                    self.records.move_to_end(record)
+                    if len(self.records) > MAX_ROUTE_LOG_RECORDS:
+                        _, self.evicted_until = self.records.popitem(last=False)
+            base += len(line) + 1
+            self.oversized = False
+        if len(self.partial) > MAX_ROUTE_LOG_LINE:
+            self.partial = b""
+            self.oversized = True
+        self.trailing = log_record(self.partial) if self.partial and not self.oversized else None
+
+    def evidence(self, path, key, start):
+        with self.lock:
+            self.follow(key[:2])
+            try:
+                with path.open("rb", buffering=0) as stream:
+                    size = self.position(path, stream)
+                    if size > self.offset:
+                        stream.seek(self.offset)
+                        self.append(stream.read(min(ROUTE_LOG_READ, size - self.offset)))
+            except OSError:
+                self.reset()
+                return [], True
+            if start is not None and start[0] != self.generation:
+                return [], True  # The new file cannot establish the earlier request's start.
+            minimum = start[1] if start is not None else 0
+            complete = self.offset >= size and self.evicted_until < minimum
+            evidence = [policy for (flow, policy), offset in self.records.items()
+                        if flow == key and offset >= minimum]
+            if (self.trailing and self.offset - len(self.partial) >= minimum
+                    and self.trailing[0] == key and self.trailing[1] not in evidence):
+                evidence.append(self.trailing[1])
+            return evidence, complete
+
+
 class Probe:
-    def __init__(self, settings, clock=time.monotonic):
+    def __init__(self, settings, clock=time.monotonic, *, observations=None):
         self.settings, self.clock = settings, clock
         self.start = clock()
         self.deadline = self.start + settings["budget_seconds"]
+        self.connections, self.route_log = observations if observations is not None else (ConnectionObservation(), RouteLog())
         self.timings = {}
         self.target_slots = 1
         self.fake_ips = {}
@@ -408,91 +639,56 @@ class Probe:
         finally:
             self.timings[name] = round((self.clock() - start) * 1000)
 
-    def request(self, argv, maximum, host, port):
+    def request(self, argv, maximum, host, port, *, source=None):
         """Retain bounded live records while curl still owns its connection."""
-        records = {}
-        stopped = threading.Event()
-        started = time.time()
-
-        def observe():
-            while not stopped.is_set():
-                try:
-                    value = self.api('/connections', 0.25)
-                    for item in value.get('connections') or []:
-                        metadata = item.get('metadata') or {}
-                        if metadata.get('host') != host or metadata.get('network') != 'tcp' \
-                                or str(metadata.get('destinationPort')) != str(port):
-                            continue
-                        # Ignore pre-existing flows even if a source port is reused.
-                        stamp = datetime.fromisoformat(item['start'].replace('Z', '+00:00'))
-                        if stamp.tzinfo is None or stamp.timestamp() < started:
-                            continue
-                        if len(records) < 64 and isinstance(item.get('id'), str):
-                            records[item['id']] = {key: item.get(key) for key in
-                                ('metadata', 'chains', 'rule', 'rulePayload')}
-                except (ProbeFailure, ValueError, KeyError, TypeError, AttributeError):
-                    pass
-                stopped.wait(0.05)
-
-        worker = threading.Thread(target=observe, daemon=True)
-        worker.start()
+        token = self.connections.start(self.api, host, port, source)
         try:
             output = self.command(argv, maximum)
         finally:
-            stopped.set()
-            worker.join()
-        return output, list(records.values())
+            records = self.connections.finish(token)
+        return output, records
 
-    def prove_route(self, log_path, host, port, address, records, stage, route_class='proxy', destination_port=80):
+    def prove_route(self, log_path, host, port, address, records, stage, route_class='proxy', destination_port=80,
+                    *, log_start=None):
         until = self.clock() + self.remaining(2.5)
-        proxies = None
         cancelled = getattr(self.dns_workers, 'cancelled', None)
+        exact = (host, str(destination_port), address, str(port))
+        live = {policy for item in records or () if flow_key(item.get('metadata') or {}) == exact
+                and (policy := connection_policy(item))}
+        unavailable = f'{stage} route proof unavailable for the exact source and target'
         while True:
             if cancelled is not None and cancelled.is_set():
                 raise ProbeFailure('interrupted', 'unused probe cancelled')
-            policy = route_line(log_path.read_text(errors='replace'), host, port, address,
-                                destination_port) if log_path else None
-            matches = [item for item in records if (item.get('metadata') or {}).get('sourceIP') == address
-                       and str((item.get('metadata') or {}).get('sourcePort')) == str(port)
-                       and (item.get('metadata') or {}).get('host') == host
-                       and (item.get('metadata') or {}).get('network') == 'tcp'
-                       and str((item.get('metadata') or {}).get('destinationPort')) == str(destination_port)]
-            if policy or matches:
-                if proxies is None:
-                    proxies = self.api('/proxies').get('proxies', {})
-                # An observed forbidden leaf is terminal, even if another source disagrees.
-                proven = []
+            logs, complete = self.route_log.evidence(log_path, exact, log_start) if log_path else ([], True)
+            if logs or live:
+                proxies = self.api('/proxies').get('proxies', {})
+                # A forbidden or conflicting exact-flow observation cannot authorize B.
+                leaves = {}
                 errors = []
-                for source, text in ([('log', policy)] if policy else []) + [
-                        ('connections', self.connection_policy(item)) for item in matches]:
-                    if text is None:
-                        continue
+                for source, text in ([('log', policy) for policy in logs] +
+                                     [('connections', policy) for policy in sorted(live)]):
                     try:
                         _, leaf = effective_policy(text, proxies, route_class)
-                        self.exit_identities[stage] = hashlib.sha256(leaf.encode()).hexdigest()
-                        proven.append(source)
+                        leaves.setdefault(leaf, source)
                     except ProbeFailure as error:
                         if error.layer == 'route':
                             raise
                         errors.append(error)
-                if proven:
-                    self.route_sources[stage] = proven[0]
+                if len(leaves) > 1 or leaves and errors:
+                    raise ProbeFailure('route', unavailable + ' because observations disagree')
+                if leaves and complete and records is not None:
+                    leaf, source = next(iter(leaves.items()))
+                    self.exit_identities[stage] = hashlib.sha256(leaf.encode()).hexdigest()
+                    self.route_sources[stage] = source
                     return
                 if errors:
                     raise errors[-1]
+            if records is None:
+                raise ProbeFailure('obs', unavailable)
             remaining = until - self.clock()
             if remaining <= 0:
-                raise ProbeFailure('obs', f'{stage} route proof unavailable for the exact source and target')
+                raise ProbeFailure('obs', unavailable)
             time.sleep(min(0.05, remaining))
-
-    @staticmethod
-    def connection_policy(item):
-        chains = item.get('chains')
-        if not isinstance(chains, list) or not chains or len(chains) > 32 \
-                or not all(isinstance(name, str) and name for name in chains) \
-                or not isinstance(item.get('rule'), str) or not isinstance(item.get('rulePayload'), str):
-            return None
-        return chains[0] if len(chains) == 1 else chains[-1] + '[' + chains[0] + ']'
 
     def tun_test(self, log_path=None):
         if not self.settings["require_tun"]:
@@ -600,6 +796,7 @@ class Probe:
         # Let the kernel allocate a fresh ephemeral port. A small, repeatedly
         # scanned range reuses ports across different fake-IP candidates; their
         # redirects share one endpoint and conntrack can then rewrite a port.
+        log_start = self.route_log.mark(log_path, name, port)
         output, records = self.timed('tun_http', lambda: self.request([self.settings["curl"], "--noproxy", "*", "--head", "-sS",
                                "-o", "/dev/null", "--max-time", "2.5", "--max-filesize", "1048576",
                                "--resolve", f"{name}:{port}:{fake_ip}",
@@ -613,7 +810,7 @@ class Probe:
                    lambda: self.prove_route(log_path, name, fields[1], fields[2], records,
                           'domestic' if diagnostic else 'TUN',
                           'direct' if diagnostic else self.settings.get('tun_route_classes', {}).get(name, 'proxy'),
-                          destination_port=port))
+                          destination_port=port, log_start=log_start))
 
     def target(self, url, log_path, maximum=None):
         parsed = urlsplit(url)
@@ -631,12 +828,15 @@ class Probe:
         if self.diagnostics['data_plane_ok'] is None:
             self.diagnostics['data_plane_ok'] = False
         self.diagnostics['route_ok'] = False
+        port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+        source = self.settings.get('source_address', '127.0.0.1')
+        log_start = self.route_log.mark(log_path, host, port)
         output, records = self.timed('mixed_http', lambda: self.request([self.settings["curl"], "-sS", "-o", "/dev/null", "-w",
                                "%{http_code} %{local_port}", "--max-time", str(timeout),
                                "--noproxy", "", "--local-port", "15010-15090",
-                               "--interface", self.settings.get('source_address', '127.0.0.1'), "-x",
+                               "--interface", source, "-x",
                                f"http://127.0.0.1:{self.settings['mixed_port']}", url], timeout + 0.2,
-                                      host, parsed.port or (443 if parsed.scheme == 'https' else 80)))
+                                      host, port, source=source))
         cancelled = getattr(self.dns_workers, 'cancelled', None)
         if cancelled is not None and cancelled.is_set():
             raise ProbeFailure('interrupted', 'unused probe cancelled')
@@ -644,9 +844,8 @@ class Probe:
         if len(fields) != 2 or fields[0] not in {"200", "204"} or not fields[1].isdigit():
             raise ProbeFailure("obs", "mixed HTTP request failed")
         self.diagnostics['data_plane_ok'] = True
-        self.timed('mixed_route', lambda: self.prove_route(log_path, host, fields[1],
-                         self.settings.get('source_address', '127.0.0.1'), records, 'mixed',
-                         destination_port=parsed.port or (443 if parsed.scheme == 'https' else 80)))
+        self.timed('mixed_route', lambda: self.prove_route(log_path, host, fields[1], source, records, 'mixed',
+                                                         destination_port=port, log_start=log_start))
         self.diagnostics['route_ok'] = True
         if url == self.settings.get('delay_primary'):
             self.diagnostics['delay_primary_ok'] = True
@@ -753,8 +952,8 @@ class Probe:
         winner = None
 
         def attempt(index):
-            # Each candidate proves its exact route with independent evidence.
-            trial = Probe(self.settings, clock=self.clock)
+            # Each trial keeps its own proof while sharing reads for this round.
+            trial = Probe(self.settings, clock=self.clock, observations=(self.connections, self.route_log))
             trial.deadline = finish_by
             trial.dns_workers.cancelled = cancel
             # The trial never measures the layers that the parent already

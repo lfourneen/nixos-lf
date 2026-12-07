@@ -24,6 +24,7 @@ let
     inherit lib;
     inherit (m) ports;
     sourceRecovery = p.runtimeRouting;
+    privateSplit = p.privateSplitDns != { };
     extra = lib.optional (p.ipTunnel != null) p.ipTunnel.listenPort;
   };
   internalTargets = lib.optionals p.coreNetns [ p.coreTopology.subnet4 p.coreTopology.subnet6 ];

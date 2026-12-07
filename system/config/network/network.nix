@@ -328,6 +328,10 @@ let
   blockedDomainExceptions = lib.unique (map lib.toLower config.my.proxy.blockedDomainExceptions);
   blockedDomains = lib.unique (lib.filter (d: !(lib.elem d blockedDomainExceptions))
     (map lib.toLower config.my.proxy.blockedDomains));
+  privateSplitSuffixes = lib.attrNames config.my.proxy.privateSplitDns;
+  publicDnsExceptions = lib.filter (domain:
+    !lib.any (suffix: domain == suffix || lib.hasSuffix ".${suffix}" domain) privateSplitSuffixes
+  ) blockedDomainExceptions;
 
 in
 {
@@ -655,7 +659,7 @@ in
       # Exceptions inside a blocked domain. dnsmasq prefers the more specific
       # domain, and `#` means "use the standard servers", so these follow the
       # per-mode servers-file instead of the blocklist.
-      server = map (d: "/${d}/#") blockedDomainExceptions;
+      server = map (d: "/${d}/#") publicDnsExceptions;
       # No static second server outside the mode's own list; transport
       # encryption does not by itself establish local DNSSEC validation.
     };
@@ -703,7 +707,7 @@ in
     settings = {
       server = {
         interface = [ "127.0.0.1@${toString port.unbound}" ];
-        "tls-upstream" = true;
+        "tls-upstream" = privateSplitSuffixes == [ ];
         module-config = ''"validator iterator"'';
         val-permissive-mode = false;
         ignore-cd-flag = true;
@@ -739,10 +743,12 @@ in
         "private-address" = lib.unique (rebind.all ++ [ "198.18.0.0/15" fakeIpNet ]);
       };
       "forward-zone" = [
-        {
+        ({
           name = ".";
           "forward-addr" = map (endpoint: "${endpoint.address}@${toString port.dot}#${endpoint.authName}") m.dotEndpoints;
-        }
+        } // lib.optionalAttrs (privateSplitSuffixes != [ ]) {
+          "forward-tls-upstream" = true;
+        })
       ];
     };
   };
@@ -774,7 +780,7 @@ in
 
     settings = {
       Resolve = {
-        Domains = ["~."];
+        Domains = [ "~." ] ++ map (suffix: "~${suffix}") privateSplitSuffixes;
 
         MulticastDNS = "no";
 
@@ -921,6 +927,10 @@ in
         }
         chain lf_local_dns_guard {
           type filter hook output priority -198; policy accept;
+          ${lib.optionalString (privateSplitSuffixes != [ ]) ''
+          oifname "lo" meta l4proto { tcp, udp } th dport ${toString port.privateSplitDns} meta skuid != { 0, ${toString dnsmasqUid}, ${toString unboundUid}, ${toString m.uids.unboundInfrastructure}, ${toString socketDnsUid}, ${toString m.uids.mihomoRecoveryDns} } counter drop
+          oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.privateSplitDns} meta skuid != ${toString dnsmasqUid} counter drop
+          ''}
           ${lib.optionalString config.my.proxy.runtimeRouting ''
           oifname "lo" meta l4proto { tcp, udp } th dport ${toString port.sourceRecoveryDns} meta skuid != { 0, ${toString m.uids.mihomoFetch} } counter drop
           oifname "lo" meta l4proto { tcp, udp } th sport ${toString port.sourceRecoveryDns} meta skuid != ${toString m.uids.mihomoRecoveryDns} counter drop

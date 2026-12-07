@@ -148,8 +148,8 @@ def policy(document):
         if routing_guard_entry(kind, obj):
             continue
         table = obj.get("name") if kind == "table" else obj.get("table")
-        key = (obj["family"], table)
-        if key not in {("arp", "lf_arp"), ("inet", "lf_policy_guard")} and table not in TABLES:
+        key = f'{obj["family"]} {table}'
+        if key not in {"arp lf_arp", "inet lf_policy_guard"} and table not in TABLES:
             continue
         bucket = tables.setdefault(key, {"objects": {}, "rules": {}})
         if kind == "rule":
@@ -158,35 +158,50 @@ def policy(document):
             if kind == "set":
                 # `count` is the live element count, not part of the set definition.
                 obj = {field: item for field, item in obj.items() if field != "count"}
-            if kind == "set" and key == ("inet", "lf_filter") and obj.get("name") in LEASE_SETS:
+            if kind == "set" and key == "inet lf_filter" and obj.get("name") in LEASE_SETS:
                 obj = lease_set(obj)
-            if kind == "set" and key == ("arp", "lf_arp") and obj.get("name") in {
+            if kind == "set" and key == "arp lf_arp" and obj.get("name") in {
                     "observe", "enforce", "gateways", "bindings"}:
                 # The ARP reconciler checks the current link-scoped elements.
                 obj = {k: v for k, v in obj.items() if k != "elem"}
-            bucket["objects"][(kind, obj.get("name", ""))] = normalize(obj)
-    if ("inet", "lf_filter") not in tables:
+            bucket["objects"][kind + ":" + obj.get("name", "")] = normalize(obj)
+    if "inet lf_filter" not in tables:
         raise ValueError("inet lf_filter is missing")
     return tables
 
 
 def static_policy(document):
     """Ignore mode rules, while still checking their chain/hook declarations."""
-    result = policy(document)
-    for key in list(result):
-        if key[1] == "lf_proxymode_nat":
-            del result[key]
+    return static_view(policy(document))
+
+
+def static_view(tables):
+    return {key: {"objects": table["objects"],
+                  "rules": {name: body for name, body in table["rules"].items() if name not in DYNAMIC_CHAINS}}
+            for key, table in tables.items() if key.split(" ", 1)[1] != "lf_proxymode_nat"}
+
+
+def mode_view(tables):
+    result = {}
+    for key, table in tables.items():
+        if key.split(" ", 1)[1] == "lf_proxymode_nat":
+            result[key] = table
             continue
-        result[key]["rules"] = {chain: rules for chain, rules in result[key]["rules"].items()
-                                if chain not in DYNAMIC_CHAINS}
+        active = {name: body for name, body in table["rules"].items() if name in DYNAMIC_CHAINS}
+        if active:
+            result[key] = {"rules": active}
     return result
+
+
+def reject_bootstrap(actual):
+    if any(e.get("table", {}).get("name") == "lf_bootstrap" for e in actual["nftables"]):
+        raise ValueError("bootstrap policy still active beside the full policy")
 
 
 def compare(expected, actual, static=False):
     extract = static_policy if static else policy
     exp, live = extract(expected), extract(actual)
-    if any(e.get("table", {}).get("name") == "lf_bootstrap" for e in actual["nftables"]):
-        raise ValueError("bootstrap policy still active beside the full policy")
+    reject_bootstrap(actual)
     if exp.keys() != live.keys():
         raise ValueError(f"table mismatch: expected {sorted(exp)}, found {sorted(live)}")
     for table in exp:
@@ -208,8 +223,48 @@ def compare(expected, actual, static=False):
                                 left, right = a, b
                                 break
                     encode = lambda value: json.dumps(value, sort_keys=True, separators=(',', ':'))[:2048]
-                    raise ValueError(f"{table[0]} {table[1]}: {kind} differ at {location}; "
+                    raise ValueError(f"{table}: {kind} differ at {location}; "
                                      f"expected={encode(left)} actual={encode(right)}")
+
+
+def install_markers(tables, redirect_port):
+    host = tables["inet lf_filter"]["rules"]
+    for name, statement in (("lf_blocked_guard", "drop"), ("proxymode_drops", "counter"),
+                            ("proxymode_forward", "counter")):
+        if any(statement in expr for rule in host.get(name, []) for expr in rule["expr"]):
+            return True
+    for family in ("ip", "ip6"):
+        redirects = tables.get(f"{family} lf_proxymode_nat", {}).get("rules", {})
+        if any(isinstance(expr.get("redirect"), dict) and expr["redirect"].get("port") == redirect_port
+               for chain in redirects.values() for rule in chain for expr in rule["expr"]):
+            return True
+    return False
+
+
+def prepare_window(directory):
+    expected = {}
+    for mode in ("direct", "proxy", "blocked"):
+        view = policy(json.loads((directory / f"{mode}.json").read_text()))
+        static = static_view(view)
+        expected.setdefault("static", static)
+        expected[mode] = {"rules": mode_view(view)}
+        if static != expected["static"]:
+            expected[mode]["static"] = static
+    return expected
+
+
+def window_matches(expected, actual, redirect_port):
+    reject_bootstrap(actual)
+    live = policy(actual)
+    static, dynamic = static_view(live), mode_view(live)
+    static_matches = expected["static"] == static
+    matches = [mode for mode in ("direct", "proxy", "blocked") if expected[mode]["rules"] == dynamic
+               and (expected[mode]["static"] == static if "static" in expected[mode] else static_matches)]
+    if static_matches:
+        matches.append("static")
+    if install_markers(live, redirect_port):
+        matches.append("active")
+    return matches
 
 
 def unwrap(document):
@@ -284,7 +339,8 @@ def fold_mode(static, mode, fragment, output):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("compare", "compare-static", "address", "unwrap", "expected"))
+    parser.add_argument("command", choices=("compare", "compare-static", "address", "unwrap", "expected",
+                                            "prepare-window", "window"))
     parser.add_argument("arguments", nargs="+")
     args = parser.parse_args()
     try:
@@ -305,6 +361,15 @@ def main():
             with open(args.arguments[1]) as stream:
                 mode = json.load(stream)
             fold_mode(static, mode, args.arguments[2], args.arguments[3])
+        elif args.command == "prepare-window":
+            directory = Path(args.arguments[0])
+            (directory / "window.json").write_text(json.dumps(prepare_window(directory), separators=(",", ":")))
+        elif args.command == "window":
+            with open(args.arguments[0]) as stream:
+                expected = json.load(stream)
+            with open(args.arguments[1]) as stream:
+                actual = json.load(stream)
+            print(" ".join(window_matches(expected, actual, int(args.arguments[2]))))
         else:
             network = ipaddress.ip_network(args.arguments[0], strict=False)
             for line in sys.stdin:

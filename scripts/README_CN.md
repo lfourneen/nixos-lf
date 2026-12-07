@@ -176,6 +176,8 @@ sudo ./scripts/tpm2-enroll.sh
 
 证据默认写进 `0700` 权限的 `audit/validation/<时间戳>`，里面有 `results.json`、各项检查日志、lock 文件以及记录了提交、工作区 diff、构建输入（默认存在未跟踪构建输入就失败，加 `--allow-untracked` 则标记为已接受）、lock 摘要、包版本和每项检查 derivation/输出的 manifest。
 
+工具先批量求值选中的检查，再按记录的推导构建，并在求值阶段和运行结束时核对输入。内存和 CPU 余量足够时，轻量回归最多用两个 worker，每个 worker 限制 Nix 一次只跑一个构建任务。VM 和其它重型检查逐个运行。每项检查的结果、构建类型和日志都会留在归档中。
+
 | 选项 | 含义 |
 | --- | --- |
 | `--component NAME` | 选择组件，可重复指定 |
@@ -184,7 +186,7 @@ sudo ./scripts/tpm2-enroll.sh
 | `--archive DIR` | 把证据写入指定目录 |
 | `--online` | 允许需要网络的检查 |
 | `--timeout SECONDS` | 单项检查超时 |
-| `--allow-untracked` | 纳入未跟踪构建输入并标记为已接受 |
+| `--allow-untracked` | 有未跟踪构建输入时，从包含这些文件的私有副本运行 |
 | `--runtime-verification` | 要求 `nftables` JSON 结果成功，且启动 ID、策略代次和新鲜度均匹配 |
 | `--frozen` | 把准确输入复制到私有临时目录，并从该副本运行 |
 

@@ -145,4 +145,15 @@ NetworkManager 改写上行 DNS 前，dispatcher 会先把原有的六个 DNS �
 
 `my.proxy.splitDnsProfileUuids` 默认为空。获批的 profile 可以提供已由共享[直连路由策略](egress_CN.md)排除在 TUN 外的私网/ULA 条件解析器（包括受限 **B**），由 `dnsmasq` 绑定 Wi-Fi 接口去查；租约绑定 UUID、`ActiveConnection`、`ifindex`、carrier-down 计数和撤销代次，最迟在观测后 120 秒到期，dispatcher 转换时撤销。填了公网解析器、不可读或不支持的 profile 会进 `split-error` 而不会打开默认转发，本地监听身份失败则进 `resolver-error` 且同样不会开启明文回退。
 
+希望离开获批 Wi-Fi 后仍把某些后缀留在本机时，使用 `my.proxy.privateSplitDns`。每条配置写明 `splitDnsProfileUuids` 中的 UUID，以及该 profile 显式 DNS 设置中的私网或 ULA 字面地址。
+
+```nix
+my.proxy.privateSplitDns."corp.example" = {
+  profileUuid = "00000000-0000-4000-8000-000000000001";
+  resolver = "10.1.2.53";
+};
+```
+
+**A** 和 Rules **B** 会在链路租约有效时使用指定解析器。租约不可用或固定出口生效时，经系统解析器或受管核心查询这些后缀都会在本机被拒答。后缀重叠时优先匹配最具体的一项，CNAME 跨到另一个已声明后缀时会核对目标自己的租约。私有答案的 TTL 为零，客户端会按当前路径重新查询。 [私有 split DNS 模块](../../system/config/network/dns/private-split.nix)
+
 [resolved_policy.py](../../system/config/network/dns/resolved_policy.py) 把受管 TUN 排除在 `resolved` 默认选择之外，Tailscale 自动 DNS/路由保持关闭。`resolved` 会在尾网接口上登记当前已认证的后缀并设 `DefaultRoute=no`，Rules **B** 下的核心也用同一后缀，在查公网 DNS 缓存或合成 fake-IP 之前优先走 MagicDNS（其他 `.ts.net` 名字按普通受管 DNS 走）。核心返回 MagicDNS 记录时跳过公网 DNSSEC 验证，路由绑定已认证账户、尾网和当前接口实例——确认切换或退出会撤销旧路由，短暂状态超时则可用完当前 135 秒授权的剩余时间（按包含休眠的时钟算，唤醒后需重新观测）。防火墙按接口实例和到期时间限制发往 MagicDNS 解析器的流量，退出、到期或换接口后，本次启动内曾认证过的后缀仍只在本机处理。字面 peer 地址和验证后的后缀保留了有意的私网访问，宿主网关绑定本地解析端点；如果要给 LAN/tailnet 客户端提供 DNS 服务，得另行配置监听、客户端 ACL 和应答选路。

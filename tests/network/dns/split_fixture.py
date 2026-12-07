@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 if not Path('/etc/netsec-mode-b.nft').exists():
@@ -33,6 +34,34 @@ def query(ok=None):
     return result.returncode == 0
 
 
+def private_query(expected, port='1054', inlet='127.0.0.1'):
+    for transport in ('+notcp', '+tcp'):
+        result = run(['dig', '+time=3', '+tries=1', transport, '@' + inlet, '-p', port,
+                      'probe.protected.corp.test', 'A'])
+        if expected:
+            assert 'NOERROR' in result and '192.0.2.99' in result, result
+        else:
+            assert ('status: REFUSED' in result or 'status: SERVFAIL' in result) and '192.0.2.99' not in result, result
+
+
+if sys.argv[1:] == ["--core"]:
+    assert json.loads(Path('/run/proxy-mode/state.json').read_text())['mode'] == 'proxy'
+    tun_ip = run(['dig', '+time=3', '+tries=1', '+short', '@127.0.0.1', '-p', '1053',
+                  'tun.fixture.example', 'A']).strip()
+    assert tun_ip.startswith('198.18.'), tun_ip
+    active.write_text('1')
+    try:
+        publish()
+        private_query(True, '1053')
+        private_query(True, '53', tun_ip)
+        publish(120)
+        private_query(False, '1053')
+        private_query(False, '53', tun_ip)
+    finally:
+        run(['systemctl', 'start', 'dns-split-revoke.service'])
+    raise SystemExit(0)
+
+
 try:
     active.write_text('1')
     publish()
@@ -46,6 +75,8 @@ try:
     run(['systemctl', 'reload', 'dnsmasq.service'])
     answer = run(['dig', '+time=1', '+tries=1', '+short', '@127.0.0.1', '-p', '1054', 'probe.corp.test', 'A'])
     assert answer.strip() == '192.0.2.99', answer
+    private_query(True)
+    private_query(True, '1055')
 
     run(['ip', 'route', 'add', '10.1.2.53/32', 'via', '100.67.0.1', 'dev', 'ens1'])
     query(False)  # Same destination, wrong interface must not match the tuple.
@@ -55,9 +86,12 @@ try:
     active.write_text('2')
     run(policy)  # A fresh outer request cannot regrant the old active instance.
     query(False)
+    private_query(False)
+    private_query(False, '1055')
     assert json.loads(Path('/run/dns-policy/state.json').read_text())['status'] == 'stale-network'
     publish()
     query(True)
+    private_query(True)
     run(['systemctl', 'start', 'dns-split-revoke.service'])
     query(False)
     for _ in range(6):
@@ -82,6 +116,7 @@ try:
         assert time.monotonic() < deadline, 'split lease exceeded its original deadline'
         time.sleep(0.2)
     query(False)
+    private_query(False)
     print('Bound split DNS, uplink migration, active-instance/epoch revocation and original deadline passed')
 finally:
     subprocess.run(['ip', 'route', 'del', '10.1.2.53/32'], capture_output=True)

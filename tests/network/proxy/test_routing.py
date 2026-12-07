@@ -148,7 +148,9 @@ class RoutingTests(unittest.TestCase):
 
         verify = Mock()
         with patch.object(routing, 'nft', side_effect=firewall_call), \
-                patch.object(routing, 'table_view', return_value=dict(objects={}, rules={})), \
+                patch.object(routing, 'table_views', side_effect=lambda settings, document,
+                             names=tuple(routing.FIREWALL_TABLES.values()), **kwargs: {
+                                 name: dict(objects={}, rules={}) for name in names}), \
                 patch.object(routing, 'module', return_value=SimpleNamespace(verify=verify)):
             routing.enforce(self.settings, 'blocked')
             effective = Path(self.settings['runtime']) / 'effective'
@@ -404,6 +406,7 @@ class RoutingTests(unittest.TestCase):
         echo = [{'add': entry} for entries in live.values() for entry in entries]
         transactions = []
         references = []
+        reads = []
 
         def firewall_call(settings, *args, **kwargs):
             if '-e' in args:
@@ -414,23 +417,35 @@ class RoutingTests(unittest.TestCase):
                 self.assertFalse(kwargs.get('reference', False))
                 transactions.append(kwargs['input'])
                 return SimpleNamespace(stdout='')
-            return SimpleNamespace(stdout=json.dumps({'nftables': live[args[-1]]}))
+            self.assertEqual(args, ('-j', 'list', 'ruleset'))
+            reads.append(args)
+            return SimpleNamespace(stdout=json.dumps({'nftables': [entry for entries in live.values() for entry in entries]}))
 
         prefix = 'table inet fixture_main { }\n'
         reset = ('flush chain inet lf_policy_guard lf_routing_require_input\n'
                  'destroy chain inet lf_policy_guard lf_routing_require_input\n')
+        observed = {'nftables': [entry for entries in live.values() for entry in entries]}
         with patch.object(routing, 'nft', side_effect=firewall_call), \
                 patch.object(routing, 'binding', side_effect=FileNotFoundError):
-            routing.commit(self.settings, 'blocked', prefix)
+            routing.commit(self.settings, 'blocked', prefix, observed)
             script = routing.firewall(self.settings, 'blocked')
             self.assertEqual(references, [script])
             self.assertEqual(transactions, [reset + prefix + '\n' + script])
+            self.assertEqual(len(reads), 1)
+            routing.check(self.settings, 'blocked', observed)
+            self.assertEqual(len(reads), 1)
+            with patch.dict(live, {'lf_policy_guard': []}):
+                with self.assertRaisesRegex(ValueError, 'routing guard table is absent'):
+                    routing.check(self.settings, 'blocked')
             with patch.dict(live, {'lf_routing': []}):
                 with self.assertRaisesRegex(ValueError, 'routing firewall is absent'):
                     routing.check(self.settings, 'blocked')
             guard.pop()
             with self.assertRaisesRegex(ValueError, 'routing firewall differs'):
                 routing.check(self.settings, 'blocked')
+            with self.assertRaisesRegex(ValueError, 'routing firewall differs'):
+                routing.commit(self.settings, 'blocked', prefix, observed)
+            self.assertEqual(len(reads), 5)
 
     def test_fixed_tcp_alternate_is_bound_to_the_snapshot_and_port(self):
         runtime = self.root / 'runtime'

@@ -35,12 +35,21 @@ let
         lib.concatMapStrings (value: "${directive}: ${value}\n")
           (config.services.unbound.settings.server.${directive} or [ ]))
         [ "local-zone" "local-data" ]}
+      ${lib.optionalString (p.privateSplitDns != { }) "do-not-query-localhost: no"}
     forward-zone:
       name: "."
       forward-first: no
       forward-tls-upstream: yes
       ${lib.concatMapStrings (endpoint:
         "forward-addr: ${endpoint.address}@${toString m.ports.dot}#${endpoint.authName}\n") m.dotEndpoints}
+    ${lib.concatMapStrings (suffix: ''
+      forward-zone:
+        name: "${suffix}."
+        forward-tcp-upstream: yes
+        forward-first: no
+        forward-no-cache: yes
+        forward-addr: 127.0.0.1@${toString m.ports.privateSplitDns}
+    '') (lib.attrNames p.privateSplitDns)}
   '';
 
   settings = pkgs.writeText "mihomo-source-settings.json" (builtins.toJSON (rendererSettings // {

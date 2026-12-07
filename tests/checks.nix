@@ -124,7 +124,7 @@ let
       '';
 
       proxy-regressions = pkgs.runCommand "proxy-regressions" {
-        nativeBuildInputs = [ pkgs.python3 pkgs.bash pkgs.jq ];
+        nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.dnspython ])) pkgs.bash pkgs.jq ];
       } ''
         export NETWORK_SOURCES=${pkgs.lib.fileset.toSource {
           root = ../.;
@@ -135,6 +135,7 @@ let
         }}
         export PYTHONDONTWRITEBYTECODE=1
         python3 ${./network/unit/test_netsec.py}
+        python3 ${./network/unit/test_private_split.py} ${../system/config/network/dns/private_split.py}
         touch "$out"
       '';
 

@@ -79,6 +79,7 @@ pkgs.testers.runNixOSTest {
 
       ../../../system/config/network/network.nix
       ../../../system/config/network/proxy/coordinator.nix
+      ../../../system/config/network/dns/private-split.nix
       ../../../system/config/network/dns/upstream.nix
       ../../../system/programs/gost
       ../../../system/config/network/firewall/verify.nix
@@ -125,14 +126,7 @@ pkgs.testers.runNixOSTest {
       trust-anchor-file = "${signedZone}/trust.key";
     };
 
-    services.unbound.settings.forward-zone = lib.mkForce [
-      {
-        name = ".";
-        forward-addr = map (ip: "${ip}@${toString config.my.machine.ports.dot}#${config.my.machine.dotAuthName}")
-          config.my.machine.dotUpstreams;
-        forward-tls-upstream = true;
-      }
-
+    services.unbound.settings.forward-zone = lib.mkAfter [
       {
         name = "rebind.fixture.example.";
         forward-addr = [ "127.0.0.1@15355" ];
@@ -327,6 +321,11 @@ pkgs.testers.runNixOSTest {
     environment.etc."netsec-rules-check".source = config.my.proxy.rulesCheck;
     environment.etc."netsec-expected".source = config.my.proxy.expectedRules;
 
+    my.proxy.splitDnsProfileUuids = [ "approved" ];
+    my.proxy.privateSplitDns."protected.corp.test" = {
+      profileUuid = "approved";
+      resolver = "10.1.2.53";
+    };
     environment.etc."netsec-split.json".text = builtins.toJSON {
       nft = "${pkgs.nftables}/bin/nft";
       nmcli = pkgs.writeShellScript "test-split-nmcli" ''
@@ -340,6 +339,7 @@ pkgs.testers.runNixOSTest {
       wireless = "wlo1";
       split_profiles = [ "approved" ];
       split_cidrs = [ "10.0.0.0/8" ];
+      private_split = config.my.proxy.privateSplitDns;
       runtime = "/run/dns-upstream";
       allow_plaintext = true;
     };
@@ -723,6 +723,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("setpriv --reuid=1000 --clear-groups curl --noproxy= -x http://127.0.0.1:33332 -fsS --max-time 3 http://192.168.1.1/ >/dev/null")
     machine.succeed("ip route replace 192.168.1.1/32 via 100.67.0.1 dev ens1")
     machine.succeed("ip addr add 10.1.2.2/24 dev wlo1; ip -n outside addr add 10.1.2.53/24 dev wifi-peer")
+    machine.wait_for_unit("dns-private-split.service")
     machine.succeed("python3 /etc/netsec-split-test.py")
     machine.succeed("ip netns exec outside sh -c 'python3 /etc/netsec-dns.py server 15353 >/tmp/wifi-peer.log 2>&1 &'")
     machine.wait_until_succeeds("python3 /etc/netsec-dns.py query 198.51.100.1 15353 --mark 6666")
@@ -864,6 +865,12 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"python3 /etc/netsec-dns.py query {address} 15353 --uid 1000")
     machine.succeed("python3 /etc/netsec-integration.py check-node-log")
     machine.succeed("python3 /etc/netsec-integration.py connect-test")
+    with subtest("Rules B uses the same private lease at the core DNS inlet"):
+        machine.succeed("systemctl stop dns-upstream.service")
+        try:
+            machine.succeed("python3 /etc/netsec-split-test.py --core")
+        finally:
+            machine.succeed("systemctl start dns-upstream.service")
     with subtest("only the authenticated suffix reaches MagicDNS from resolved and the core"):
         machine.wait_until_succeeds("jq -e '.mode == \"proxy\"' /run/dns-upstream/state.json")
         machine.succeed("ip netns add magic-outside; ip link add tailscale0 type veth peer name magic-peer; "

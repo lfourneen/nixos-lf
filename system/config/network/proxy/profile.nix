@@ -161,12 +161,16 @@ in
         prefixes = privateAddresses.ipv4 ++ privateAddresses.ipv6;
         allowed-domains = p.privateTargetDomains;
         local-target-cidrs = p.localTargetCidrs;
-        remote-target-grants = p.remoteTargetGrants;
+        remote-target-grants = map (grant: builtins.removeAttrs grant [ "binding" ]
+          // lib.optionalAttrs ((grant.binding or null) != null) { inherit (grant) binding; }) p.remoteTargetGrants;
         nat64-prefixes = p.nat64Prefixes;
         fake-ip-prefix = p.fakeIpNet;
         magic-dns-resolver = m.magicDns;
         magic-dns-suffix-file = if config.services.tailscale.enable && config.my.hardening.tailscale.magicDns
           then "/run/netsec-tailnet/domain" else "";
+      } // lib.optionalAttrs (p.privateSplitDns != { }) {
+        private-split-suffixes = lib.attrNames p.privateSplitDns;
+        private-split-gateway-uid = m.uids.dnsmasq;
       };
 
       listeners = lib.optional p.strictBrowser {

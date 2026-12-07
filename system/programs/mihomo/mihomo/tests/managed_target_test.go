@@ -139,6 +139,54 @@ func TestLFManagedAuthenticatedHTTPTransport(t *testing.T) {
 	}
 }
 
+func TestLFManagedRemoteGrantUsesTheVerifiedTLSLeaf(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			t.Error("unexpected HTTP method", r.Method)
+		}
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := ca.CalculateFingerprint(server.Certificate().Raw)
+	if err := lfguard.Configure(map[string]any{"prefixes": []string{"10.0.0.0/8"},
+		"remote-target-grants": []map[string]any{{"proxy": "node", "cidr": "10.0.0.0/24", "network": "tcp",
+			"ports": []int{443}, "inlets": []string{"HTTP"}, "binding": map[string]string{"source": "registered", "peer": "http:tls-leaf:" + pin}}}}); err != nil {
+		t.Fatal(err)
+	}
+	defer lfguard.Configure(nil)
+	node := map[string]any{"name": "node", "type": "http", "server": host, "port": port, "tls": true, "fingerprint": pin}
+	request := &C.Metadata{DstIP: netip.MustParseAddr("10.0.0.5"), DstPort: 443, Type: C.HTTP, NetWork: C.TCP}
+	dial := func(source string) error {
+		proxy, err := ParseProxy(node, WithLFSource(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := proxy.DialContext(context.Background(), request.Clone())
+		if conn != nil {
+			conn.Close()
+		}
+		return err
+	}
+	if err := dial("registered"); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"", "other"} {
+		if err := dial(source); err == nil {
+			t.Fatal("same-name unregistered node used the grant", source)
+		}
+	}
+	node["fingerprint"] = strings.Repeat("a", 64)
+	if err := dial("registered"); err == nil || calls.Load() != 1 {
+		t.Fatalf("unexpected private CONNECTs after leaf changed: %d", calls.Load())
+	}
+}
+
 func (p *lfTargetLeaf) Name() string        { return p.name }
 func (p *lfTargetLeaf) Type() C.AdapterType { return p.kind }
 func (p *lfTargetLeaf) DialContext(_ context.Context, m *C.Metadata) (C.Conn, error) {

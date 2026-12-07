@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,31 @@ import (
 	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
 )
+
+func TestLFManagedUDPGrantChecksTheAssociationPeer(t *testing.T) {
+	identity := C.LFLeafIdentity{Source: "registered", Peer: "trojan:tls-leaf:" + strings.Repeat("a", 64)}
+	if err := lfguard.Configure(map[string]any{"prefixes": []string{"10.0.0.0/8"},
+		"remote-target-grants": []map[string]any{{"proxy": "node", "cidr": "10.0.0.0/24", "network": "udp",
+			"ports": []int{1234}, "inlets": []string{"SOCKS5"}, "binding": identity}}}); err != nil {
+		t.Fatal(err)
+	}
+	defer lfguard.Configure(nil)
+	for _, peer := range []C.LFLeafIdentity{identity, {Source: "other", Peer: identity.Peer}, {}} {
+		sender := newPacketSender().(*packetSender)
+		pc := new(lfUDPConn)
+		first := &C.Metadata{DstIP: netip.MustParseAddr("203.0.113.10"), DstPort: 1234, NetWork: C.UDP, Type: C.SOCKS5,
+			LFEgressProxy: "node", LFEgressIdentity: peer}
+		sender.AddMapping(first, first)
+		request := first.Clone()
+		request.DstIP = netip.MustParseAddr("10.0.0.4")
+		request.LFEgressIdentity = identity // Only the original association can authorize later destinations.
+		sender.processPacket(pc, &lfUDPPacket{metadata: request})
+		sender.Close()
+		if (len(pc.writes) == 1) != (peer == identity) {
+			t.Fatalf("association identity %v sent %v", peer, pc.writes)
+		}
+	}
+}
 
 type lfUDPResolver struct {
 	resolver.Resolver

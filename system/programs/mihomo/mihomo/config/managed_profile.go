@@ -592,18 +592,22 @@ func ManagedPolicyID() string {
 	return id
 }
 
-// Fixed nodes are snapshot inputs. Mutable sources require explicit trust for
-// grants whose leaf name could later refer to a different remote identity.
+// Only unbound grants can follow a name from a mutable provider.
 func lfValidateSubscription(document, targets map[string]any) error {
 	providers, _ := document["proxy-providers"].(map[string]any)
 	mode, _ := targets["subscription-trust"].(string)
 	if mode == "fixed" && len(providers) != 0 {
 		return fmt.Errorf("fixed subscription trust refuses proxy providers")
 	}
-	// Nix JSON is decoded to []any; callers may supply []map values in tests.
-	if value := reflect.ValueOf(targets["remote-target-grants"]); value.IsValid() && value.Kind() == reflect.Slice && value.Len() > 0 {
-		if len(providers) != 0 && targets["allow-dynamic-remote-grants"] != true {
-			return fmt.Errorf("mutable provider identities require explicit remote-grant trust")
+	if len(providers) != 0 && targets["allow-dynamic-remote-grants"] != true {
+		grants, err := lfRemoteGrantBindings(targets)
+		if err != nil {
+			return err
+		}
+		for _, grant := range grants {
+			if grant.Binding == nil {
+				return fmt.Errorf("mutable provider identities require explicit remote-grant trust")
+			}
 		}
 	}
 	return nil

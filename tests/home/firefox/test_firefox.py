@@ -24,6 +24,41 @@ sandbox = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sandbox)
 
 
+class MachineIdTests(unittest.TestCase):
+    def test_identity_is_stable_and_portal_ids_are_per_session(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            persistent = root / "state/machine-id"
+            settings = dict(isolateMachineId=True, machineIdFile=str(persistent))
+            identifiers = []
+            for role in ("identity", "portal"):
+                for index in range(2):
+                    session = root / f"{role}-{index}"
+                    session.mkdir()
+                    flag, source, target = sandbox.machine_id_mount(
+                        dict(settings, portalOnly=role == "portal"), session)
+                    self.assertEqual((flag, target), ("--ro-bind", "/etc/machine-id"))
+                    value = Path(source).read_text()
+                    self.assertRegex(value, r"^[0-9a-f]{32}\n$")
+                    identifiers.append(value)
+            self.assertEqual(identifiers[:2], [persistent.read_text()] * 2)
+            self.assertEqual(len(set(identifiers)), 3)
+            self.assertEqual(stat.S_IMODE(persistent.stat().st_mode), 0o600)
+
+    def test_host_mount_when_disabled_and_invalid_persistent_identity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.assertEqual(sandbox.machine_id_mount({"isolateMachineId": False}, root),
+                             ["--ro-bind-try", "/etc/machine-id", "/etc/machine-id"])
+            self.assertFalse((root / "machine-id").exists())
+            state = root / "identity"
+            state.write_text("0" * 32 + "\n")
+            state.chmod(0o600)
+            with self.assertRaisesRegex(ValueError, "invalid identity machine ID"):
+                sandbox.identity_machine_id(state)
+            self.assertEqual(state.read_text(), "0" * 32 + "\n")
+
+
 class GraphicsDevicesTests(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()

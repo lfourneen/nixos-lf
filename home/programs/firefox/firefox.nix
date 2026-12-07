@@ -312,6 +312,9 @@ let
       requireProxy = !portal;
       portalOnly = portal;
       ephemeral = portal;
+      inherit (config.my.firefox) isolateMachineId;
+    } // lib.optionalAttrs (config.my.firefox.isolateMachineId && !portal) {
+      machineIdFile = "${config.xdg.stateHome}/firefox-identity/machine-id";
     }));
 
     isolatedPrefs = sharedPrefs // {

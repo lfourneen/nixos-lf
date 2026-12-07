@@ -113,10 +113,12 @@ class VerifyNetworkInputTests(unittest.TestCase):
     def test_ephemeral_files_are_not_build_inputs(self):
         self.write("home/__pycache__/module.pyc", "bytecode\n")
         self.write("tests/result-old", "old result\n")
+        self.write("local-data/.dns-blocklist.lock", "")
         inputs = VERIFY.collect_inputs(self.repo)
         paths = {entry["path"] for entry in inputs["files"]}
         self.assertNotIn("home/__pycache__/module.pyc", paths)
         self.assertNotIn("tests/result-old", paths)
+        self.assertNotIn("local-data/.dns-blocklist.lock", paths)
         self.assertEqual(inputs["untracked_build_inputs"], [])
 
     def test_frozen_export_reproduces_the_recorded_manifest(self):
@@ -191,6 +193,7 @@ repo = {str(self.repo)!r}
 action = os.environ.get("FAKE_ACTION", "none")
 args = sys.argv[1:]
 if args and args[0] == "build":
+    assert args[-1] == "/nix/store/fake.drv^out", args
     if action == "modify":
         with open(os.path.join(repo, "home/a.nix"), "a") as handle:
             handle.write("changed\\n")
@@ -200,18 +203,25 @@ if args and args[0] == "build":
     elif action == "commit":
         subprocess.run(["git", "-C", repo, "-c", "user.email=fake@example.invalid",
                         "-c", "user.name=Fake", "commit", "--allow-empty", "-q", "-m", "change"])
-    print("[]")
+    elif action == "verify-untracked":
+        assert os.getcwd() != repo and open("home/pre-existing.nix").read() == "pre\\n"
+    print('[{{"drvPath":"/nix/store/fake.drv","outputs":{{"out":"/nix/store/fake-out"}}}}]')
 elif args and args[0] == "eval":
     if "nixosConfigurations" in " ".join(args):
         print('{{"kernel":"k","mihomo":"m","gost":"g","unbound":"u"}}')
     else:
-        print('{{"drv":"/nix/store/fake.drv","out":"/nix/store/fake-out"}}')
-elif args and args[0] == "path-info":
-    sys.exit(1)
+        if action == "modify-during-eval":
+            with open(os.path.join(repo, "home/a.nix"), "a") as handle:
+                handle.write("changed\\n")
+        print('{{"fake-check":{{"derivation":"/nix/store/fake.drv","output_path":"/nix/store/fake-out",'
+              '"outputs":["out"],"output_paths":["/nix/store/fake-out"]}}}}')
 elif args and args[0] == "--version":
     print("fake-nix 0.0")
 """)
         self.fake_nix.chmod(0o755)
+        store = self.fakebin / "nix-store"
+        store.write_text(f"#!{sys.executable}\nimport sys\nprint('\\n'.join(sys.argv[3:]))\n")
+        store.chmod(0o755)
 
     def write(self, name, text):
         path = self.repo / name
@@ -280,6 +290,13 @@ elif args and args[0] == "--version":
         self.assertTrue(evidence["input_changed"])
         self.assertEqual(evidence["checks"][0]["status"], "input-changed")
 
+    def test_change_during_batch_evaluation_stops_before_build(self):
+        result, evidence, archive = self.run_verify(action="modify-during-eval")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(evidence["input_changed"])
+        self.assertEqual(evidence["checks"][0]["status"], "not-run")
+        self.assertFalse((archive / "fake-check.log").exists())
+
     def test_frozen_run_isolated_from_source_changes(self):
         result, evidence, archive = self.run_verify(action="modify", extra=("--frozen",))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -306,6 +323,11 @@ elif args and args[0] == "--version":
         self.assertEqual(evidence["status"], "rejected")
         self.assertIn("home/pre-existing.nix", evidence["untracked_build_inputs"])
         self.assertEqual(evidence["checks"][0]["status"], "not-run")
+
+        result, evidence, _ = self.run_verify(action="verify-untracked")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(evidence["frozen"])
+        self.assertTrue(evidence["untracked_build_inputs_accepted"])
 
 
 if __name__ == "__main__":

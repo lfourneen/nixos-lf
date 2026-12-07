@@ -688,6 +688,12 @@ func TestLFManagedSubscriptionTrust(t *testing.T) {
 	if lfValidateSubscription(document, targets) == nil {
 		t.Fatal("mutable identity inherited remote grant")
 	}
+	grant := targets["remote-target-grants"].([]any)[0].(map[string]any)
+	grant["binding"] = map[string]any{"source": "registered", "peer": "fixture"}
+	if err := lfValidateSubscription(document, targets); err != nil {
+		t.Fatal("provider must not block a grant restricted to a registered inline leaf", err)
+	}
+	delete(grant, "binding")
 	targets["allow-dynamic-remote-grants"] = true
 	if err := lfValidateSubscription(document, targets); err != nil {
 		t.Fatal(err)

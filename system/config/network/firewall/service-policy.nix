@@ -2,15 +2,19 @@
 
 let
   tailscalePort = config.my.hardening.tailscale.ingressPort;
-  ports = (import ../lib/reserved-ports.nix { inherit lib; ports = config.my.machine.ports; })
-    ++ lib.optional config.my.proxy.runtimeRouting (toString config.my.machine.ports.sourceRecoveryDns)
+  ports = (import ../lib/reserved-ports.nix {
+    inherit lib;
+    inherit (config.my.machine) ports;
+    sourceRecovery = config.my.proxy.runtimeRouting;
+    privateSplit = config.my.proxy.privateSplitDns != { };
+  })
     ++ lib.optional (tailscalePort != null) "udp:${toString tailscalePort}";
 
   infrastructure = [
     "mihomo-core-localhost" "mihomo-core-loopback" "mihomo-dns-application"
     "mihomo-dns-infrastructure" "mihomo-source-recovery-dns" "mihomo-strict" "dhcpcd" "gost-relay"
     "proxy-real-dns" "mihomo-real-dns"
-    "socket-guest-dns" "unbound" "unbound-infrastructure" "nscd" "wpa_supplicant" "clamav-freshclam"
+    "socket-guest-dns" "dns-private-split" "unbound" "unbound-infrastructure" "nscd" "wpa_supplicant" "clamav-freshclam"
   ];
 
   protected = [

@@ -55,7 +55,7 @@ pkgs.testers.runNixOSTest {
         print(machine.execute("tail -n 70 /tmp/firefox-sandbox.log; journalctl _UID=${toString desktop.uid} --no-pager -n 50"))
         raise
     finally:
-        machine.copy_from_vm("/tmp/firefox-sandbox.log")
+        machine.copy_from_machine("/tmp/firefox-sandbox.log")
     print(machine.succeed("tail -n 1 /tmp/firefox-sandbox.log"))
 
     def desktop(command):
@@ -63,6 +63,15 @@ pkgs.testers.runNixOSTest {
 
     def publish(state):
         machine.succeed("${python}/bin/python3 /etc/firefox-sandbox-test.py publish " + state)
+
+    def browser_machine_id():
+        return machine.succeed(
+            "pid=$(${pkgs.jq}/bin/jq -er '.\"child-pid\"' ${runtime}/.flatpak/*/bwrapinfo.json); "
+            "cat /proc/$pid/root/etc/machine-id"
+        ).strip()
+
+    host_machine_id = machine.succeed("cat /etc/machine-id").strip()
+    identity_machine_id = None
 
     with subtest("production Firefox launchers bind to the ready B routing policy"):
         daily = "${firefox}/bin/firefox"
@@ -87,11 +96,20 @@ pkgs.testers.runNixOSTest {
                 except Exception:
                     print(machine.execute(bus + "ListNames"))
                     raise
+                browser_id = browser_machine_id()
+                if name == "identity":
+                    identity_machine_id = machine.succeed(
+                        "cat \"$(${pkgs.jq}/bin/jq -er .machineIdFile ${identity.netsec.settings})\""
+                    ).strip()
+                    assert browser_id == identity_machine_id and browser_id != host_machine_id
+                else:
+                    assert browser_id == host_machine_id
                 for mode in ["rules", "proxy-only"]:
                     publish(mode)
                     machine.succeed(desktop(entry + " --check"))
                     machine.succeed(desktop(entry + " --new-window about:robots"), timeout=35)
                     machine.succeed("systemctl is-active fixture-browser && test $(ls " + generation + " | wc -l) = 1")
+                    assert browser_machine_id() == browser_id
                 publish("proxy-only wrong")
                 assert "managed-policy differs" in machine.fail(desktop(entry + " --check") + " 2>&1")
                 publish("proxy-only stale")
@@ -116,11 +134,22 @@ pkgs.testers.runNixOSTest {
             print(machine.execute("journalctl -u fixture-portal -u firefox-mode-fixture --no-pager -n 45"))
             raise
         machine.succeed("test $(find ${runtime} -maxdepth 1 -name 'firefox-portal-*' | wc -l) = 1")
+        portal_id = browser_machine_id()
+        assert len(portal_id) == 32 and portal_id not in (host_machine_id, identity_machine_id)
         machine.wait_until_succeeds("grep -Fx 'Portal download fixture' ${runtime}/firefox-portal-*/downloads/portal-fixture.txt", timeout=30)
         machine.succeed("rm /run/proxy-mode/intent")
         machine.wait_until_succeeds("test $(find ${runtime} -maxdepth 1 -name 'firefox-portal-*' | wc -l) = 0", timeout=15)
         machine.succeed("test ! -e ${pkgs.lib.escapeShellArg "${desktop.home}/Downloads/portal-fixture.txt"}")
         machine.fail(desktop(portal))
         machine.succeed(desktop(daily + " --check"))
+        publish("direct")
+        machine.succeed("mv /run/firefox-portal-visited /run/firefox-portal-first-visit")
+        machine.succeed("systemd-run --no-block --collect --unit=fixture-portal-again " + desktop(portal))
+        try:
+            machine.wait_for_file("/run/firefox-portal-visited", timeout=60)
+            restarted_id = browser_machine_id()
+            assert len(restarted_id) == 32 and restarted_id not in (host_machine_id, identity_machine_id, portal_id)
+        finally:
+            machine.succeed("systemctl stop fixture-portal-again")
   '';
 }

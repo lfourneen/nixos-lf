@@ -31,6 +31,28 @@ def domains(values):
     return sorted(result)
 
 
+def in_private_scope(domain, scopes):
+    return any(domain == suffix or domain.endswith('.' + suffix) for suffix in scopes)
+
+
+def scoped_resolver(scope, context):
+    if scope and scope['profileUuid'] == context['uuid']:
+        try:
+            return str(ipaddress.ip_address(scope['resolver']))
+        except ValueError:
+            pass  # An invalid scope stays local without changing ordinary DNS.
+    return None
+
+
+def private_split_allowed(policy, proxy_only):
+    if policy['mode'] == 'direct':
+        return True
+    return policy['mode'] == 'proxy' and not proxy_only and (
+        'routing_requested' not in policy or (
+            policy.get('routing_requested') == policy.get('routing_applied') == 'rules'
+            and policy.get('routing_phase') == 'ready'))
+
+
 def network_context(settings, run=subprocess.run, read=lambda path: Path(path).read_text().strip()):
     interface = settings['wireless']
     if not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,15}', interface):
@@ -79,11 +101,38 @@ def split_dns(settings, run=subprocess.run, context=None, clock=lambda: time.clo
         raise ValueError('split DNS requires an excluded private upstream')
     if observe() != before:
         raise ValueError('split DNS connection changed while reading profile')
-    return {'entries': [{"domain": suffix, "server": server} for suffix in suffixes for server in servers],
-            'context': before, 'observed_at': observed_at}
+    scopes = settings.get('private_split', {})
+    result = {'entries': [{"domain": suffix, "server": server} for suffix in suffixes
+                          if not in_private_scope(suffix, scopes) for server in servers],
+              'context': before, 'observed_at': observed_at}
+    if scopes:
+        result['private_entries'] = []
+        for suffix, scope in scopes.items():
+            resolver = scoped_resolver(scope, before)
+            if resolver in servers:
+                result['private_entries'].append({'domain': suffix, 'server': resolver})
+    return result
 
 
-def transaction(request, policy, now, context=None, *, allow_plaintext=True):
+def split_remaining(request, context, now):
+    if not isinstance(request, dict) or context is None or request.get('context') != context:
+        return 0
+    age = now - request.get('observed_at', -1000)
+    return int(120 - age) if 0 <= age < 120 else 0
+
+
+def private_entries(request, scopes, context, policy, now, proxy_only):
+    if not scopes or not private_split_allowed(policy, proxy_only) or not split_remaining(request, context, now):
+        return []
+    result = []
+    for entry in request.get('private_entries', []):
+        resolver = scoped_resolver(scopes.get(entry['domain']), context)
+        if resolver is not None and resolver == entry['server']:
+            result.append(entry)
+    return result
+
+
+def transaction(request, policy, now, context=None, *, allow_plaintext=True, private=()):
     names = ["dns_plaintext4", "dns_split4", "dns_split6"]
     lines = ["flush set inet lf_filter " + name for name in names]
     if request.get("policy_version") != policy.get("policy_version", policy.get("version")) \
@@ -98,13 +147,9 @@ def transaction(request, policy, now, context=None, *, allow_plaintext=True):
             leases["dns_plaintext4"] = (ttl, [a for a in addresses(request.get("plaintext", []))
                                                if ipaddress.ip_address(a).version == 4])
     split_request = request.get('split') or {}
-    split = []
-    age = now - split_request.get('observed_at', -1000) if isinstance(split_request, dict) else 1000
-    remaining = int(120 - age) if 0 <= age < 120 else 0
-    if isinstance(split_request, dict) and context is not None and split_request.get('context') == context \
-            and 0 < remaining <= 120:
-        split = addresses(entry['server'] for entry in split_request.get('entries', [])
-                          if domains([entry['domain']]))
+    remaining = split_remaining(split_request, context, now)
+    split = addresses(entry['server'] for entry in [*split_request.get('entries', []), *private]
+                      if domains([entry['domain']])) if remaining else []
     for family in [4, 6]:
         leases["dns_split" + str(family)] = (remaining, [a for a in split if ipaddress.ip_address(a).version == family])
     for name, (ttl, values) in leases.items():
@@ -149,22 +194,36 @@ def main(settings):
             request = {}
         context = None
         split = request.get('split') or {}
-        if isinstance(split, dict) and split.get('entries'):
+        if isinstance(split, dict) and (split.get('entries') or split.get('private_entries')):
             try:
                 context = network_context(settings)
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass  # Still flush the old leases on an observation failure.
         now = time.clock_gettime(time.CLOCK_BOOTTIME)
-        value = transaction(request, policy, now, context, allow_plaintext=settings['allow_plaintext'])
+        version = policy.get('policy_version', policy.get('version'))
+        private = []
+        if request.get('policy_version') == version and 0 <= now - request.get('monotonic_seconds', -1000) <= 120:
+            private = private_entries(split, settings.get('private_split', {}), context, policy, now,
+                                      settings.get('proxy_only', False))
+        value = transaction(request, policy, now, context, allow_plaintext=settings['allow_plaintext'],
+                            private=private)
         subprocess.run([settings["nft"], "-f", "-"], input=value, text=True,
                        capture_output=True, timeout=5, check=True)
         stale = isinstance(split, dict) and bool(split.get('entries')) and (
             context is None or split.get('context') != context
             or not 0 <= now - split.get('observed_at', -1000) < 120)
-        atomic_json(Path("/run/dns-policy/state.json"), {
-            "policy_version": policy.get("policy_version", policy["version"]),
+        status = {
+            "policy_version": version,
             "monotonic_seconds": now, "status": "suspended" if sleeping else ('stale-network' if stale else 'applied'),
-        })
+        }
+        if private:
+            epoch = Path('/run/proxy-mode/authorization-epoch')
+            status['private_split'] = {
+                'context': context, 'until': now + split_remaining(split, context, now),
+                'authorization_epoch': epoch.read_text().strip() if epoch.exists() else '0',
+                'scopes': {entry['domain']: entry['server'] for entry in private},
+            }
+        atomic_json(Path("/run/dns-policy/state.json"), status)
 
 
 if __name__ == "__main__":

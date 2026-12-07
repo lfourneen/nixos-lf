@@ -16,18 +16,18 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	C "github.com/metacubex/mihomo/constant"
 	D "github.com/miekg/dns"
 )
 
 type targetGrant struct {
-	Proxy   string   `json:"proxy"`
-	CIDR    string   `json:"cidr"`
-	Inlets  []string `json:"inlets"`
-	Network string   `json:"network"`
-	Ports   []uint16 `json:"ports"`
+	Proxy   string            `json:"proxy"`
+	CIDR    string            `json:"cidr"`
+	Inlets  []string          `json:"inlets"`
+	Network string            `json:"network"`
+	Ports   []uint16          `json:"ports"`
+	Binding *C.LFLeafIdentity `json:"binding"`
 	prefix  netip.Prefix
 }
 
@@ -56,6 +56,8 @@ type policy struct {
 	AllowedDomains             []string        `json:"allowed-domains"`
 	MagicDNSSuffixFile         string          `json:"magic-dns-suffix-file"`
 	MagicDNSResolver           netip.Addr      `json:"magic-dns-resolver"`
+	PrivateSplitSuffixes       []string        `json:"private-split-suffixes"`
+	PrivateSplitGatewayUID     uint32          `json:"private-split-gateway-uid"`
 	BlockedDomainsFile         string          `json:"blocked-domains-file"`
 	BlockedDomains             []string        `json:"blocked-domains"`
 	BlockExceptions            []string        `json:"blocked-domain-exceptions"`
@@ -85,6 +87,9 @@ func ValidateDNS(ctx context.Context, request *D.Msg) (*D.Msg, error) {
 }
 
 func validateDNS(ctx context.Context, p *policy, request *D.Msg) (*D.Msg, error) {
+	if reply, matched := exchangePrivateSplit(ctx, p, request); matched {
+		return reply, nil
+	}
 	if p == nil || p.LocalDNSSEC == "" || len(request.Question) != 1 ||
 		p.allows(strings.ToLower(strings.TrimSuffix(request.Question[0].Name, "."))) {
 		return nil, nil
@@ -204,6 +209,9 @@ func Configure(value map[string]any, sessionTargets ...string) error {
 		p.MagicDNSResolver.IsLoopback() || !p.MagicDNSResolver.IsGlobalUnicast()) {
 		return fmt.Errorf("invalid MagicDNS resolver")
 	}
+	if err := checkPrivateSplit(p); err != nil {
+		return err
+	}
 	for _, text := range p.LocalTargetCIDRs {
 		prefix, err := internalPrefix(text)
 		if err != nil {
@@ -221,6 +229,9 @@ func Configure(value map[string]any, sessionTargets ...string) error {
 		if strings.TrimSpace(g.Proxy) != g.Proxy || g.Proxy == "" || len(g.Inlets) == 0 || len(g.Ports) == 0 ||
 			(g.Network != "tcp" && g.Network != "udp") {
 			return fmt.Errorf("invalid remote target grant")
+		}
+		if g.Binding != nil && !validGrantBinding(*g.Binding) {
+			return fmt.Errorf("invalid remote target grant binding")
 		}
 		for _, inlet := range g.Inlets {
 			if !localInlet(inlet) && inlet != "TPROXY" {
@@ -537,6 +548,10 @@ func localInlet(inlet string) bool {
 // Called at the actual leaf, never by guessing a group's next selection. The
 // same route is retained for every destination in a reused UDP association.
 func CheckEgress(m *C.Metadata, direct bool, leaf string) error {
+	return CheckLeafEgress(m, direct, leaf, C.LFLeafIdentity{})
+}
+
+func CheckLeafEgress(m *C.Metadata, direct bool, leaf string, identity C.LFLeafIdentity) error {
 	p := current.Load()
 	if p == nil || infrastructure(m) {
 		return nil
@@ -551,6 +566,7 @@ func CheckEgress(m *C.Metadata, direct bool, leaf string) error {
 		return fmt.Errorf("managed target guard: unsafe or unpinned target")
 	}
 	m.LFEgressDirect, m.LFEgressProxy = direct, leaf
+	m.LFEgressIdentity, m.LFGrantPeerRequired = identity, false
 	if (strictInlet(p, m) || m.LFDelay) && p.blocked(ip) {
 		return fmt.Errorf("strict inlet refuses private targets")
 	}
@@ -564,6 +580,7 @@ func CheckEgress(m *C.Metadata, direct bool, leaf string) error {
 		return nil
 	}
 	if !direct {
+		bound := false
 		for _, g := range p.RemoteTargetGrants {
 			if g.Proxy != leaf || g.Network != strings.ToLower(m.NetWork.String()) || !g.prefix.Contains(ip) {
 				continue
@@ -576,8 +593,15 @@ func CheckEgress(m *C.Metadata, direct bool, leaf string) error {
 				port = port || v == m.DstPort
 			}
 			if inlet && port {
-				return nil
+				if g.Binding == nil {
+					return nil
+				}
+				bound = bound || *g.Binding == identity
 			}
+		}
+		if bound {
+			m.LFGrantPeerRequired = true
+			return nil
 		}
 	}
 	return fmt.Errorf("managed target guard: internal target is not authorized for this egress")
@@ -609,6 +633,9 @@ func Protect(ctx context.Context, original, dial *C.Metadata,
 	}
 	if err := CheckDomain(host); err != nil {
 		return nil, err
+	}
+	if p.privateSplitName(host) && (p.ProxyOnly || p.SingleEgress || strictInlet(p, original)) {
+		return nil, fmt.Errorf("managed target guard: private split DNS unavailable")
 	}
 	result.LFLocalTarget = p.allows(host)
 	localValidation := p.LocalDNSSEC != "" && !result.LFLocalTarget
@@ -777,18 +804,9 @@ func protectedVMess(fields map[string]any) bool {
 // Mirrors the registered-source renderer. Do this on the input to the actual
 // adapter, including all provider refreshes and restored snapshots.
 func (p *policy) checkProtectedTransport(mapping map[string]any) bool {
-	fields := make(map[string]any, len(mapping))
-	for key, value := range mapping {
-		// Adapter option names are ASCII. Reject ambiguous Unicode aliases
-		// before the upstream case-insensitive decoder interprets them.
-		if strings.ContainsFunc(key, func(r rune) bool { return r > unicode.MaxASCII }) {
-			return false
-		}
-		key = strings.ToLower(strings.ReplaceAll(key, "_", "-"))
-		if _, duplicate := fields[key]; duplicate {
-			return false
-		}
-		fields[key] = value
+	fields := transportFields(mapping)
+	if fields == nil {
+		return false
 	}
 	for _, key := range []string{"dialer-proxy", "interface-name", "routing-mark", "plugin",
 		"shadow-tls-opts", "restls-opts", "jls-opts", "tlsmirror-opts"} {

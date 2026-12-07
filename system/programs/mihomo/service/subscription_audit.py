@@ -1,10 +1,13 @@
 """Bounded, offline content checks. Run only as the unprivileged core identity."""
 import argparse
+import base64
 from collections import Counter
+import hashlib
 import ipaddress
 import json
 from pathlib import Path
 import resource
+import re
 import sys
 
 import yaml
@@ -55,16 +58,16 @@ def load(path):
     return value
 
 
-def insecure(value):
+def insecure(value, strict=False):
     if isinstance(value, dict):
         for key, child in value.items():
             if key.casefold().replace('_', '-') == 'skip-cert-verify' and not (
-                    child is False or type(child) in (int, float) and child == 0 or
-                    isinstance(child, str) and child in ('0', 'f', 'F', 'false', 'False', 'FALSE')):
+                    child is False or not strict and (type(child) in (int, float) and child == 0 or
+                    isinstance(child, str) and child in ('0', 'f', 'F', 'false', 'False', 'FALSE'))):
                 return True
-            if insecure(child):
+            if insecure(child, strict):
                 return True
-    return isinstance(value, list) and any(insecure(child) for child in value)
+    return isinstance(value, list) and any(insecure(child, strict) for child in value)
 
 
 NODE_IDENTITY = ('type', 'port', 'servername', 'sni', 'public-key', 'name-cert-verify',
@@ -83,6 +86,36 @@ def canonical_fields(node):
             raise InvalidYaml('yaml_structure')
         fields[name] = value
     return fields
+
+
+def transport_peer(node):
+    """Preview the configured credential checked at the managed leaf dial."""
+    try:
+        fields = canonical_fields(node)
+        kind = node.get('type')
+        if (kind not in ('http', 'socks5', 'vless', 'vmess', 'trojan')
+                or kind != 'trojan' and fields.get('tls') is not True
+                or fields.get('network') not in (None, '', 'tcp') or insecure(node, strict=True)
+                or any(fields.get(key) for key in ('dialer-proxy', 'plugin', 'smux', 'shadow-tls-opts',
+                                                   'restls-opts', 'jls-opts', 'tlsmirror-opts'))):
+            return None
+        if reality := fields.get('reality-opts'):
+            if kind in ('http', 'socks5') or not isinstance(reality, dict):
+                return None
+            key = canonical_fields(reality).get('public-key')
+            if isinstance(key, str):
+                key = key.replace('\r', '').replace('\n', '')
+                if re.fullmatch('[a-zA-Z0-9_-]{43}', key):
+                    return f'{kind}:reality:{hashlib.sha256(base64.urlsafe_b64decode(key + "=")).hexdigest()}'
+            return None
+        pin = fields.get('fingerprint')
+        if isinstance(pin, str):
+            pin = pin.replace(':', '').strip().lower()
+            if re.fullmatch('[a-f0-9]{64}', pin):
+                return f'{kind}:tls-leaf:{pin}'
+        return None
+    except InvalidYaml:
+        return None
 
 
 def node_policy(node):

@@ -3,6 +3,7 @@
 Input is supplied only by the root broker on stdin. Never import desktop scripts,
 proxy environment, desktop indexes or cached provider files. Errors contain no URLs.
 """
+from concurrent.futures import Future, ThreadPoolExecutor
 import hashlib
 import errno
 import http.client
@@ -13,6 +14,7 @@ import resource
 import socket
 import ssl
 import sys
+from threading import Lock
 import time
 import uuid
 from pathlib import Path
@@ -22,6 +24,9 @@ import yaml
 
 LIMIT = 8 * 1024 * 1024
 TOTAL = 32 * 1024 * 1024
+HOST_WORKERS = 4
+PROVIDER_WORKERS = 3
+budget_lock = Lock()
 
 
 class Refused(ValueError):
@@ -171,29 +176,50 @@ def real_resolver(settings):
     if settings.get('blocked_file'):
         blocked.update(Path(settings['blocked_file']).read_text().splitlines())
     exceptions = {name.lower() for name in settings.get('exceptions', ())}
+    inflight, lock = {}, Lock()
+    family_pool = ThreadPoolExecutor(max_workers=HOST_WORKERS)
+
+    def resolve(host, kind, deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return []
+        try:
+            answer = backend.resolve(host, kind, search=False, lifetime=remaining)
+        except dns.exception.DNSException:
+            # Keep the other family's validated answers within this gateway.
+            return []
+        return [ipaddress.ip_address(item.address) for item in answer]
+
+    def addresses_for(host):
+        suffix = host
+        while suffix and suffix not in exceptions:
+            if suffix in blocked:
+                raise socket.gaierror(socket.EAI_NONAME, 'filtered DNS name')
+            _, _, suffix = suffix.partition('.')
+        with lock:
+            pending = inflight.get(host)
+            if pending is None:
+                pending = inflight[host] = Future()
+                leader = True
+            else:
+                leader = False
+        if leader:
+            deadline = time.monotonic() + 4
+            try:
+                ipv4 = family_pool.submit(resolve, host, 'A', deadline)
+                ipv6 = resolve(host, 'AAAA', deadline)
+                pending.set_result(ipv4.result() + ipv6)
+            except BaseException as error:
+                pending.set_exception(error)
+        return pending.result()
 
     def lookup(host, port, *, type=socket.SOCK_STREAM):
         try:
             addresses = [ipaddress.ip_address(host)]
         except ValueError:
-            suffix = host.lower().rstrip('.')
-            while suffix and suffix not in exceptions:
-                if suffix in blocked:
-                    raise socket.gaierror(socket.EAI_NONAME, 'filtered DNS name')
-                _, _, suffix = suffix.partition('.')
-            addresses = []
-            deadline = time.monotonic() + 4
-            for kind in ('A', 'AAAA'):
-                try:
-                    answer = backend.resolve(host, kind, search=False,
-                                             lifetime=max(0.001, deadline - time.monotonic()))
-                except dns.resolver.NoAnswer:
-                    continue
-                except dns.exception.DNSException:
-                    # A validated answer for one RR type remains usable when
-                    # the other family is unavailable. Never switch resolvers.
-                    continue
-                addresses.extend(ipaddress.ip_address(item.address) for item in answer)
+            if '..' in host:
+                raise socket.gaierror(socket.EAI_NONAME, 'invalid DNS name') from None
+            addresses = addresses_for(host.lower().removesuffix('.'))
         if not addresses:
             raise socket.gaierror(socket.EAI_NONAME, 'real-address DNS has no address')
         return [(socket.AF_INET if ip.version == 4 else socket.AF_INET6, type, socket.IPPROTO_TCP,
@@ -232,6 +258,8 @@ def fetch(spec, deadline, budget, resolver=socket.getaddrinfo, connection=Connec
     credentials_origin = endpoint(url)[:2]
     context = ssl.create_default_context()
     for _ in range(5):
+        if time.monotonic() >= deadline:
+            raise Refused('deadline')
         host, port, path, query = endpoint(url)
         addresses = public_addresses(resolver, host, port, translation)
         response = conn = None
@@ -271,8 +299,9 @@ def fetch(spec, deadline, budget, resolver=socket.getaddrinfo, connection=Connec
             if response.getheader('Content-Encoding', 'identity') != 'identity':
                 raise Refused('http response', 'encoding unsupported', response.status)
             size = response.getheader('Content-Length')
-            if size is not None and (not size.isdecimal() or int(size) > min(LIMIT, budget[0])):
-                raise Refused('response size')
+            with budget_lock:
+                if size is not None and (not size.isdecimal() or int(size) > min(LIMIT, budget[0])):
+                    raise Refused('response size')
             chunks, count = [], 0
             while True:
                 remaining = deadline - time.monotonic()
@@ -280,13 +309,16 @@ def fetch(spec, deadline, budget, resolver=socket.getaddrinfo, connection=Connec
                     raise Refused('deadline')
                 if conn.sock is not None:
                     conn.sock.settimeout(min(remaining, 5))
-                chunk = response.read1(min(65536, LIMIT - count + 1))
+                with budget_lock:
+                    limit = min(65536, LIMIT - count + 1, budget[0] + 1)
+                chunk = response.read1(limit)
                 if not chunk:
                     break
                 count += len(chunk)
-                budget[0] -= len(chunk)
-                if count > LIMIT or budget[0] < 0:
-                    raise Refused('response size')
+                with budget_lock:
+                    if count > LIMIT or len(chunk) > budget[0]:
+                        raise Refused('response size')
+                    budget[0] -= len(chunk)
                 chunks.append(chunk)
             data = b''.join(chunks)
             if not data:
@@ -685,11 +717,23 @@ def loopback_literal(server):
     return address.is_loopback
 
 
+def ordered_results(function, items, workers):
+    if len(items) < 2:
+        return list(map(function, items))
+    pool = ThreadPoolExecutor(max_workers=workers)
+    try:
+        tasks = [pool.submit(function, item) for item in items]
+        return [task.result() for task in tasks]
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
 def pin_servers(config, resolver=socket.getaddrinfo, sanitize_insecure=False, counts=None, nat64=(),
                 allow_alternates=True):
     document = load(config)
     nodes, unresolved, loopback, excluded = [], [], [], []
     translation = translation_prefixes(nat64)
+    eligible, endpoints = [], {}
     for node in document['proxies']:
         if node.get('type') not in ('ss', 'vmess', 'vless', 'trojan', 'hysteria2', 'tuic', 'http', 'socks5', 'anytls'):
             raise Refused('unsupported node protocol')
@@ -707,9 +751,23 @@ def pin_servers(config, resolver=socket.getaddrinfo, sanitize_insecure=False, co
         if loopback_literal(server):
             loopback.append(node.get('name'))
             continue
+        # Keep a trailing dot significant for system/injected resolvers with
+        # search domains. The fixed gateway deduplicates absolute DNS names.
+        key = server.lower()
+        endpoints.setdefault(key, (server, port))
+        eligible.append((node, server, key))
+
+    def resolve(endpoint):
+        host, port = endpoint
         try:
-            addresses = public_addresses(resolver, server, port, translation)
+            return public_addresses(resolver, host, port, translation)
         except OSError:
+            return None
+
+    answers = dict(zip(endpoints, ordered_results(resolve, list(endpoints.values()), HOST_WORKERS)))
+    for node, server, key in eligible:
+        addresses = answers[key]
+        if addresses is None:
             unresolved.append(node.get('name'))
             continue
         normalized = []
@@ -762,7 +820,8 @@ def prepare(request, download=None, resolver=socket.getaddrinfo):
     registry, policy = request['registry'], request['policy']
     targets = policy.get('lf-private-targets', {})
     nat64 = targets.get('nat64-prefixes', ())
-    if download is None:
+    parallel_download = download is None
+    if parallel_download:
         pinned = request.get('pinned_downloads')
         translation = translation_prefixes(nat64)
         def download_resolver(host, port, *, type):
@@ -778,12 +837,20 @@ def prepare(request, download=None, resolver=socket.getaddrinfo):
     providers = document.get('proxy-providers', {}) or {}
     if not isinstance(providers, dict) or set(providers) != set(registered):
         raise Refused('render')
-    payloads, hashes = {}, {'subscription': hashlib.sha256(data).hexdigest()}
     for name, spec in providers.items():
-        if spec.get('url') != registered[name]['url']:
+        if not isinstance(spec, dict) or spec.get('url') != registered[name]['url']:
             raise Refused('render')
-        payloads[name] = step('fetch', download, registered[name], deadline, budget)
-        hashes['provider:' + name] = hashlib.sha256(payloads[name]).hexdigest()
+
+    def fetch_provider(name):
+        return step('fetch', download, registered[name], deadline, budget)
+
+    # The injected downloader can mutate the existing list budget itself.
+    # Only the built-in branch uses the atomic fetch accounting above.
+    results = ordered_results(fetch_provider, providers, PROVIDER_WORKERS) if parallel_download \
+        else list(map(fetch_provider, providers))
+    payloads = dict(zip(providers, results))
+    hashes = {'subscription': hashlib.sha256(data).hexdigest()}
+    hashes.update(('provider:' + name, hashlib.sha256(payload).hexdigest()) for name, payload in payloads.items())
     source = step('render', normalize, document, payloads,
                   policy.get('lf-private-targets', {}).get('delay-test-url'))
     drop_counts = {}

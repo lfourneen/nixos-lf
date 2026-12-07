@@ -47,6 +47,7 @@ replace(root / "dns/resolver.go",
         'func (r *Resolver) ExchangeContext(ctx context.Context, m *D.Msg) (msg *D.Msg, err error) {\n'
         '\tif reply := lfBlockedReply(m); reply != nil { return reply, nil }\n'
         '\tif lfguard.DesktopDNS(ctx) && ctx.Err() != nil { return nil, ctx.Err() }\n'
+        '\tif reply, matched := lfExchangePrivateSplit(ctx, m, r.ipv6); matched { return reply, nil }\n'
         '\tif reply, matched, err := lfExchangeMagicDNS(ctx, m, r.ipv6); matched { return reply, err }')
 replace(root / "dns/resolver.go", '"context"',
         '"context"\n\t"github.com/metacubex/mihomo/component/lfguard"')
@@ -70,14 +71,17 @@ replace(root / "component/geodata/init.go",
         'func downloadToPath(url string, path string) (err error) {\n'
         '\tif os.Getenv("LF_MANAGED_PROXY_POLICY") != "" { return fmt.Errorf("managed geodata requires a new clash-on snapshot") }')
 replace(root / "constant/metadata.go", "type Metadata struct {",
-        'type Metadata struct {\n\t// Set only by the internal rule-routed DNS dialer, never decoded from wire JSON.\n'
+        'type LFLeafIdentity struct {\n\tSource string `json:"source"`\n\tPeer string `json:"peer"`\n}\n\n'
+        'type Metadata struct {\n\t// Internal routing and egress evidence, never decoded from wire JSON.\n'
         '\tLFRuleDNS bool `json:"-"`\n'
         '\tLFGuarded bool `json:"-"`\n'
         '\tLFCandidates []netip.Addr `json:"-"`\n'
         '\tLFLocalTarget bool `json:"-"`\n'
         '\tLFDelay bool `json:"-"`\n'
         '\tLFEgressDirect bool `json:"-"`\n'
-        '\tLFEgressProxy string `json:"-"`')
+        '\tLFEgressProxy string `json:"-"`\n'
+        '\tLFEgressIdentity LFLeafIdentity `json:"-"`\n'
+        '\tLFGrantPeerRequired bool `json:"-"`')
 dns_dialer = root / "tunnel/dns_dialer.go"
 value = dns_dialer.read_text()
 anchor = '\t\tType:    C.INNER,\n'
@@ -110,6 +114,17 @@ replace(root / "adapter/adapter.go", '"github.com/metacubex/mihomo/component/ca"
         '"github.com/metacubex/mihomo/component/ca"\n'
         '\t"github.com/metacubex/mihomo/component/lfguard"\n'
         '\t"github.com/metacubex/mihomo/component/resolver"')
+replace(root / "adapter/adapter.go", 'type Proxy struct {', '''type Proxy struct {
+        lfGrantIdentity C.LFLeafIdentity''')
+replace(root / "adapter/adapter.go", '// DialContext implements C.ProxyAdapter', '''func (p *Proxy) lfCheckEgress(metadata *C.Metadata) error {
+    identity := p.lfGrantIdentity
+    if metadata.NetWork == C.UDP && (p.Type() == C.Socks5 || p.Type() == C.Http) {
+        identity = C.LFLeafIdentity{}
+    }
+    return lfguard.CheckLeafEgress(metadata, p.Type() == C.Direct || p.Type() == C.Compatible, p.Name(), identity)
+}
+
+// DialContext implements C.ProxyAdapter''')
 for signature in [
         'func (p *Proxy) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {',
         'func (p *Proxy) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (C.PacketConn, error) {']:
@@ -121,13 +136,30 @@ for signature in [
         var err error
         metadata, err = lfguard.Protect(ctx, metadata, metadata, resolver.LookupIP)
         if err != nil { return nil, err }
-        if len(metadata.LFCandidates) == 0 { if err = lfguard.CheckEgress(metadata, p.Type() == C.Direct || p.Type() == C.Compatible, p.Name()); err != nil { return nil, err } }
+        if len(metadata.LFCandidates) == 0 { if err = p.lfCheckEgress(metadata); err != nil { return nil, err } }
     }
 ''')
 replace(root / "adapter/adapter.go", '\tconn, err := p.ProxyAdapter.DialContext(ctx, metadata)',
-        '\tconn, err := lfguard.DialTCP(ctx, metadata, func(attemptCtx context.Context, target *C.Metadata) (C.Conn, error) {\n'
-        '\t\tif err := lfguard.CheckEgress(target, p.Type() == C.Direct || p.Type() == C.Compatible, p.Name()); err != nil { return nil, err }\n'
-        '\t\treturn p.ProxyAdapter.DialContext(attemptCtx, target)\n\t})')
+        '''\tconn, err := lfguard.DialTCP(ctx, metadata, func(attemptCtx context.Context, target *C.Metadata) (C.Conn, error) {
+        if err := p.lfCheckEgress(target); err != nil { return nil, err }
+        attemptCtx = lfguard.BeginGrantTLS(attemptCtx, target)
+        conn, err := p.ProxyAdapter.DialContext(attemptCtx, target)
+        if err == nil && !lfguard.FinishGrantTLS(attemptCtx, target) {
+            conn.Close()
+            return nil, fmt.Errorf("managed target guard: TLS leaf identity missing")
+        }
+        return conn, err
+    })''')
+replace(root / "adapter/adapter.go", '\tpc, err := p.ProxyAdapter.ListenPacketContext(ctx, metadata)',
+        '''    switch p.Type() { case C.Selector, C.Fallback, C.URLTest, C.LoadBalance:
+        return p.ProxyAdapter.ListenPacketContext(ctx, metadata)
+    }
+    ctx = lfguard.BeginGrantTLS(ctx, metadata)
+    pc, err := p.ProxyAdapter.ListenPacketContext(ctx, metadata)
+    if err == nil && !lfguard.FinishGrantTLS(ctx, metadata) {
+        pc.Close()
+        return nil, fmt.Errorf("managed target guard: TLS leaf identity missing")
+    }''')
 # Groups must delegate selection exactly once; only the chosen leaf retries.
 replace(root / "adapter/adapter.go", 'func (p *Proxy) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {',
         'func (p *Proxy) DialContext(ctx context.Context, metadata *C.Metadata) (C.Conn, error) {\n'
@@ -217,8 +249,36 @@ replace(root / "adapter/parser.go", '"fmt"', '"fmt"\n\t"strconv"\n\t"github.com/
 replace(root / "adapter/parser.go", 'func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error) {',
         'func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error) {\n'
         '\tif err := lfguard.CheckProxy(mapping); err != nil { return nil, err }')
+replace(root / "adapter/parser.go", '\treturn NewProxy(proxy), nil', '''    result := NewProxy(proxy)
+    result.lfGrantIdentity = lfguard.GrantLeafIdentity(mapping, opt.lfSource)
+    return result, nil''')
+replace(root / "adapter/parser.go", 'type proxyOption struct {', 'type proxyOption struct {\n\tlfSource string')
+replace(root / "adapter/parser.go", 'func WithProviderName(name string) ProxyOption {', '''func WithLFSource(source string) ProxyOption {
+    return func(opt *proxyOption) { opt.lfSource = source }
+}
+
+func WithProviderName(name string) ProxyOption {''')
+# Check the certificate before any CONNECT/SOCKS/VMess-family target bytes are
+# sent. Keep upstream TLS verification, including legacy CA-chain pins.
+for name, receiver in [("http", "h"), ("socks5", "ss")]:
+    path = root / f"adapter/outbound/{name}.go"
+    replace(path, '"github.com/metacubex/mihomo/component/ca"',
+            '"github.com/metacubex/mihomo/component/ca"\n\t"github.com/metacubex/mihomo/component/lfguard"')
+    anchor = f'\t\tif err != nil {{\n\t\t\treturn nil, fmt.Errorf("%s connect error: %w", {receiver}.addr, err)\n\t\t}}\n\t}}'
+    replace(path, anchor, anchor[:-2] + '\t\tif err := lfguard.VerifyGrantTLS(ctx, cc.ConnectionState().PeerCertificates); err != nil { return nil, err }\n\t}')
+path = root / "transport/vmess/tls.go"
+replace(path, '"github.com/metacubex/mihomo/component/ca"',
+        '"github.com/metacubex/mihomo/component/ca"\n\t"github.com/metacubex/mihomo/component/lfguard"')
+replace(path, '\t\treturn tlsConn, nil',
+        '\t\tif err := lfguard.VerifyGrantTLS(ctx, tlsConn.ConnectionState().PeerCertificates); err != nil { return nil, err }\n\t\treturn tlsConn, nil')
+replace(path, '\terr = tlsConn.HandshakeContext(ctx)\n\treturn tlsConn, err',
+        '\terr = tlsConn.HandshakeContext(ctx)\n\tif err == nil { err = lfguard.VerifyGrantTLS(ctx, tlsConn.ConnectionState().PeerCertificates) }\n\treturn tlsConn, err')
+replace(root / "hub/executor/executor.go", '\treturn ParseWithBytes(buf)',
+        '\treturn config.ParseWithManagedSource(buf, path)')
+replace(root / "config/config.go", 'adapter.ParseProxy(mapping, adapter.WithTunnelForAPI(T.Tunnel))',
+        'adapter.ParseProxy(mapping, adapter.WithTunnelForAPI(T.Tunnel), adapter.WithLFSource(cfg.lfSource))')
 replace(root / "config/config.go", "type RawConfig struct {",
-        'type RawConfig struct {\n\tLFPrivateTargets map[string]any `yaml:"lf-private-targets" json:"lf-private-targets"`\n'
+        'type RawConfig struct {\n\tlfSource string\n\tLFPrivateTargets map[string]any `yaml:"lf-private-targets" json:"lf-private-targets"`\n'
         '\tLFDNSTransport map[string]any `yaml:"lf-dns-transport" json:"lf-dns-transport"`')
 replace(root / "config/config.go", "type Config struct {",
         "type Config struct {\n\tLFDNSTransport *LFDNSTransport")
@@ -279,7 +339,7 @@ replace(root / "tunnel/connection.go", 'C "github.com/metacubex/mihomo/constant"
 # an unmapped destination in a reused UDP association, then let AddMapping pin
 # it. Re-resolving every packet can disagree with the original dial/mapping.
 replace(root / "tunnel/connection.go", 'originToTarget map[string]netip.Addr',
-        'originToTarget map[string]*C.Metadata\n\tegressDirect bool\n\tegressProxy string\n\tegressSet bool')
+        'originToTarget map[string]*C.Metadata\n\tegressDirect bool\n\tegressProxy string\n\tegressIdentity C.LFLeafIdentity\n\tegressSet bool')
 replace(root / "tunnel/connection.go", 'make(map[string]netip.Addr)', 'make(map[string]*C.Metadata)')
 replace(root / "tunnel/connection.go", '''if addr := s.originToTarget[originKey]; !addr.IsValid() { // overwrite only if the record is illegal
 		s.originToTarget[originKey] = targetAddr
@@ -288,13 +348,14 @@ replace(root / "tunnel/connection.go", '''if addr := s.originToTarget[originKey]
     }
     if !s.egressSet {
         s.egressDirect, s.egressProxy, s.egressSet = metadata.LFEgressDirect, metadata.LFEgressProxy, true
+        s.egressIdentity = metadata.LFEgressIdentity
     }''')
 replace(root / "tunnel/connection.go", '''if targetAddr.IsValid() {
 		addr = net.UDPAddrFromAddrPort(netip.AddrPortFrom(targetAddr, metadata.DstPort))
 	}''', '''if targetAddr != nil && targetAddr.DstIP.IsValid() {
         checked := targetAddr.Clone()
         checked.DstPort, checked.Type, checked.NetWork = metadata.DstPort, metadata.Type, metadata.NetWork
-        if err := lfguard.CheckEgress(checked, s.egressDirect, s.egressProxy); err != nil { return }
+        if err := lfguard.CheckLeafEgress(checked, s.egressDirect, s.egressProxy, s.egressIdentity); err != nil { return }
         addr = net.UDPAddrFromAddrPort(netip.AddrPortFrom(checked.DstIP, checked.DstPort))
     }''')
 replace(root / "tunnel/connection.go", '\t\tmetadata = metadata.Pure()\n',
@@ -305,7 +366,7 @@ replace(root / "tunnel/connection.go", '\t\tmetadata = metadata.Pure()\n',
         '\t\tguardCancel()\n'
         '\t\tif guardErr != nil { log.Warnln("[Managed UDP target] %s", guardErr); return }\n'
         '\t\tmetadata = protected\n'
-        '\t\tif err := lfguard.CheckEgress(metadata, s.egressDirect, s.egressProxy); err != nil { return }\n')
+        '\t\tif err := lfguard.CheckLeafEgress(metadata, s.egressDirect, s.egressProxy, s.egressIdentity); err != nil { return }\n')
 # Global-mode logs previously omitted the actual connection leaf. The health
 # gate must observe the same group[leaf] chain as rule-mode connections.
 replace(root / "tunnel/tunnel.go",
@@ -495,7 +556,10 @@ replace(root / "main.go", 'if len(os.Args) > 1 && os.Args[1] == "convert-ruleset
 (root / "component/lfguard").mkdir()
 (root / "component/lfguard/lf_tcp_candidates.go").write_text((source / "guard/tcp_candidates.go").read_text())
 (root / "component/lfguard/lf_tcp_candidates_test.go").write_text((source / "guard/tcp_candidates_test.go").read_text())
+(root / "component/lfguard/private_split.go").write_text((source / "guard/private_split.go").read_text())
 (root / "component/lfguard/guard.go").write_text((source / "guard/target_guard.go").read_text())
+(root / "component/lfguard/lf_target_grant_identity.go").write_text((source / "guard/target_grant_identity.go").read_text())
+(root / "config/lf_managed_grants.go").write_text((source / "config/managed_grants.go").read_text())
 (root / "component/lfguard/delay.go").write_text((source / "guard/delay.go").read_text())
 (root / "component/lfguard/validated_answers.go").write_text((source / "guard/validated_answers.go").read_text())
 (root / "component/lfguard/validated_answers_test.go").write_text((source / "guard/validated_answers_test.go").read_text())

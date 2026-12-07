@@ -24,6 +24,8 @@ Next, the identity launcher checks fonts under strict privacy and starts the bro
 | Session bus | Filtered proxy allowing only file chooser, read-only settings, request/session close, scheme-support queries, and remoting for this exact profile |
 | Other host interfaces | No system bus, SSH/GPG agents, container sockets, or core-controller sockets; Landlock blocks host abstract Unix sockets and signalling outside the scope |
 
+By default, the identity and temporary portal browsers each get their own read-only `/etc/machine-id`. The identity browser keeps a stable random value at `$XDG_STATE_HOME/firefox-identity/machine-id`, and the portal browser generates a fresh value for each session. To use the host machine ID in both browsers, set `my.firefox.isolateMachineId = false`. [Firefox options](../home/programs/firefox/options.nix)
+
 ### Certificates and graphics
 
 System certificate trust uses the NixOS CA bundle at `/etc/ssl/certs/ca-certificates.crt` (including declared system CAs). The launcher resolves the symlink and bind-mounts the actual file read-only at that path so NSS/p11-kit can read it without exposing `/etc/static` or the rest of the host certificate directory. If the bundle is missing, launch is refused, and certificate verification always stays on.

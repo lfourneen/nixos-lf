@@ -195,7 +195,7 @@ in
 
   options.my.proxy.remoteTargetGrants = lib.mkOption {
     default = [ ];
-    description = "Explicit internal targets at a remote proxy, scoped to the actual leaf name, inlet, TCP/UDP, canonical CIDR and destination ports. No grant by default; metadata and unsafe/synthetic targets cannot be granted.";
+    description = "Explicit internal targets at a remote proxy, scoped to the actual leaf name, inlet, TCP/UDP, canonical CIDR and destination ports. An optional binding requires the registered source and authenticated transport peer.";
     type = lib.types.listOf (lib.types.submodule {
       options = {
         proxy = lib.mkOption { type = lib.types.nonEmptyStr; };
@@ -203,6 +203,17 @@ in
         inlets = lib.mkOption { type = lib.types.nonEmptyListOf (lib.types.enum [ "HTTP" "HTTPS" "SOCKS4" "SOCKS5" "REDIR" "TUN" "TPROXY" ]); };
         network = lib.mkOption { type = lib.types.enum [ "tcp" "udp" ]; };
         ports = lib.mkOption { type = lib.types.nonEmptyListOf lib.types.port; };
+        binding = lib.mkOption {
+          default = null;
+          type = lib.types.nullOr (lib.types.submodule {
+            options = {
+              source = lib.mkOption { type = lib.types.strMatching "[a-z0-9][a-z0-9-]{0,63}"; };
+              peer = lib.mkOption {
+                type = lib.types.strMatching "((vless|vmess|trojan):(reality|tls-leaf)|(http|socks5):tls-leaf):[a-f0-9]{64}";
+              };
+            };
+          });
+        };
       };
     });
   };
@@ -374,6 +385,23 @@ in
     type = lib.types.listOf lib.types.str;
     default = [ ];
     description = "NetworkManager Wi-Fi profile UUIDs allowed explicit split DNS to private/ULA upstreams excluded by the shared direct-egress routing policy. Leases bind the active connection and interface; public DNS upstreams are unsupported.";
+  };
+
+  options.my.proxy.privateSplitDns = lib.mkOption {
+    type = lib.types.attrsOf (lib.types.submodule {
+      options = {
+        profileUuid = lib.mkOption {
+          type = lib.types.str;
+          description = "Approved NetworkManager Wi-Fi profile that owns this suffix.";
+        };
+        resolver = lib.mkOption {
+          type = lib.types.strMatching "[0-9a-fA-F:.]+";
+          description = "Literal private or ULA resolver explicitly present on the approved profile.";
+        };
+      };
+    });
+    default = { };
+    description = "Private DNS suffixes that remain local when their approved Wi-Fi profile or resolver lease is unavailable.";
   };
 
   options.my.proxy.plaintextBootBudgetSeconds = lib.mkOption {

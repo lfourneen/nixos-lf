@@ -91,6 +91,7 @@
       sourceRecoveryDns = lib.mkOption { type = lib.types.port; default = 1060; };
       unboundInfrastructure = lib.mkOption { type = lib.types.port; default = 1061; };
       coreInfrastructureDns = lib.mkOption { type = lib.types.port; default = 1062; };
+      privateSplitDns = lib.mkOption { type = lib.types.port; default = 1063; };
       coreLoopback = lib.mkOption { type = lib.types.port; default = 14661; };
       gostHttp = lib.mkOption { type = lib.types.port; default = 33332; };
       gostRedirect = lib.mkOption { type = lib.types.port; default = 33333; };

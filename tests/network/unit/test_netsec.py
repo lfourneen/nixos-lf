@@ -1,5 +1,6 @@
 """Security regressions: real policy functions, isolated tools, no live network."""
 
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import copy
 import importlib.util
@@ -433,6 +434,142 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(records[0]['chains'], ['Good', 'Group'])
         self.assertNotIn('start', records[0])
 
+    def test_parallel_probes_share_one_connections_read_and_scan_each_log_byte_once(self):
+        settings = dict(budget_seconds=18, curl='curl', mixed_port=7897, request_timeout_seconds=3)
+        first = health.Probe(settings)
+        second = health.Probe(settings, observations=(first.connections, first.route_log))
+        active = first.connections
+        flows = [('one.example', 80, 15010, 'Good'), ('two.example', 443, 15011, 'Other')]
+        graph = {'Good': {'type': 'Shadowsocks'}, 'Other': {'type': 'Vless'}}
+        entered = threading.Event()
+        api_reads, log_reads = [], []
+
+        def api(endpoint, *_args):
+            if endpoint == '/proxies':
+                return {'proxies': graph}
+            self.assertEqual(endpoint, '/connections')
+            api_reads.append(endpoint)
+            with active.changed:
+                self.assertTrue(active.changed.wait_for(lambda: len(active.active) == 2, 1))
+                entered.set()
+                self.assertTrue(active.changed.wait_for(
+                    lambda: all(watch["closing"] for watch in active.active.values()), 1))
+                stamp = health.datetime.now().astimezone().isoformat()
+            noise = [dict(self.connection(sourcePort=str(20000 + i)), id=str(i), start=stamp)
+                     for i in range(256)]
+            exact = [dict(self.connection(host=host, destinationPort=str(dport), sourcePort=str(sport)),
+                          chains=[leaf], id=host, start=stamp) for host, dport, sport, leaf in flows]
+            return {'connections': noise + exact}
+
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'logs'
+            log.write_bytes(b''.join(
+                json.dumps({'payload': '[TCP] 127.0.0.1:15010 --> one.example:80 using DIRECT'}).encode() + b'\n'
+                for _ in range(512)))
+            open_file = Path.open
+
+            class CountedReader:
+                def __init__(self, stream):
+                    self.stream = stream
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    self.stream.close()
+
+                def __getattr__(self, field):
+                    return getattr(self.stream, field)
+
+                def read(self, count):
+                    data = self.stream.read(count)
+                    log_reads.append(len(data))
+                    return data
+
+            def opened(path, mode='r', **kwargs):
+                stream = open_file(path, mode, **kwargs)
+                return CountedReader(stream) if mode == 'rb' and path == log else stream
+
+            new_records = {}
+            for host, dport, sport, leaf in flows:
+                new_records[sport] = json.dumps({'payload': f'[TCP] 127.0.0.1:{sport} --> {host}:{dport} using {leaf}'}).encode() + b'\n'
+
+            def run(probe, flow):
+                host, dport, sport, leaf = flow
+                probe.api = api
+                def command(*_args):
+                    self.assertTrue(entered.wait(1))
+                    with log.open('ab') as stream:
+                        stream.write(new_records[sport])
+                    return f'204 {sport}'
+                probe.command = command
+                probe.target(f'http://{host}:{dport}/', log)
+                return probe.exit_identities['mixed'], leaf
+
+            with patch.object(Path, 'open', opened), ThreadPoolExecutor(max_workers=2) as workers:
+                futures = [workers.submit(run, probe, flow) for probe, flow in zip((first, second), flows)]
+                for job in futures:
+                    identity, leaf = job.result(timeout=3)
+                    self.assertEqual(identity, health.hashlib.sha256(leaf.encode()).hexdigest())
+            self.assertEqual(first.route_sources, {'mixed': 'log'})
+            self.assertEqual(second.route_sources, {'mixed': 'log'})
+        self.assertEqual(api_reads, ['/connections'])
+        self.assertEqual(log_reads, [health.ROUTE_LOG_CHECKPOINT] * 2 + [sum(map(len, new_records.values()))])
+
+    def test_incremental_log_handles_partial_lines_rotation_and_copy_truncate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'logs'
+            log.touch()
+            state = health.RouteLog()
+            key = ('probe.example', '443', '::1', '15010')
+            first = state.mark(log, key[0], 443)
+            line = lambda leaf: json.dumps({
+                'payload': f'[TCP] [::1]:15010 --> probe.example:443 using {leaf}'}).encode() + b'\n'
+            original = line('Good')
+            log.write_bytes(original[:20])
+            self.assertEqual(state.evidence(log, key, first), ([], True))
+            with log.open('ab') as stream:
+                stream.write(original[20:])
+            self.assertEqual(state.evidence(log, key, first), (['Good'], True))
+            changed = line('Next')
+            self.assertEqual(len(original), len(changed))
+            previous_mtime = log.stat().st_mtime_ns
+            log.write_bytes(changed)
+            os.utime(log, ns=(previous_mtime + 1_000_000, previous_mtime + 1_000_000))
+            self.assertEqual(state.evidence(log, key, first), ([], True))
+            second = state.mark(log, key[0], 443)
+            with log.open('ab') as stream:
+                stream.write(original)
+            self.assertEqual(state.evidence(log, key, second), (['Good'], True))
+            log.rename(log.with_suffix('.old'))
+            log.write_bytes(original)
+            self.assertEqual(state.evidence(log, key, second), ([], True))
+            third = state.mark(log, key[0], 443)
+            with log.open('ab') as stream:
+                stream.write(changed.replace(b':443', b':444'))
+            self.assertEqual(state.evidence(log, key, third), ([], True))
+            with log.open('ab') as stream:
+                stream.write(changed)
+            self.assertEqual(state.evidence(log, key, third), (['Next'], True))
+            independent = log.with_name('independent')
+            independent.write_bytes(original)
+            self.assertEqual(state.evidence(independent, key, third), ([], True))
+
+    def test_exact_route_conflicts_refuse_different_eligible_leaves(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'logs'
+            log.write_text(json.dumps({'payload':
+                '[TCP] 127.0.0.1:15010 --> probe.example:80 using Group[Good]'}))
+            graph = dict(self.graph, Group={'type': 'LoadBalance', 'all': ['Good', 'Other']},
+                         Other={'type': 'Shadowsocks'})
+            probe = health.Probe({'budget_seconds': 10})
+            probe.api = lambda *_args: {'proxies': graph}
+            records = [dict(self.connection(), chains=['Other', 'Group'])]
+            with self.assertRaisesRegex(health.ProbeFailure, 'observations disagree') as failure:
+                probe.prove_route(log, 'probe.example', 15010, '127.0.0.1', records, 'mixed')
+            self.assertEqual(failure.exception.layer, 'route')
+            self.assertEqual(probe.exit_identities, {})
+
     def test_first_ready_dns_candidate_retries_and_a_failed_route_uses_the_next_candidate(self):
         probe = health.Probe(dict(budget_seconds=18, require_tun=True, dig='dig', dns_port=1053,
                     fake_ip_net='198.18.0.0/16', tun_probe_name='global.example',
@@ -502,12 +639,14 @@ class HealthTests(unittest.TestCase):
                         return ''
                     return '198.18.0.2'
                 probe.command = command
-                def request(argv, _maximum, host, _port):
+                def request(argv, _maximum, host, port, *, source=None):
                     if (host == 'probe.example' and outage == 'mixed') or (host == 'tun.example' and outage == 'tun'):
                         return '000 15010', []
                     log = next(Path(temporary).glob('health-*/logs'))
                     policy = 'DIRECT' if outage == 'route' else 'Group[Good]'
-                    log.write_text(json.dumps({'payload': f'[TCP] 127.0.0.1:15010 --> {host}:80 using {policy}'}))
+                    address = source or '127.0.0.1'
+                    with log.open('a') as stream:
+                        stream.write(json.dumps({'payload': f'[TCP] {address}:15010 --> {host}:{port} using {policy}'}) + '\n')
                     return '204 15010' + (' 127.0.0.1' if host == 'tun.example' else ''), []
                 probe.request = request
                 output = io.StringIO()
@@ -654,12 +793,17 @@ class HealthTests(unittest.TestCase):
     def test_target_proves_the_recorded_leaf_without_mutating_node_health(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "logs"
-            path.write_text(json.dumps({"payload": "[TCP] 127.0.0.1:15010 --> probe.example:80 using Group[Good]"}))
+            path.touch()
             graph = {"Group": {"type": "Selector", "now": "Good"},
                      "Good": {"type": "Shadowsocks"}, "Other": {"type": "Shadowsocks"}}
             probe = health.Probe({"budget_seconds": 12, "curl": "curl", "mixed_port": 7897,
                                   "request_timeout_seconds": 5})
-            probe.command = lambda *_args: "204 15010"
+            leaf = "Good"
+            def command(*_args):
+                with path.open("a") as stream:
+                    stream.write(json.dumps({"payload": f"[TCP] 127.0.0.1:15010 --> probe.example:80 using Group[{leaf}]"}) + "\n")
+                return "204 15010"
+            probe.command = command
             calls = []
             def api(endpoint, *_args):
                 if endpoint == '/connections':
@@ -676,7 +820,7 @@ class HealthTests(unittest.TestCase):
                 probe.target("http://probe.example/", path)
             self.assertEqual(error.exception.layer, "obs")
             self.assertEqual(calls, ["/proxies"])
-            path.write_text(json.dumps({"payload": "[TCP] 127.0.0.1:15010 --> probe.example:80 using Group[DIRECT]"}))
+            leaf = "DIRECT"
             graph["DIRECT"] = {"type": "Direct"}
             calls.clear()
             with self.assertRaises(health.ProbeFailure) as error:
@@ -687,25 +831,30 @@ class HealthTests(unittest.TestCase):
     def test_http_health_timeout_accepts_slow_success_and_respects_total_budget(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "logs"
-            log.write_text(json.dumps({"payload": "[TCP] 127.0.0.1:15010 --> probe.example:443 using Group[Good]"}))
+            log.touch()
             clock = [100.0]
             probe = health.Probe({"budget_seconds": 12, "curl": "curl", "mixed_port": 7897,
                                   "request_timeout_seconds": 5}, clock=lambda: clock[0])
             graph = {"Group": {"type": "Selector", "now": "Good"}, "Good": {"type": "Vless"}}
             probe.api = lambda *_args: {"proxies": graph}
 
+            def success(*_args, **_kwargs):
+                with log.open("a") as stream:
+                    stream.write(json.dumps({"payload": "[TCP] 127.0.0.1:15010 --> probe.example:443 using Group[Good]"}) + "\n")
+                return subprocess.CompletedProcess([], 0, "204 15010", "")
+
             def slow_success(argv, **kwargs):
                 self.assertEqual(float(argv[argv.index("--max-time") + 1]), 5)
                 self.assertAlmostEqual(kwargs["timeout"], 5.2)
                 clock[0] += 3.6
-                return subprocess.CompletedProcess(argv, 0, "204 15010", "")
+                return success()
 
             with patch.object(health.subprocess, "run", side_effect=slow_success):
                 probe.target("https://probe.example/", log)
             self.assertAlmostEqual(clock[0], 103.6)
 
             clock[0] = 110
-            with patch.object(health.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "204 15010", "")) as run:
+            with patch.object(health.subprocess, "run", side_effect=success) as run:
                 probe.target("https://probe.example/", log)
             argv = run.call_args.args[0]
             self.assertEqual(float(argv[argv.index("--max-time") + 1]), 2)
@@ -1522,9 +1671,9 @@ class CoreRoutesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             owner = root / 'owner'
-            def command(settings, tool, *arguments):
-                if 'show' in arguments:
-                    return subprocess.CompletedProcess(arguments, 0, '[]', '')
+            def command(settings, tool, *arguments, **kwargs):
+                if '-batch' in arguments:
+                    return subprocess.CompletedProcess(arguments, 0, '[]\n' * len(kwargs['input'].splitlines()), '')
                 self.assertEqual(json.loads(owner.read_text()), [self.settings])
                 raise subprocess.CalledProcessError(1, arguments)
             with patch.object(network, 'ROUTES_OWNER', owner), \
@@ -1535,6 +1684,39 @@ class CoreRoutesTests(unittest.TestCase):
                     network.reconcile_routes(dict(self.settings, tun=True), True)
                 network.reconcile_routes(dict(self.settings, tun=True), False)
             self.assertFalse(owner.exists())
+
+    def test_host_reconciliation_reads_one_batch_per_family_and_checks_fresh_overlap(self):
+        network = self.network
+        settings = dict(self.settings, tun=True, subnet4='10.255.253.0/30', subnet6='fd46:6c66:636f::/64')
+        addresses = {4: [], 6: []}
+        reads = []
+
+        def command(settings, tool, *args, **kwargs):
+            self.assertEqual(args[-2:], ('-batch', '-'))
+            family = int(args[2][-1])
+            self.assertEqual(kwargs['input'].splitlines(), ['route show table all', 'rule show', 'address show'])
+            reads.append(family)
+            values = ([route for route, _ in network.route_specs(settings, family)], self.rows(settings), addresses[family])
+            return subprocess.CompletedProcess(args, 0, '\n'.join(map(json.dumps, values)), '')
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            owner = root / 'owner'
+            owner.write_text(json.dumps([self.settings]))
+            with patch.object(network, 'ROUTES_OWNER', owner), \
+                    patch.object(network, 'TOPOLOGY_OWNER', root / 'topology'), \
+                    patch.object(network.Path, 'exists', return_value=True), \
+                    patch.object(network, 'module', return_value=self.rpdb), patch.object(network, 'run', command):
+                network.reconcile_routes(settings, True)
+                self.assertEqual(reads, [4, 6])
+                addresses[6].append({'ifname': 'ens1', 'addr_info': [
+                    {'local': 'fd46:6c66:636f::1', 'prefixlen': 64}]})
+                with self.assertRaisesRegex(ValueError, 'overlaps an existing interface address'):
+                    network.reconcile_routes(settings, True)
+                self.assertEqual(reads, [4, 6, 4, 6])
+        with patch.object(network, 'run', return_value=subprocess.CompletedProcess([], 0, '[]', '')):
+            with self.assertRaisesRegex(ValueError, 'incomplete IPv4 host routing observation'):
+                network.host_route_snapshot(settings, 4, addresses=True)
 
     def test_wireguard_cleanup_skips_a_foreign_only_collision(self):
         tunnel = module('ip_tunnel')
@@ -1928,6 +2110,31 @@ class DNSPolicyTests(unittest.TestCase):
         self.assertEqual(dns_policy.domains(["~.", "bad/domain", "~corp.example"]), ["corp.example"])
         settings["split_profiles"] = []
         self.assertEqual(dns_policy.split_dns(settings, run=run)['entries'], [])
+
+    def test_declared_suffixes_own_their_resolver_and_do_not_inherit_ordinary_split(self):
+        settings = {"nmcli": "nmcli", "wireless": "wlo1", "split_profiles": ["approved"],
+                    "split_cidrs": ["10.0.0.0/8", "fc00::/7"],
+                    "private_split": {"private.corp.example": {"profileUuid": "approved", "resolver": "fd00::53"},
+                                      "wrong.corp.example": {"profileUuid": "other", "resolver": "10.1.2.53"},
+                                      "absent.corp.example": {"profileUuid": "approved", "resolver": "10.1.2.54"},
+                                      "invalid.corp.example": {"profileUuid": "approved", "resolver": ":::53"}}}
+        output = "10.1.2.53\nfd00::53\ncorp.example,private.corp.example,child.private.corp.example,invalid.corp.example\n"
+        def run(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 0, output, "")
+        split = dns_policy.split_dns(settings, run=run, context=lambda: self.context, clock=lambda: 100)
+        self.assertEqual({entry['domain'] for entry in split['entries']}, {'corp.example'})
+        private = [{'domain': 'private.corp.example', 'server': 'fd00::53'}]
+        self.assertEqual(split['private_entries'], private)
+        rules = dict(mode="proxy", routing_requested="rules", routing_applied="rules", routing_phase="ready")
+        for policy, stamp, expected in (
+                (dict(mode="direct"), 101, private), (rules, 101, private), (rules, 220, []),
+                (dict(rules, routing_requested="proxy-only"), 101, []), (dict(mode="blocked"), 101, [])):
+            self.assertEqual(dns_policy.private_entries(split, settings['private_split'], self.context,
+                                                       policy, stamp, False), expected)
+        policy = dict(rules, policy_version=10)
+        request = dict(policy_version=10, monotonic_seconds=101, split=dict(split, entries=[]))
+        self.assertIn('dns_split6 { "wlo1" . fd00::53 timeout 119s }',
+                      dns_policy.transaction(request, policy, 101, self.context, private=private))
 
     def test_split_expiry_and_all_connection_identity_fields(self):
         split = {'entries': [{'domain': 'corp.example', 'server': '10.1.2.53'}],
@@ -2397,6 +2604,38 @@ class RulesTests(unittest.TestCase):
         actual["nftables"].append({"table": {"family": "inet", "name": "lf_bootstrap"}})
         with self.assertRaises(ValueError): rules.compare(expected, actual, static=True)
 
+    def test_window_shares_static_definitions_and_checks_each_live_lease(self):
+        direct = policy_document()
+        proxy = copy.deepcopy(direct)
+        blocked = copy.deepcopy(direct)
+        proxy["nftables"] += [{"table": {"family": "ip", "name": "lf_proxymode_nat"}},
+                              {"rule": {"family": "ip", "table": "lf_proxymode_nat", "chain": "output",
+                                        "expr": [{"redirect": {"port": 33333}}]}}]
+        blocked["nftables"].append({"rule": {"family": "inet", "table": "lf_filter", "chain": "lf_blocked_guard",
+                                             "expr": [{"drop": None}]}})
+        lease = {"family": "inet", "table": "lf_filter", "name": "b_authorization", "type": "nf_proto",
+                 "timeout": 60000}
+        for document in (direct, proxy, blocked):
+            document["nftables"].append({"set": lease})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for mode, document in (("direct", direct), ("proxy", proxy), ("blocked", blocked)):
+                (root / (mode + ".json")).write_text(json.dumps(document))
+            expected = rules.prepare_window(root)
+        self.assertNotIn("static", expected["proxy"])
+        self.assertNotIn("static", expected["blocked"])
+        proxy = copy.deepcopy(proxy)
+        proxy["nftables"][-1]["set"]["elem"] = [
+            {"elem": {"val": "ipv4", "timeout": 60000, "expires": 600}}]
+        with patch.object(rules, "policy", wraps=rules.policy) as normalize:
+            self.assertEqual(rules.window_matches(expected, proxy, 33333), ["proxy", "static", "active"])
+            normalize.assert_called_once_with(proxy)
+        self.assertEqual(rules.window_matches(expected, blocked, 33333), ["blocked", "static", "active"])
+        self.assertEqual(rules.window_matches(expected, direct, 33333), ["direct", "static"])
+        proxy["nftables"][-1]["set"]["elem"][0]["elem"]["expires"] = 60001
+        with self.assertRaisesRegex(ValueError, "unbounded authorization lease"):
+            rules.window_matches(expected, proxy, 33333)
+
 
 class SupervisorTests(unittest.TestCase):
     def test_pending_fetch_runs_scheduler_only_after_unlocking_policy(self):
@@ -2742,27 +2981,39 @@ if sync_pass; then exit 1; fi
     def test_new_snapshot_window_observes_external_drift(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
-            (directory / "proxy.json").write_text("valid\n")
+            (directory / "window.json").write_text("valid\n")
             (directory / "live").write_text("valid\n")
             nft = directory / "nft"
-            nft.write_text('#!/bin/sh\necho read >> "$READS"\ncat "$LIVE"\n')
+            nft.write_text('#!/bin/sh\nif [ "$1" = -f ]; then cat "$2" > "$LIVE"; exit 1; fi\n'
+                           'echo read >> "$READS"\ncat "$LIVE"\n')
             nft.chmod(0o700)
             check = directory / "check"
-            check.write_text('#!/bin/sh\ncmp -s "$2" "$3"\n')
+            check.write_text('#!/bin/sh\necho normalized >> "$CHECKS"\n'
+                             'if cmp -s "$2" "$3"; then echo "proxy static active"; fi\n')
             check.chmod(0o700)
             forget = next(line.strip() for line in SOURCE.splitlines() if line.strip().startswith("forget_snapshot()"))
             take = shell_function("take_snapshot").replace("/run/proxy-mode", str(directory))
             snapshot_helper = ROOT / "system/config/network/firewall/rules-snapshot.sh"
+            commit = re.sub(r"\$\{if config\.my\.proxy\.runtimeRouting[^\n]+(?= \|\| rc)", '$NFT -f "$2"',
+                            shell_function("commit_rules"))
             script = f'''export READS={str(directory / 'reads')!r} LIVE={str(directory / 'live')!r}
+export CHECKS={str(directory / 'checks')!r}
 NFT={str(nft)!r}; RULE_CHECK={str(check)!r}; EXPECTED={str(directory)!r}; SNAPSHOT=""
+GOST_REDIRECT=33333
 source {str(snapshot_helper)!r}
 snapshot_ok=0
-''' + "\n".join((forget, take, shell_function("matches"))) + '''
+''' + "\n".join((forget, take, shell_function("snapshot_has"), shell_function("matches"), commit)) + '''
 matches proxy || exit 1
+snapshot_has static || exit 2
+snapshot_has active || exit 3
+[ "$(wc -l < "$READS")" = 1 ] && [ "$(wc -l < "$CHECKS")" = 1 ] || exit 4
 echo drifted > "$LIVE"
 forget_snapshot
 if matches proxy; then exit 1; fi
-[ "$(wc -l < "$READS")" = 2 ]
+echo valid > repair
+if commit_rules proxy repair; then exit 5; fi
+matches proxy || exit 6
+[ "$(wc -l < "$READS")" = 3 ] && [ "$(wc -l < "$CHECKS")" = 3 ]
 '''
             self.run_shell(script, directory)
 

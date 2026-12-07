@@ -2,6 +2,7 @@
 """Run component checks against recorded or frozen inputs and archive evidence."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
@@ -16,9 +17,11 @@ import time
 INPUT_DIRS = ("home", "system", "tests", "overlays", "scripts", "maintenance", "local-data")
 INPUT_FILES = ("flake.nix", "flake.lock", ".sops.yaml")
 EPHEMERAL_DIRS = {"__pycache__", ".direnv", ".git"}
-EPHEMERAL_NAMES = {"result", ".DS_Store"}
+EPHEMERAL_NAMES = {"result", ".DS_Store", ".dns-blocklist.lock"}
 EPHEMERAL_SUFFIXES = (".pyc", ".pyo", ".swp", "~", ".bak")
 CHECK_SYSTEM = "x86_64-linux"
+LIGHT_CHECKS = frozenset(("proxy-regressions", "proxy-routing", "proxy-control",
+                         "proxy-source", "proxy-refresh", "proxy-validation-tools"))
 
 
 def sha256_bytes(data):
@@ -33,10 +36,11 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def capture(args, cwd):
+def capture(args, cwd, timeout=None):
     try:
-        result = subprocess.run(args, cwd=cwd, text=True, capture_output=True, check=False)
-    except OSError:
+        result = subprocess.run(args, cwd=cwd, text=True, capture_output=True, check=False,
+                                timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
         return None
     return result.stdout.strip() if result.returncode == 0 else None
 
@@ -121,7 +125,11 @@ def collect_inputs(root):
     untracked = sorted(entry["path"] for entry in entries
                        if entry["type"] != "missing" and entry["path"] not in tracked)
     lock = root / "flake.lock"
-    lock_hash = sha256_file(lock) if lock.is_file() else None
+    lock_data = lock.read_bytes() if lock.is_file() else None
+    lock_hash = sha256_bytes(lock_data) if lock_data is not None else None
+    lock_entry = next(entry for entry in entries if entry["path"] == "flake.lock")
+    if lock_entry["type"] == "file" and lock_entry["sha256"] != lock_hash:
+        raise RuntimeError("flake.lock changed while recording the inputs")
     diff_hash = sha256_bytes(diff)
     input_hash = sha256_bytes("\0".join([
         commit or "", diff_hash, manifest_hash, lock_hash or "",
@@ -134,6 +142,8 @@ def collect_inputs(root):
         "input_sha256": input_hash,
         "untracked_build_inputs": untracked,
         "files": entries,
+        "diff": diff,
+        "lock_data": lock_data,
     }
 
 
@@ -154,10 +164,10 @@ def frozen_identity(root):
 
 def export_frozen(root, inputs, destination):
     """Materialize the recorded input as HEAD + diff + untracked build inputs."""
-    archive = git_output(root, "archive", "--format=tar", "HEAD")
+    archive = git_output(root, "archive", "--format=tar", inputs["commit"])
     subprocess.run(["tar", "-xf", "-", "-C", str(destination)],
                    input=archive, check=True)
-    diff = git_output(root, "diff", "HEAD", "--binary")
+    diff = inputs["diff"]
     if diff:
         result = subprocess.run(
             ["git", "apply", "--binary", "--whitespace=nowarn", "-"],
@@ -165,11 +175,10 @@ def export_frozen(root, inputs, destination):
         if result.returncode != 0:
             raise RuntimeError("git apply failed: "
                                + result.stderr.decode("utf-8", "replace").strip())
-    tracked = {name for name in git_output(root, "ls-files", "-z")
-               .decode("utf-8", "surrogateescape").split("\0") if name}
+    untracked = set(inputs["untracked_build_inputs"])
     for entry in inputs["files"]:
         rel = entry["path"]
-        if entry["type"] == "missing" or rel in tracked:
+        if rel not in untracked:
             continue
         source = root / rel
         target = destination / rel
@@ -202,30 +211,130 @@ def write_json(path, data):
     write_private(path, (json.dumps(data, indent=2) + "\n").encode())
 
 
-def check_metadata(root, check, offline):
-    expression = ".#checks.%s.%s" % (CHECK_SYSTEM, check)
-    raw = capture(["nix", "eval", *offline, "--no-write-lock-file", "--json",
-                   expression, "--apply",
-                   "d: { drv = d.drvPath; out = d.outPath; }"], root)
-    if not raw:
-        return {}
+def evaluate_checks(root, checks, offline, timeout, *, strict=False):
+    names = " ".join(json.dumps(name, ensure_ascii=False).replace("${", r"\${") for name in checks)
+    value = "metadata" if strict else "if builtins.hasAttr name checks && attempt.success then attempt.value else null"
+    expression = """checks: builtins.listToAttrs (map (name:
+      let
+        check = checks.${name};
+        defaults = check.meta.outputsToInstall or [];
+        outputs = if check.outputSpecified or false then [ check.outputName ]
+          else if defaults == [] then [ "out" ] else defaults;
+        metadata = {
+          inherit outputs;
+          derivation = check.drvPath;
+          output_path = check.outPath;
+          output_paths = map (output: check.${output}.outPath) outputs;
+        };
+        attempt = builtins.tryEval (builtins.deepSeq metadata metadata);
+      in {
+        inherit name;
+        value = """ + value + """;
+      }) [ """ + names + " ])"
     try:
-        info = json.loads(raw)
+        result = subprocess.run(["nix", "eval", *offline, "--no-write-lock-file", "--json",
+                                 f".#checks.{CHECK_SYSTEM}", "--apply", expression],
+                                cwd=root, text=True, capture_output=True, check=False, timeout=timeout)
+    except OSError as error:
+        return None, str(error)
+    except subprocess.TimeoutExpired:
+        return None, "check evaluation timed out"
+    if result.returncode:
+        return {}, result.stderr or f"nix eval exited with {result.returncode}"
+    try:
+        metadata = json.loads(result.stdout)
     except json.JSONDecodeError:
-        return {}
-    output = info.get("out")
-    valid = None
-    if output:
+        return None, "nix eval returned invalid JSON"
+    if not isinstance(metadata, dict):
+        return None, "nix eval returned invalid check metadata"
+    for value in metadata.values():
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            return None, "nix eval returned invalid check metadata"
+        outputs = value.get("outputs")
+        paths = value.get("output_paths")
+        if (not isinstance(value.get("derivation"), str) or not isinstance(value.get("output_path"), str)
+                or not isinstance(outputs, list) or not outputs or not isinstance(paths, list)
+                or len(outputs) != len(paths) or not all(isinstance(item, str) and item for item in outputs + paths)):
+            return None, "nix eval returned invalid check metadata"
+    return metadata, ""
+
+
+def check_metadata(root, checks, offline, timeout):
+    selected, error = evaluate_checks(root, checks, offline, timeout)
+    if selected is None:
+        return {}, dict.fromkeys(checks, error)
+    errors = {}
+    for check in checks:
+        if selected.get(check) is not None:
+            continue
+        # An evaluation error in one check should preserve the others and its log.
+        result, detail = evaluate_checks(root, [check], offline, timeout, strict=True)
+        if result and check in result:
+            selected[check] = result[check]
+        else:
+            errors[check] = detail or error or "check evaluation failed"
+    metadata = {name: value for name, value in selected.items() if value is not None}
+    paths = sorted({path for value in metadata.values() for path in value["output_paths"]})
+    invalid = (capture(["nix-store", "--check-validity", "--print-invalid", *paths], root, timeout)
+               if paths else None)
+    unknown = set(invalid.splitlines()) if invalid is not None else set()
+    for value in metadata.values():
+        value["output_was_valid_before"] = None if invalid is None else unknown.isdisjoint(value["output_paths"])
+    return metadata, errors
+
+
+def light_workers(meminfo=Path("/proc/meminfo")):
+    try:
+        cpus = len(os.sched_getaffinity(0))
+        available = next(int(line.split()[1]) for line in meminfo.read_text().splitlines()
+                         if line.startswith("MemAvailable:"))
+    except (OSError, ValueError, StopIteration):
+        return 1
+    # Leave room for the desktop and for cold dependencies of the small checks.
+    return 2 if cpus >= 2 and available >= 4 * 1024 ** 2 else 1
+
+
+def build_check(root, archive, name, metadata, evaluation_error, offline, timeout, cores):
+    log_path = archive / (name + ".log")
+    if metadata is None:
+        write_private(log_path, (evaluation_error + "\n").encode())
+        return {"status": "failed", "error": "evaluation-failed", "build_kind": "unknown"}
+    record = {key: value for key, value in metadata.items() if key != "outputs"}
+    start = time.monotonic()
+    target = metadata["derivation"] + "^" + ",".join(metadata["outputs"])
+    print("Checking " + name, flush=True)
+    with log_path.open("wb") as log:
         try:
-            valid = subprocess.run(["nix", "path-info", output], cwd=root,
-                                   capture_output=True, check=False).returncode == 0
-        except OSError:
-            valid = None
-    return {
-        "derivation": info.get("drv"),
-        "output_path": output,
-        "output_was_valid_before": valid,
-    }
+            result = subprocess.run(["nix", "build", "-L", *offline, "--no-write-lock-file",
+                                     "--no-link", "--json", "--max-jobs", "1", "--cores", str(cores), target],
+                                    cwd=root, stdout=subprocess.PIPE, stderr=log, timeout=timeout, check=False)
+            record["exit_code"] = result.returncode
+            record["status"] = "passed" if result.returncode == 0 else "failed"
+            if result.returncode == 0:
+                outputs = json.loads(result.stdout)
+                if (not isinstance(outputs, list) or len(outputs) != 1 or not isinstance(outputs[0], dict)
+                        or outputs[0].get("drvPath") != metadata["derivation"]
+                        or not isinstance(outputs[0].get("outputs"), dict)
+                        or not set(metadata["outputs"]) <= outputs[0]["outputs"].keys()):
+                    record.update(status="failed", error="build-output-differs")
+                else:
+                    record["outputs"] = outputs
+        except FileNotFoundError:
+            record.update(status="environment-unavailable", error="nix-missing")
+        except subprocess.TimeoutExpired:
+            record.update(status="failed", error="timeout")
+        except json.JSONDecodeError:
+            record.update(status="failed", error="invalid-build-output")
+    record["seconds"] = round(time.monotonic() - start, 3)
+    if metadata["output_was_valid_before"] is True:
+        record["build_kind"] = "already-valid"
+    elif record["status"] == "passed":
+        record["build_kind"] = "built"
+    else:
+        record["build_kind"] = "unknown"
+    return record
 
 
 def runtime_verification(runtime=Path("/run"), proc=Path("/proc"), maximum=330):
@@ -302,16 +411,15 @@ def main():
         **input_view(inputs),
         "untracked_build_inputs": inputs["untracked_build_inputs"],
         "untracked_build_inputs_accepted": bool(args.allow_untracked),
-        "frozen": bool(args.frozen),
+        "frozen": bool(args.frozen or (args.allow_untracked and inputs["untracked_build_inputs"])),
         "host_kernel": capture(["uname", "-r"], root),
         "nix": capture(["nix", "--version"], root),
         "components": selected,
         "checks": [{"name": name, "status": "not-run"} for name in checks],
         "input_changed": False,
     }
-    lock = root / "flake.lock"
-    if lock.is_file():
-        write_private(archive / "flake.lock", lock.read_bytes())
+    if inputs["lock_data"] is not None:
+        write_private(archive / "flake.lock", inputs["lock_data"])
     write_json(results_path, manifest)
 
     if inputs["untracked_build_inputs"] and not args.allow_untracked:
@@ -328,7 +436,7 @@ def main():
 
     frozen_dir = None
     run_root = root
-    if args.frozen:
+    if manifest["frozen"]:
         frozen_root = Path(tempfile.mkdtemp(prefix="nixos-lf-frozen-"))
         frozen_root.chmod(0o700)
         try:
@@ -341,8 +449,9 @@ def main():
             return 2
         frozen_dir = frozen_root
         run_root = frozen_root
-        manifest["frozen_input"] = frozen_identity(frozen_root)
-        baseline_identity = frozen_identity(frozen_root)
+        baseline_identity = {"kind": "frozen", "manifest_sha256": inputs["manifest_sha256"],
+                             "input_sha256": inputs["manifest_sha256"]}
+        manifest["frozen_input"] = baseline_identity
     else:
         baseline_identity = live_identity(inputs)
 
@@ -354,7 +463,7 @@ def main():
                      "mihomo = c.my.proxy.managedCore.version; "
                      "gost = c.my.proxy.gostPackage.version; "
                      "unbound = c.services.unbound.package.version; }"],
-        run_root)
+        run_root, args.timeout)
     try:
         manifest["packages"] = json.loads(packages) if packages else {"status": "unavailable"}
     except json.JSONDecodeError:
@@ -363,62 +472,53 @@ def main():
 
     failure = None
     try:
-        for record in manifest["checks"]:
-            check = record["name"]
-            print("Checking " + check, flush=True)
-            before = (frozen_identity(run_root) if frozen_dir
-                      else live_identity(collect_inputs(root)))
-            record["input_before_sha256"] = before["input_sha256"]
-            if before != baseline_identity:
-                record.update(status="input-changed",
-                              error="input changed before the check")
-                manifest["input_changed"] = True
+        def identity():
+            return frozen_identity(run_root) if frozen_dir else live_identity(collect_inputs(root))
+
+        evaluation_start = time.monotonic()
+        metadata, errors = check_metadata(run_root, checks, offline, args.timeout)
+        observed = identity()
+        manifest["evaluation_seconds"] = round(time.monotonic() - evaluation_start, 3)
+        if observed != baseline_identity:
+            manifest.update(status="input-changed", input_changed=True,
+                            error="input changed during evaluation")
+        else:
+            manifest["input_binding"] = "evaluated-derivations"
+            records = manifest["checks"]
+            light = [record for record in records if record["name"] in LIGHT_CHECKS]
+            workers = min(light_workers(), len(light))
+            manifest["light_workers"] = max(1, workers)
+
+            def build(record, cores):
+                check = record["name"]
+                return build_check(run_root, archive, check, metadata.get(check), errors.get(check, ""),
+                                   offline, args.timeout, cores)
+
+            def publish(record, result):
+                record.update(result, input_before_sha256=observed["input_sha256"],
+                              build_input_sha256=observed["input_sha256"])
                 write_json(results_path, manifest)
-                break
 
-            metadata = check_metadata(run_root, check, offline)
-            record.update(metadata)
-            start = time.monotonic()
-            with (archive / (check + ".log")).open("wb") as log:
-                try:
-                    result = subprocess.run(
-                        ["nix", "build", "-L", *offline, "--no-write-lock-file",
-                         "--no-link", "--json",
-                         ".#checks.%s.%s" % (CHECK_SYSTEM, check)],
-                        cwd=run_root, stdout=subprocess.PIPE, stderr=log,
-                        timeout=args.timeout, check=False)
-                    record["exit_code"] = result.returncode
-                    record["status"] = "passed" if result.returncode == 0 else "failed"
-                    if result.returncode == 0:
-                        record["outputs"] = json.loads(result.stdout) if result.stdout else []
-                except FileNotFoundError:
-                    record.update(status="environment-unavailable", error="nix-missing")
-                except subprocess.TimeoutExpired:
-                    record.update(status="failed", error="timeout")
-            record["seconds"] = round(time.monotonic() - start, 3)
-            if metadata.get("output_was_valid_before") is True:
-                record["build_kind"] = "already-valid"
-            elif record.get("exit_code") == 0:
-                record["build_kind"] = "built"
-            else:
-                record["build_kind"] = "unknown"
+            if workers > 1:
+                with ThreadPoolExecutor(max_workers=workers) as executor:
+                    jobs = {executor.submit(build, record, 1): record for record in light}
+                    for job in as_completed(jobs):
+                        publish(jobs[job], job.result())
+                records = [record for record in records if record["name"] not in LIGHT_CHECKS]
+            for record in records:
+                publish(record, build(record, 2))
 
-            after = (frozen_identity(run_root) if frozen_dir
-                     else live_identity(collect_inputs(root)))
-            record["input_after_sha256"] = after["input_sha256"]
-            if after != baseline_identity or after != before:
-                record.update(status="input-changed",
-                              error="input changed during the check")
-                manifest["input_changed"] = True
-                write_json(results_path, manifest)
-                break
-            write_json(results_path, manifest)
-
-        final = (frozen_identity(run_root) if frozen_dir
-                 else live_identity(collect_inputs(root)))
+        final = identity()
         manifest["final_input_sha256"] = final["input_sha256"]
         if final != baseline_identity:
-            manifest["input_changed"] = True
+            manifest.update(status="input-changed", input_changed=True)
+        for record in manifest["checks"]:
+            if record["status"] == "not-run":
+                continue
+            record["input_after_sha256"] = final["input_sha256"]
+            if manifest["input_changed"]:
+                record.update(build_status=record["status"], status="input-changed",
+                              error="input changed during the check batch")
         if frozen_dir:
             try:
                 source_after = collect_inputs(root)

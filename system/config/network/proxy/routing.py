@@ -470,22 +470,28 @@ def firewall(settings, mode):
     return result + ' counter drop\n}\n}\n' + guard_firewall()
 
 
-def table_view(settings, document, table='lf_routing'):
+def table_views(settings, document, names=tuple(FIREWALL_TABLES.values()), *, require_guard=False):
     normalizer = module(settings['rules_tool'], 'routing_rules')
-    objects, rules, elements = {}, {}, {}
+    tables = {name: dict(objects={}, rules={}) for name in names}
+    elements = {}
+    guard_present = False
     for entry in normalizer.unwrap(document).get('nftables', []):
         if len(entry) != 1:
             raise ValueError('invalid routing firewall observation')
         kind, item = next(iter(entry.items()))
         if kind not in ('table', 'chain', 'set', 'rule', 'element') or not isinstance(item, dict):
             continue
-        if item.get('family') != 'inet' or (item.get('table') if kind != 'table' else item.get('name')) != table:
+        table = item.get('table') if kind != 'table' else item.get('name')
+        if item.get('family') != 'inet' or table not in tables:
             continue
+        if kind == 'table' and table == GUARD_TABLE:
+            guard_present = True
         if table == GUARD_TABLE and not normalizer.routing_guard_entry(kind, item):
             continue
         value = normalizer.normalize(item)
+        view = tables[table]
         if kind == 'rule':
-            rules.setdefault(item['chain'], []).append(value)
+            view['rules'].setdefault(item['chain'], []).append(value)
         elif kind == 'element':
             entries = value['elem']
             if isinstance(entries, dict) and set(entries) == {'set'}:
@@ -494,27 +500,31 @@ def table_view(settings, document, table='lf_routing'):
                 raise ValueError('invalid routing set event')
             elements.setdefault(item['name'], []).extend(entries)
         else:
-            objects[kind + ':' + item.get('name', '')] = value
+            view['objects'][kind + ':' + item.get('name', '')] = value
     # nft echo can publish set elements separately and uses numeric protocols;
     # a live listing embeds the elements in the set and prints protocol names.
+    objects = tables.get('lf_routing', {}).get('objects', {})
     for name in ('nodes4', 'nodes6'):
         value = objects.get('set:' + name)
-        if value is None:
-            if name in elements:
-                raise ValueError('routing elements have no declared set')
-            continue
-        entries = value.get('elem', []) + elements.pop(name, [])
-        for entry in entries:
-            parts = entry.get('concat') if isinstance(entry, dict) else None
-            if not isinstance(parts, list) or len(parts) != 3:
-                raise ValueError('invalid routing node tuple')
-            parts[1] = normalizer.canonical_proto(parts[1])
-        value['elem'] = sorted(entries, key=lambda item: json.dumps(item, sort_keys=True))
+        if value is not None:
+            entries = value.get('elem', []) + elements.pop(name, [])
+            for entry in entries:
+                parts = entry.get('concat') if isinstance(entry, dict) else None
+                if not isinstance(parts, list) or len(parts) != 3:
+                    raise ValueError('invalid routing node tuple')
+                parts[1] = normalizer.canonical_proto(parts[1])
+            value['elem'] = sorted(entries, key=lambda item: json.dumps(item, sort_keys=True))
     if elements:
         raise ValueError('undeclared routing elements')
-    if table != GUARD_TABLE and 'table:' + table not in objects:
+    if 'lf_routing' in tables and 'table:lf_routing' not in objects:
         raise ValueError('routing firewall is absent')
-    return dict(objects=objects, rules=rules)
+    if require_guard and not guard_present:
+        raise ValueError('routing guard table is absent')
+    return tables
+
+
+def table_view(settings, document, table='lf_routing'):
+    return table_views(settings, document, (table,))[table]
 
 
 def nft(settings, *args, reference=False, **kwargs):
@@ -523,38 +533,42 @@ def nft(settings, *args, reference=False, **kwargs):
                           timeout=5, check=True, **kwargs)
 
 
-def live_table(settings, table):
-    return table_view(settings, json.loads(nft(settings, '-j', 'list', 'table', 'inet', table).stdout), table)
+def nft_snapshot(settings):
+    return json.loads(nft(settings, '-j', 'list', 'ruleset').stdout)
 
 
-def check(settings, mode):
+def check(settings, mode, observation=None):
+    check_script(settings, firewall(settings, mode), observation)
+
+
+def check_script(settings, script, observation=None):
     expected = read(safe_file(Path(settings['state']) / 'routing-firewall.json', private=True))
-    if expected.get('sha256') != sha(firewall(settings, mode).encode()):
+    if expected.get('sha256') != sha(script.encode()):
         raise ValueError('routing firewall belongs to another policy or snapshot')
-    check_tables(settings, expected)
+    check_tables(settings, expected, observation)
 
 
-def check_tables(settings, expected):
+def check_tables(settings, expected, observation=None):
+    views = table_views(settings, nft_snapshot(settings) if observation is None else observation, require_guard=True)
     for key, table in FIREWALL_TABLES.items():
-        if live_table(settings, table) != expected[key]:
+        if views[table] != expected[key]:
             raise ValueError('routing firewall differs from the declared transport boundary')
 
 
-def commit(settings, mode, prefix=''):
-    script = firewall(settings, mode)
+def commit(settings, mode, prefix='', observation=None):
+    commit_script(settings, firewall(settings, mode), prefix, observation)
+
+
+def commit_script(settings, script, prefix, observation):
     # Compile the reference against an empty userspace kernel. Echoing a live
     # mode change can crash nft when the batch flushes populated lease sets.
     reference = nft(settings, '-e', '-j', '-f', '-', reference=True, input=script, env={'LC_ALL': 'C'})
-    expected = json.loads(reference.stdout)
-    tables = {key: table_view(settings, expected, table) for key, table in FIREWALL_TABLES.items()}
+    expected = table_views(settings, json.loads(reference.stdout))
+    tables = {key: expected[table] for key, table in FIREWALL_TABLES.items()}
     # Reset only existing routing guard chains before the main fragment, which
     # may itself recreate the entire guard table on a reload.
-    try:
-        previous = live_table(settings, GUARD_TABLE)['objects']
-    except subprocess.CalledProcessError:
-        if not prefix:
-            raise
-        previous = {}
+    observation = nft_snapshot(settings) if observation is None else observation
+    previous = table_views(settings, observation, (GUARD_TABLE,), require_guard=not prefix)[GUARD_TABLE]['objects']
     reset = ''.join(f'flush chain inet {GUARD_TABLE} {chain["name"]}\n'
                     f'destroy chain inet {GUARD_TABLE} {chain["name"]}\n' for chain in previous.values())
     transaction = reset + (f'{prefix}\n' if prefix else '') + script
@@ -563,13 +577,16 @@ def commit(settings, mode, prefix=''):
     atomic(Path(settings['state']) / 'routing-firewall.json', dict(sha256=sha(script.encode()), **tables), 0o600)
 
 
-def enforce(settings, mode):
+def enforce(settings, mode, observation=None):
+    script = firewall(settings, mode)
+    if observation is None:
+        observation = nft_snapshot(settings)
     try:
-        check(settings, mode)
+        check_script(settings, script, observation)
         return False
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         pass
-    commit(settings, mode)
+    commit_script(settings, script, '', observation)
     return True
 
 
@@ -625,12 +642,14 @@ def main():
         recover(settings)
     elif command == 'applied':
         applied(settings)
-    elif command == 'commit' and len(sys.argv) == 5 and sys.argv[3] in ('direct', 'proxy', 'blocked'):
-        commit(settings, sys.argv[3], Path(sys.argv[4]).read_text())
-    elif command in ('enforce', 'check') and len(sys.argv) == 4 and sys.argv[3] in ('direct', 'proxy', 'blocked'):
+    elif command == 'commit' and len(sys.argv) in (5, 6) and sys.argv[3] in ('direct', 'proxy', 'blocked'):
+        observation = read(safe_file(sys.argv[5], private=True)) if len(sys.argv) == 6 and sys.argv[5] else None
+        commit(settings, sys.argv[3], Path(sys.argv[4]).read_text(), observation)
+    elif command in ('enforce', 'check') and len(sys.argv) in (4, 5) and sys.argv[3] in ('direct', 'proxy', 'blocked'):
+        observation = read(safe_file(sys.argv[4], private=True)) if len(sys.argv) == 5 and sys.argv[4] else None
         if command == 'check':
-            check(settings, sys.argv[3])
-        elif enforce(settings, sys.argv[3]):
+            check(settings, sys.argv[3], observation)
+        elif enforce(settings, sys.argv[3], observation):
             print('repaired')
     elif command == 'same-ready' and len(sys.argv) in (4, 5):
         try:

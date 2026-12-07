@@ -27,6 +27,42 @@ func (d desktopTestDNS) ExchangeContext(ctx context.Context, _ *D.Msg) (*D.Msg, 
 	return nil, ctx.Err()
 }
 
+func TestLFManagedPrivateSplitPrecedesAllResolverPaths(t *testing.T) {
+	policy := map[string]any{
+		"prefixes":                  []string{"10.0.0.0/8"},
+		"proxy-only":                true,
+		"private-split-suffixes":    []string{"corp.example"},
+		"private-split-gateway-uid": 985,
+	}
+	if err := lfguard.Configure(policy); err != nil {
+		t.Fatal(err)
+	}
+	defer lfguard.Configure(nil)
+	request := new(D.Msg).SetQuestion("Service.CORP.example.", D.TypeA)
+	ctx := context.Background()
+	middleware := lfDomainFilter(func(_ *icontext.DNSContext, _ *D.Msg) (*D.Msg, error) {
+		t.Fatal("matched private question reached the public middleware")
+		return nil, nil
+	}, true)
+	resolver := &Resolver{ipv6: true}
+	raw := &lfTransportService{}
+	reply, err := middleware(icontext.NewDNSContext(ctx), request)
+	for i, check := range []func() (*D.Msg, error){
+		func() (*D.Msg, error) { return reply, err },
+		func() (*D.Msg, error) { return resolver.ExchangeContext(ctx, request) },
+		func() (*D.Msg, error) { return raw.ServeMsg(ctx, request) },
+		func() (*D.Msg, error) { return lfguard.ValidateDNS(ctx, request) },
+	} {
+		result, err := check()
+		if err != nil || result == nil || result.Rcode != D.RcodeRefused {
+			t.Fatalf("path %d did not locally deny private DNS: %v %v", i, result, err)
+		}
+	}
+	if _, matched := lfguard.ExchangePrivateSplit(ctx, new(D.Msg).SetQuestion("notcorp.example.", D.TypeA)); matched {
+		t.Fatal("a sibling public name was captured by the private suffix")
+	}
+}
+
 func TestLFManagedDesktopDNSDoesNotDetachOnCancellation(t *testing.T) {
 	client := desktopTestDNS{make(chan struct{}, 4), make(chan struct{}, 4)}
 	resolver := NewResolverFromClient(client)

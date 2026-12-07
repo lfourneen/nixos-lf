@@ -77,6 +77,38 @@ class ComparisonTests(unittest.TestCase):
             before='old.example', after='new.example')])
         self.assertEqual({str(p): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}, before)
 
+    def test_grant_reports_peer_rotation_without_credentials(self):
+        audit_spec = importlib.util.spec_from_file_location('grant_audit', os.environ['SOURCE_AUDIT'])
+        audit = importlib.util.module_from_spec(audit_spec)
+        audit_spec.loader.exec_module(audit)
+        stage_settings = Path(self.settings['stageSettings'])
+        stage_settings.write_text(json.dumps(json.loads(stage_settings.read_text()) | {'audit_tool': 'audit'}))
+        candidate = json.loads(json.dumps(self.before))
+        pin = 'a' * 64
+        peer = 'vless:tls-leaf:' + pin
+        node = candidate['proxies'][0]
+        node.update(tls=True, fingerprint=pin, uuid='changed-secret')
+        candidate['lf-private-targets'] = {'remote-target-grants': [
+            {'proxy': 'Fixture', 'network': 'tcp', 'binding': {'source': 'one', 'peer': peer}}]}
+        previous_module = r.module
+        with patch.object(r, 'module', side_effect=lambda name, path: audit if name == 'review_audit'
+                          else previous_module(name, path)):
+            for server in ('9.9.9.9', '2606:4700:4700::1111'):
+                node['server'] = server
+                (self.candidate / 'mihomo.yaml').write_text(json.dumps(candidate))
+                report = self.compare()
+                grant = report['remote_target_grants'][0]
+                self.assertEqual((grant['status'], grant['candidate_peer']), ('configured peer matches', peer))
+                self.assertNotIn('changed-secret', json.dumps(report))
+            self.assertEqual(r.grant_changes({'audit_tool': 'audit'}, 'other', self.before, candidate)[0]['status'],
+                             'source differs')
+            node['fingerprint'] = 'b' * 64
+            (self.candidate / 'mihomo.yaml').write_text(json.dumps(candidate))
+            self.assertEqual(self.compare()['remote_target_grants'][0]['status'], 'peer differs')
+            node['skip-cert-verify'] = True
+            (self.candidate / 'mihomo.yaml').write_text(json.dumps(candidate))
+            self.assertEqual(self.compare()['remote_target_grants'][0]['status'], 'peer unverifiable')
+
     def test_diagnostics_do_not_attach_another_candidates_audit(self):
         self.record['digest'] = '0' * 64
         (self.state / 'profile-refresh.json').write_text(json.dumps(self.record))
