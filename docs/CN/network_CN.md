@@ -137,15 +137,15 @@ NAT 优先级决定了内核共享 destination-NAT hook 里的查表顺序，soc
 
 **C** 同时会切断已跟踪的宿主应用 TCP/UDP 连接回包，覆盖原生 TUN、fake-IP 和显式 SOCKS UDP：优先级 `-198` 的 output hook 会给尚无标记的普通应用连接打上 conntrack mark `0x4c460001`（受限访客用独立标记，root、核心和 Gost 传输连接排除在外），**C** 的 input 守卫则丢掉带标记的网络和固定代理入口回包。把拦截放在接收侧，能让存活的 SOCKS UDP association 在 **B** 恢复后继续收包。因为接收侧约束依赖这些 conntrack 标记，其他防火墙组件必须保留其含义（conntrack 最高位用来记录送入核心 `veth` 的连接，应用/访客身份检查会屏蔽并保留该位）。已经在 socket 队列里的数据不在此约束范围内，而 loopback IPC、本地 DNS、root/核心恢复和链路维护在 **C** 下照常可用。
 
-[`sourceRecoveryConnmark`](../../system/config/network/firewall/marks.nix)（`0x4c460003`）标识持有有效租约的已登记订阅源恢复连接。恢复 output 链核对下载器或恢复解析器的 UID 与租约地址元组，再设置 conntrack 和数据包两种标记。input 链根据连接的原始元组复查租约，再给回包设置数据包标记。C 守卫、B 租约到期时启用的对应规则和严格运行时路由都要求两种标记同时存在。来源租约到期后，恢复链也会切断已有的带标记连接。
+[`sourceRecoveryConnmark`](../../system/config/network/firewall/marks.nix)（`0x4c460003`）用来标记持有有效租约的已登记订阅源恢复连接：恢复 output 链核对下载器或恢复解析器的 UID 和租约地址元组后，同时打上 conntrack 和 packet 两种标记；input 链则根据原始元组复查租约后再给回包打标记。**C** 守卫、**B** 租约到期时接管的对应规则以及严格运行时路由都要求这两个标记同时在，来源租约一到期，恢复链也会顺带切断已有的带标记连接。
 
-`my.proxy.coreLinkConnmarkBit` 默认是 `0x80000000`。核心链路追加该位时保留连接身份，应用和 socket 访客的守卫使用派生的 `connmarkIdentityMask`（默认 `0x7fffffff`）。配置会拒绝与已分配标记重叠的位。改动该位时应在开机时生效，使所有 conntrack 记录使用同一套分配。
+`my.proxy.coreLinkConnmarkBit` 默认是 `0x80000000`，核心链路追加这个位时不会清掉原来的连接身份，应用和 socket 访客守卫则用派生的 `connmarkIdentityMask`（默认 `0x7fffffff`），配置也会直接拒绝与已分配标记重叠的位。要改这个位的话，请在开机时生效，保证所有 conntrack 记录用同一套位分配。
 
 ### 加载与恢复
 
 [bootstrap.nix](../../system/config/network/firewall/bootstrap.nix) 会在 NetworkManager 或 `dhcpcd` 启动前就装好入站、转发和 DNS 防护，哪怕首次完整装载失败也会留着这道基线。静态规则发生漂移时会触发完整修复——直连意图回到 **A**，代理意图先回 **C** 再跑健康检查，修复失败则报 `unenforced`。在代理意图下，`inet lf_policy_guard` 会逐包检查是否经过了必要的主策略链；只要主表或这些链丢了，哪怕旧 **B** 租约还没到期，新建和已有流量也会立刻被切断。
 
-协调器发布模式变化前会核对已装载的宿主规则，并在启用运行时路由时复查 `lf_routing`。**B** 授权续签失败时，先验证 **C** 规则再报告 `blocked`。若回退失败，则报告 `unenforced`，并请求验证。
+协调器在发布任何模式切换前都会先核对已装载的宿主规则（开启运行时路由时连同 `lf_routing` 一起核对）；要是 **B** 授权续租失败，它会先确认 **C** 规则生效再报 `blocked`，回退也失败的话就报 `unenforced` 并请求重新验证。
 
 协调器和验证器会在仅 root 可进的运行目录里抓取完整 `nftables` 规则集，比对完就删掉快照；桌面诊断只读取公开的模式、验证结论和计数摘要。停掉 `nftables.service` 不会卸掉规则，restart/reload 负责重新协调，千万别跑 `nft flush ruleset`，那会把核心自己的表也一并冲掉。具体验证与恢复操作见[操作与诊断](operations_CN.md)。
 
@@ -153,9 +153,7 @@ NAT 优先级决定了内核共享 destination-NAT hook 里的查表顺序，soc
 
 有线 `ens1` 归 `dhcpcd` 管，NetworkManager 按名称和硬件 MAC 把它排除在外；接口名按永久 MAC 匹配，不受克隆后的线上地址影响。`dhcpcd` 以原生单接口模式运行，把 DHCPv6 监听绑到有线链路本地地址上，让 Wi-Fi 的 DHCPv6 客户端可以同时工作。
 
-Wi-Fi `wlo1` 归 NetworkManager 管，按稳定的 PCI 路径匹配。扫描用随机 MAC，连接默认用 `stable-ssid`，配合持久化的 NetworkManager 状态和 `machine-id`，跨根回滚也能保持这个 MAC 身份不变（profile 显式设置优先于默认值）。按 profile 协调 MAC/DHCP/IPv6 迁移、有线选项、持久状态和重新授权见[链路身份](identity_CN.md)，可信网关、应答范围和链路隔离见 [IPv4 ARP 防护](identity_CN.md#ipv4-arp-防护)。
-
-NetworkManager 在每个 profile 中保存默认路由设置。`ipv4.never-default` 和 `ipv6.never-default` 分别禁止安装对应协议族的默认路由。启用其中一项后，Wi-Fi 仍可关联并取得地址。需要该 profile 作为唯一上行提供 IPv4 和 IPv6 互联网连接时，将两项都设为 `no`。
+Wi-Fi `wlo1` 归 NetworkManager 管，按稳定的 PCI 路径匹配。扫描用随机 MAC，连接默认用 `stable-ssid`，配合持久化的 NetworkManager 状态和 `machine-id`，跨根回滚也能保持这个 MAC 身份不变（profile 显式设置优先于默认值）。另外，NetworkManager 会在每个 profile 里单独存默认路由开关（`ipv4.never-default` 和 `ipv6.never-default`），哪怕开着其中一项，Wi-Fi 依然能连上并拿到地址；如果这个 profile 是唯一上行且需要同时提供 IPv4 和 IPv6 互联网访问，记得把两项都设为 `no`。按 profile 协调 MAC/DHCP/IPv6 迁移、有线选项、持久状态和重新授权见[链路身份](identity_CN.md)，可信网关、应答范围和链路隔离见 [IPv4 ARP 防护](identity_CN.md#ipv4-arp-防护)。
 
 Tailscale 不会自动接受 DNS、子网路由或出口节点，只给当前已认证 tailnet 的 MagicDNS 后缀配条件 DNS 路由。宿主入站默认只放行 Sunshine 串流（TCP 47984/47989/48010 和 UDP 47998/47999/48000/48002/48010），Sunshine 随图形会话启动，管理界面仅本机可访并关闭 UPnP，用法见[远程桌面操作](operations_CN.md#远程桌面)。
 

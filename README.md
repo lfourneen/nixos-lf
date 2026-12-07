@@ -98,7 +98,7 @@ Release branches and the shared `stateVersion` live in [flake.nix](flake.nix). W
 | `firefox-identity` | Open a separate identity profile through the strict inlet |
 | `firefox-portal http://192.168.1.1/` | Open a temporary portal session in direct mode |
 
-**A** provides direct access, **B** requires healthy proxy access, and **C** blocks application traffic while the proxy is unavailable. The local WebUI and CLI share the same actions. Adding or changing a source and restoring direct access require system authentication. Registered subscriptions and accepted snapshots live in an encrypted local volume. See [operations and recovery](docs/operations.md).
+In short, **A** provides direct access, **B** requires a healthy proxy, and **C** blocks application traffic whenever the proxy is unavailable. Both the local WebUI and the CLI share the same backend actions: adding or changing subscription sources and returning to direct access require system authentication, while registered sources and accepted snapshots are stored on the host's encrypted volume (see [operations and recovery](docs/operations.md)).
 
 ## Hermes and secrets
 

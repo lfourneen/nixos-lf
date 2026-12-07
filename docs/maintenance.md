@@ -6,9 +6,9 @@ The network stack carries local patches for Mihomo, `sing-tun`, Gost, and `dnsma
 
 ## Build integration
 
-[flake.lock](../flake.lock) pins the upstream sources: Stable Nixpkgs supplies Gost, `dnsmasq`, Unbound, and Firefox, while Unstable supplies the Mihomo core. The local WebUI and source broker are repository code, not a packaged graphical dependency.
+[flake.lock](../flake.lock) pins the upstream sources: Stable Nixpkgs supplies Gost, `dnsmasq`, Unbound, and Firefox, while Unstable supplies the Mihomo core (the local WebUI and source broker live in this repository rather than an external GUI package).
 
-[managed-core.nix](../system/programs/mihomo/managed-core.nix) builds the managed core, and [package.nix](../system/programs/gost/package.nix) builds the relay. Go patches run during their respective builds. Include new patches and tests in the corresponding fileset.
+[managed-core.nix](../system/programs/mihomo/managed-core.nix) builds the managed core and [package.nix](../system/programs/gost/package.nix) builds the relay, with Go patches applied during their respective build phases—remember to include any new patches or tests in the corresponding fileset so the builder picks them up.
 
 ## Customization inventory
 
@@ -19,7 +19,6 @@ The network stack carries local patches for Mihomo, `sing-tun`, Gost, and `dnsma
 | Mihomo egress / DNS / logs | [target_guard.go](../system/programs/mihomo/mihomo/guard/target_guard.go), `patch_mihomo.py` | Checked/pinned targets, local/remote leaf authorization, optional direct-dial refusal, rule-DNS metadata, actual global-mode route chain, and snapshot-only geodata |
 | Vendored `sing-tun` | [patch_sing_tun.py](../system/programs/mihomo/mihomo/patches/patch_sing_tun.py) | TUN-bound OUTPUT TCP DNAT and guest TPROXY socket preservation |
 | Vendored Gost HTTP handler | [patch_gost.py](../system/programs/gost/patches/patch_gost.py), [gost_http.go](../system/programs/gost/src/gost_http.go) | Bare numeric IPv6 `CONNECT` compatibility with upstream Go HTTP parsing |
-
 | Managed Mihomo | [runtime.nix](../system/programs/mihomo/service/runtime.nix) | Lifecycle, authorized snapshots, and private control |
 | `dnsmasq` | [network.nix](../system/config/network/network.nix), inline `src/forward.c` replacement | Return terminal strict-order UDP `SERVFAIL`/`REFUSED`, including DNSSEC EDE |
 | Firefox package | [firefox.nix](../home/programs/firefox/firefox.nix), [guard.py](../home/programs/firefox/guard.py), [sandbox.py](../home/programs/firefox/sandbox.py), [scope.c](../home/programs/firefox/scope.c) | Immutable policy/AutoConfig/fonts, preflight, outer namespaces, filtered bus, portal identity, and Landlock/seccomp (no Gecko source patch) |
@@ -60,11 +59,9 @@ The patch targets vendored `github.com/go-gost/x/handler/http` inside `pkgs.gost
 
 ## Managed service and local control
 
-The project builds the managed Mihomo package and starts it on demand from `mihomo.service`. The unit stages the authorized snapshot, drops to the fixed core identity and network capabilities, and confirms the controller before startup completes. Keep the core namespace, UID, policy environment, snapshot layout, writable cache, and listener checks aligned when changing the unit.
+The repository builds the managed Mihomo package and starts it on demand via `mihomo.service`, which stages the authorized snapshot, drops to the fixed core UID and network capabilities, and verifies the controller before finishing startup—keep the core namespace, UID, policy environment, snapshot layout, writable cache, and listener checks aligned whenever you touch the unit.
 
-Source candidates are parsed and audited before the running core is replaced. Keep the source revision, accepted baseline, route epoch, and snapshot digest bound through validation, application and rollback. The desktop bridge serves local management requests. The system broker checks the peer identity and authorizes fixed operations. Operations that change source trust, add a recovery lease, or permit direct traffic require separate Polkit authorization.
-
-Reuse `proxy-control-config`, `proxy-source-config`, the routing and refresh checks, and the managed networking VM checks when changing the lifecycle or source pipeline.
+Before swapping the running core, candidates are parsed and audited while keeping source revision, accepted baseline, route epoch, and snapshot digest bound across validation, application, and rollback. The desktop bridge handles local management requests while the system broker checks peer identity and runs fixed operations, prompting via Polkit whenever an action changes source trust, opens a recovery lease, or permits direct traffic. Run `proxy-control-config`, `proxy-source-config`, the routing/refresh checks, and the managed networking VM checks when changing the lifecycle or source pipeline.
 
 ## DNS and browser integration
 

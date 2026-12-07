@@ -36,11 +36,11 @@
 
 Unbound 使用 360 DoT 端点（`101.226.4.6`、`218.30.118.6`、`123.125.81.6`，认证名 `dot.360.cn`）。本地 `validator iterator` 会验证 DNSSEC 并忽略客户端的 CD 请求，初始信任锚由锁定的 `dns-root-data` 写入 `/var/lib/unbound` 下的持久 RFC 5011 状态，启动时不依赖未经认证的初始锚下载（未签名区域仍然保持未签名）。
 
-宿主 Unbound 会在常用记录即将过期时预取。**A** 和 **B** 的应用验证器都会提前请求验证所需的 DNSKEY。两项设置沿用原有加密上游及缓存有效期。
+宿主 Unbound 会在常用记录快过期时提前预取，**A** 和 **B** 的应用验证器也会在验证阶段提前拉取所需的 DNSKEY，两者都沿用现有的加密上游和缓存有效期。
 
 上游返回的私网/CGNAT、访客网段、loopback、未指定、链路本地和 ULA 答案（含 IPv4-mapped 形式）都会被过滤掉，明确的本地数据和窄范围 `private-domain` 仍可正常使用。上游挂掉时，已验证缓存最长可继续服务 900 秒（应答 TTL 设为 30 秒）；split DNS 和明文回退不经过 Unbound。
 
-[dnssec_probe.py](../../system/config/network/dns/dnssec_probe.py) 并行检查本地 DNSSEC 验证和经过证书认证的新建上游 TLS/DNS 连接。本地查询限时 8 秒，每次上游交换限时 5 秒。两项都过才报 `secure`，本地过而传输挂了报 `unavailable`，两个结果分别写进 `/run/dns-upstream/state.json` 和 `/var/lib/dns-upstream/history.log` 的 `dnssec_probe.local` 与 `dnssec_probe.transport`。在 **A** 下，如果认证 DoT 连续两次可达而本地验证器超时或只回无 EDE 的 `SERVFAIL`，后台会重启宿主 Unbound 一次（两次至少间隔一分钟），健康状态仍按当前 DNS 策略判定；手工调用但不指定传输端点时报告 `scope=validation-only`。
+[dnssec_probe.py](../../system/config/network/dns/dnssec_probe.py) 会并行跑两项检查：限时 8 秒的本地 DNSSEC 验证，以及限时 5 秒的经证书认证的新建上游 TLS/DNS 交换。两项都过才报 `secure`，本地过而传输挂了报 `unavailable`，两个结果分别写进 `/run/dns-upstream/state.json` 和 `/var/lib/dns-upstream/history.log` 的 `dnssec_probe.local` 与 `dnssec_probe.transport`。在 **A** 下，如果认证 DoT 连续两次可达而本地验证器超时或只回无 EDE 的 `SERVFAIL`，后台会重启宿主 Unbound 一次（两次至少间隔一分钟），健康状态仍按当前 DNS 策略判定；手工调用但不指定传输端点时报告 `scope=validation-only`。
 
 ### 明文恢复与额度
 

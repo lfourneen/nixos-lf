@@ -6,9 +6,9 @@
 
 ## 构建接入
 
-[flake.lock](../../flake.lock) 固定了上游源码：稳定版 Nixpkgs 提供 Gost、`dnsmasq`、Unbound 和 Firefox，Unstable 提供 Mihomo 核心。本机 WebUI 和来源 broker 属于仓库代码，不再是独立打包的 图形界面依赖。
+[flake.lock](../../flake.lock) 固定了上游源码：稳定版 Nixpkgs 提供 Gost、`dnsmasq`、Unbound 和 Firefox，Unstable 提供 Mihomo 核心，而本机 WebUI 和来源 broker 直接由仓库自身代码提供，不再依赖外部独立打包的图形客户端。
 
-[managed-core.nix](../../system/programs/mihomo/managed-core.nix) 构建受管核心，[package.nix](../../system/programs/gost/package.nix) 构建 relay。Go 补丁在各自构建阶段运行，新增补丁和测试需要纳入相应 fileset。
+[managed-core.nix](../../system/programs/mihomo/managed-core.nix) 构建受管核心，[package.nix](../../system/programs/gost/package.nix) 构建 relay，Go 补丁在各自构建阶段运行——新增补丁和测试时记得加进对应的 fileset。
 
 ## 自定义清单
 
@@ -19,7 +19,6 @@
 | Mihomo 出站 / DNS / 日志 | [target_guard.go](../../system/programs/mihomo/mihomo/guard/target_guard.go)、`patch_mihomo.py` | 目标验证/固定 IP、本地与远程叶节点授权、可选直拨拒绝、rule DNS metadata、Global 实际链路日志、只用快照 geodata |
 | Vendored `sing-tun` | [patch_sing_tun.py](../../system/programs/mihomo/mihomo/patches/patch_sing_tun.py) | TUN-bound OUTPUT TCP DNAT 与访客 TPROXY socket 保留 |
 | Vendored Gost HTTP | [patch_gost.py](../../system/programs/gost/patches/patch_gost.py)、[gost_http.go](../../system/programs/gost/src/gost_http.go) | 兼容裸数字 IPv6 `CONNECT`，保留 Go HTTP 解析 |
-
 | 受管 Mihomo | [runtime.nix](../../system/programs/mihomo/service/runtime.nix) | 系统生命周期、授权快照与私有控制口 |
 | `dnsmasq` | [network.nix](../../system/config/network/network.nix) 内联替换 `src/forward.c` | 返回 `strict-order` 终端 UDP `SERVFAIL`/`REFUSED`，保留 DNSSEC EDE |
 | Firefox 包 | [firefox.nix](../../home/programs/firefox/firefox.nix)、[guard.py](../../home/programs/firefox/guard.py)、[sandbox.py](../../home/programs/firefox/sandbox.py)、[scope.c](../../home/programs/firefox/scope.c) | 不可变 policy/AutoConfig/字体、预检、外层命名空间、过滤总线、门户身份及 Landlock/seccomp（无 Gecko 源码 patch） |
@@ -60,11 +59,9 @@ Root 策略由 [profile.nix](../../system/config/network/proxy/profile.nix) 生�
 
 ## 受管服务与本机控制
 
-仓库构建受管的 Mihomo 包，由 `mihomo.service` 按需启动。该服务暂存已授权快照，降为固定核心身份并保留 TUN 所需网络能力，控制口就绪后完成启动。修改服务时一并核对命名空间、UID、策略环境、快照布局、可写缓存与监听身份。
+仓库直接构建受管的 Mihomo 包，并由 `mihomo.service` 按需拉起：服务在启动前先暂存已授权快照、降权到固定核心身份和 TUN 所需网络能力，等控制口就绪后再完成启动。改动这个 unit 时，记得同步核对命名空间、UID、策略环境、快照布局、可写缓存和监听身份。
 
-来源候选经过解析和审核后才替换运行核心。验证、应用和回退期间须继续绑定来源版本、已接受基线、路由代次与快照摘要。桌面 bridge 提供本机操作入口，系统 broker 核对调用者并执行固定动作。改变来源信任、开恢复下载租约或放宽直连时需单独通过 Polkit。
-
-修改核心生命周期或来源流程时，运行 `proxy-control-config`、`proxy-source-config`、路由和刷新回归检查，以及受管联网 VM 检查。
+在替换运行中的核心前，候选配置必须先过解析与审核，且验证、应用和回退全流程都要绑紧来源版本、已接受基线、路由代次和快照摘要。日常操作通过桌面 bridge 发起，系统 broker 核对调用者身份并执行固定动作，遇到改变来源信任、开恢复下载租约或放宽直连等操作则会单独走 Polkit 弹窗确认。动了核心生命周期或来源流程时，跑一下 `proxy-control-config`、`proxy-source-config`、路由/刷新回归检查以及受管联网 VM 检查。
 
 ## DNS 与浏览器集成
 

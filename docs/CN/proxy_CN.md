@@ -4,9 +4,9 @@
 
 ## 受控订阅来源
 
-本机使用 `controlledSources=true`、固定来源信任和阻断式内容审计。通过本机 WebUI 或 `mihomo-source` 选择已经登记的来源。新增或更改来源需要管理员授权，登记由系统 broker 提交。
+本机启用了 `controlledSources=true`、固定来源信任和阻断式内容审计。平时可以直接在本机 WebUI 或用 `mihomo-source` 切换已经登记的来源；如果是新增或修改来源，则需要先过管理员授权，再由系统 broker 提交登记。
 
-无特权 worker 下载 HTTPS 订阅和已经登记的 provider，校验证书并固定公网地址。渲染器把 provider 展开成内联节点，并使用 Nix 提供的监听、DNS、TUN 与 geodata。来源 ID 唯一，来源定义和已接受快照保存在 root 私有的本机目录。操作流程见[来源登记](operations_CN.md#来源登记)。
+实际下载 HTTPS 订阅和已登记 provider 的是一个无特权 worker，它会校验证书并固定公网地址；渲染器把 provider 展开成内联节点，并套上 Nix 里声明的监听、DNS、TUN 和 geodata。每个来源的 ID 唯一，来源定义和通过验证的快照都保存在 root 私有的本机目录里，具体操作流程见[来源登记](operations_CN.md#来源登记)。
 
 下载环节强制正常 TLS 主机名校验、固定公网 socket 地址和精确批准的 HTTPS 跳转，限制单响应最多 8 MiB、合计 32 MiB 并受 worker 时限约束。默认 User-Agent 是 `clash.meta`，每个端点可以登记最长 256 字符、单行 ASCII 的 `user-agent`（跨 origin 跳转后会永久清除自定义 UA 和凭据）。YAML 别名和重复键一律拒绝。
 
@@ -22,7 +22,7 @@
 | `lazy` | 布尔值 |
 | `expected-status` | HTTP 状态表达式 |
 
-不支持 `load-balance`、动态 filter、`rule-providers` 以及 provider filter/override。受控来源要求节点的数据通道必须受保护：HTTP 和 SOCKS5 须启用认证 TLS 且仅限 TCP（SOCKS5 的 TLS 保护 TCP 上的 association 协商，原生 UDP 数据报仍是明文）；Shadowsocks 须用允许的 AEAD 算法和共享密钥；VMess 须用认证 TLS 或 VMess AEAD（`alterId: 0`、允许的算法及有效 UUID）；VLESS 须在受支持传输上用认证 TLS；Trojan、Hysteria2、TUIC 和 AnyTLS 使用各自受支持的认证传输。渲染器会剔除不受支持的变体，若删完后没有可用节点或破坏了必要路由/分组就拒绝候选；受管核心也会独立复核实际应用的配置（包括恢复出来的快照）。AnyTLS 参与 `Rule` 路由，只有节点声明 `udp: true` 才能成为固定出口。AnyTLS 通过 TCP/TLS 连接转发应用的 UDP，宿主传输策略只允许通过 TCP 连接该节点。需要靠 DNS 查 ECH 配置的节点也会排除在 `lf-remote`、受管 DNS 组 `lf-dns` 和固定出口候选之外，免得 DNS 传输叶子拨号时循环解析——它们在订阅分组里仍可使用，内联了 `ech-opts.config` 的节点也可以进受管组。
+不支持 `load-balance`、动态 filter、`rule-providers` 以及 provider filter/override。受控来源要求节点的数据通道必须受保护：HTTP 和 SOCKS5 须启用认证 TLS 且仅限 TCP（SOCKS5 的 TLS 保护 TCP 上的 association 协商，原生 UDP 数据报仍是明文）；Shadowsocks 须用允许的 AEAD 算法和共享密钥；VMess 须用认证 TLS 或 VMess AEAD（`alterId: 0`、允许的算法及有效 UUID）；VLESS 须在受支持传输上用认证 TLS；Trojan、Hysteria2、TUIC 和 AnyTLS 使用各自受支持的认证传输。渲染器会剔除不受支持的变体，若删完后没有可用节点或破坏了必要路由/分组就拒绝候选；受管核心也会独立复核实际应用的配置（包括恢复出来的快照）。AnyTLS 既参与 `Rule` 路由，只要节点声明了 `udp: true` 也能拿来做固定出口——它会把应用的 UDP 装进 TCP/TLS 连接里转发，所以宿主传输策略只放行到该节点的 TCP。需要靠 DNS 查 ECH 配置的节点也会排除在 `lf-remote`、受管 DNS 组 `lf-dns` 和固定出口候选之外，免得 DNS 传输叶子拨号时循环解析——它们在订阅分组里仍可使用，内联了 `ech-opts.config` 的节点也可以进受管组。
 
 私有 manifest 会记下来源 ID、版本、响应摘要、转换器、策略、生成的 YAML、丢弃节点数和 geodata，并一起算进快照摘要。登记、候选和批准保存在 root 私有的 `/var/lib/mihomo-source/sources/<id>` 下，由共享 `source.lock` 保护原子的 `selected` 指针（旧的单来源状态会在下次 broker 操作时自动迁过来）。
 
@@ -30,13 +30,13 @@
 
 应用服务在打断就绪核心前会先检查下载好的候选。如果一次刷新只是改了原始响应的格式或注释——也就是渲染后的规则顺序、节点、凭据和资源都和已授权基线一致，且来源、策略、出口、核心进程与 **B** 就绪状态都正常——就会保留原核心和已有连接（候选被拒时也可以继续沿用符合条件的运行快照，一次瞬时 HTTP 观测失败也不会触发等价更新换核；不过监督器仍要拿到完整新证明才能延长内核租约，续租提交期间身份中继可以继续用同一代上次已确认租约的剩余时间）。真正改变配置的候选会先切进 **C** 再重启核心并重跑启动检查；健康探测前，协调器会按暂存快照摘要复核传输防火墙（在 `proxy-only` 下装入候选的固定端点，同时保持应用租约撤销）。没有兼容回退就停在 **C**；路由事务若中途打断，会保留代理意图并把未完成路由恢复到可验证状态，用 `mihomo-on` 重试即可。
 
-当配置了两个 mixed HTTP 目标且剩余预算充足时，如果首选两秒后仍未完成，监督器会启动备用。请求需要通过 HTTP 和实际路由验证。探测发现路由违规时整轮失败，DNS 和 TUN 检查仍参与授权。
+当配置了两个 mixed HTTP 目标且剩余预算充足时，只要首选目标过了两秒还没跑完，监督器就会顺手拉起备用目标。请求需要同时过 HTTP 和实际路由验证，一旦发现路由违规整轮直接判失败，DNS 和 TUN 检查也照样参与授权。
 
 在 `rules` 模式下，如果 mixed HTTP 失败，健康检查只会临时测试或切换 DNS 叶——`lf-remote` 应用出口始终保持用户选的节点，失败时 fail-closed，绝不静默换节点或改出口 IP。临时 DNS 选点只有在实际 DNS 和路由检查都通过后才提交，失败或超时会退回原选择，期间的手动选点优先。TUN 检查会先验证最早完成 DNS 的候选，成功后取消其余查询。root 控制器还可以通过配置里的字面 IP DoH 端点抽查节点 TLS 会话：在 `rules` 健康且探测时间充足时，每分钟最多复查一次 DNS 选点，当前 DNS 叶会话失败时就切到另一个能连上 DoH 端点且试选能拿到验证应答的 DNS 叶（不换应用出口）。就绪依然由 DNS 应答、实际 mixed HTTP、路由证明和其余检查共同决定。`proxy-status` 会用短标识标出观测到的 DNS 叶子：明确认证拒绝显示为 `node-auth`，DoH 端点不可达显示为 `session-unavailable`，会话证据不明确或样本里有可用会话时解析探测失败显示为 `validator-dns`（DoH 超时仍允许该叶参加 HTTP 试测，`rules` 恢复也会跨轮抽查授权列表的不同位置）。**B** 下还能通过非特权桌面 UID 诊断系统解析器。远端出故障时，有效的 `rules` **B** 租约还能继续承载规则允许的流量（`proxy-status` 会标出远端降级以及拿到的国内解析和 `DIRECT` 路由结果），沿用原截止时间直到下一轮完整通过才续租。
 
 平时日常 Firefox 要是报“找不到服务器”，可以在桌面终端先跑 `getent ahosts www.bilibili.com` 看看系统解析，再用 `curl --noproxy '*' -IsS --max-time 6 https://www.bilibili.com/` 测一下普通 HTTPS，并查看 Mihomo 的 systemd 日志确认命中的路由。
 
-在就绪的 **B** 中运行 `proxy-application-check`，分别查看系统 DNS、桌面 HTTPS、严格 Unix 中继的 `CONNECT` 和严格 HTTPS。严格路径先向 Unix socket 发送 HTTP `CONNECT`，再通过隧道建立校验证书的 TLS 连接。设置 `my.proxy.applicationProbeUrl` 后，系统会在 **B** 就绪、活动快照或节点选择变化后自动抽测。用 `proxy-status` 查看最近一次结果和时间。应用层结果用于诊断，内核租约仍由原有监督器管理。
+在就绪的 **B** 模式下，可以跑 `proxy-application-check` 把系统 DNS、桌面 HTTPS、严格 Unix 中继的 `CONNECT` 和严格 HTTPS 分开测一遍（严格路径会先往 Unix socket 发 HTTP `CONNECT`，再通过隧道建立校验证书的 TLS 连接）。配了 `my.proxy.applicationProbeUrl` 后，每当 **B** 就绪或者活动快照、节点选择有变，系统都会自动抽测一次桌面路径，并在 `proxy-status` 里记下最近一次结果和时间——这些应用层探测只供诊断参考，内核租约依然由监督器独立管理。
 
 `mihomo-off` 会撤销运行授权并结束当前路由代次，**A** 下路由选择显示为 `inactive`，已接受的基线留给下次启动用。开启自动刷新时，下次 `mihomo-on` 会优先复用符合当前来源修订、受管策略和渲染参数的已接受快照（记录为 `restored`），恢复时照样重跑解析、内容审计和摘要检查，并等新鲜健康证明过了才开 **B**（共享黑名单路径稳定，已校验的名单更新不会让订阅基线失效）。协调器会合并启动和定时更新请求（在 **C** 中先攒着），在 **B** 下于同一次启动、快照、策略和路由选择连续健康 90 秒后触发下载服务；定时刷新与手动刷新走同一道门控，而在 **A** 中则会直接下载备给下次代理启动用。**B** 下下载成功后会按候选摘要排队应用（如果正忙着导入或回滚，应用服务会先等它结束、重新核对选择和摘要再试），等待和下载期间前台核心可以继续启动，`mihomo-off` 则会清空排队的下载和应用请求。开启运行时路由时，也可以用显式命令在 **C** 中直接应用已有下载，或在短期内核租约下抓一份新候选（见[恢复已登记来源](operations_CN.md#恢复已登记来源)）。还没有已接受基线的首次导入使用已有候选并走正常健康观察期，停掉再重启也不会豁免结构检查。
 
@@ -58,7 +58,7 @@
 
 状态面板会把 `controlled-fetch`、`legacy-unverified` 或未知来源与模式、路由、可用性分开展示，并列出最近刷新结果、审计分类与计数，以及上次自动批准涉及的去重节点数和时间。HTTPS 证书校验只认证下载连接本身，由于没有接入发布者签名验证器，订阅内容的发布者签名是不校验的——自动内容检查只能拦下可判定的风险，没法确认轮换是谁发起的、也不能认证发布者身份（单看域名差异分不出运营方正常轮换还是恶意替换）。TLS 保护认证后的内容，而 ECH 和独立 profile 藏不住账号、目标 IP 或时间特征，运营方也依然可以记录或串通。
 
-`mihomo.service` 将核心日志写入系统 journal。核心日志和连接元数据可能包含目标名称及代理链。WebUI 展示脱敏的健康和路由摘要。
+`mihomo.service` 把核心日志写进系统 journal（核心日志和连接元数据里可能带有目标域名和代理链），WebUI 则只展示脱敏后的健康和路由摘要。
 
 ## 组件与身份
 
@@ -74,11 +74,11 @@
 
 ## 兼容配置导入
 
-显式配置的兼容路径用于验证旧配置格式。它读取有界的桌面文件，以独立身份解析候选，并保留授权与资源校验。当前主机使用受控来源路径。
+系统还保留了一条显式的兼容导入路径来测试旧版配置格式——它会读取有界的桌面文件、以独立身份解析候选并保留授权与资源校验，不过当前主机默认走受控来源。
 
 ### 刷新策略
 
-`my.proxy.profileRefreshPolicy` 默认为 `strict`（desktop profile YAML 变了就得重新开 `mihomo-on` 窗口），本机设成了 `auto`，只要代理意图还在，改过的 YAML 过完输入、解析、内容审计和摘要检查就能自动导入。YAML 没变就走普通重启并复用已授权 geodata；桌面配置单独更新不会触发导入，受管 geodata 下载也始终关闭（缺失或损坏的数据库不能自己替换），`mihomo-off` 会撤销授权并阻止直连意图下的 桌面配置更新重启核心。
+`my.proxy.profileRefreshPolicy` 默认为 `strict`（desktop profile YAML 变了就得重新开 `mihomo-on` 窗口），本机设成了 `auto`，只要代理意图还在，改过的 YAML 过完输入、解析、内容审计和摘要检查就能自动导入。YAML 没变就走普通重启并复用已授权 geodata；桌面配置单独更新不会触发导入，受管 geodata 下载也始终关闭（缺失或损坏的数据库不能自己替换），`mihomo-off` 会撤销授权并阻止直连意图下的桌面配置更新重启核心。
 
 通过校验的候选进入 `verifying`，由 `profile-refresh-verify.timer` 每 10 秒查一次，至少观察 60 秒后才接受对应摘要的新鲜健康结果（`accepted` 建立 settled 基线，观察期内连续导入保留该基线）。失败则恢复基线及授权、重启 `mihomo.service` 并记为 `rolled_back`。启动导入始终走满 60 秒观察期不提前回滚；后续导入如果有 settled 回退快照，在同一候选和策略的完整健康检查连续至少两次新鲜失败时，可在 `my.proxy.profileRefreshFailureGraceSeconds`（默认 20 秒，范围 20–60 秒）后于下一轮 verifier 提前回滚。首次导入遇到 DNS 或控制器观测失败时候选留在验证期等恢复，明确拒绝且无回退基线时则清掉生效快照指针和授权。服务是否恢复请看 `proxy-status`（就绪取决于新鲜的 mixed-port 和 TUN 探测，**C** 会阻止桌面发起测速）。
 
@@ -106,7 +106,7 @@ my.proxy.subscriptionAuditAllowedHosts = {
 
 ## 受管 profile 与控制 API
 
-Nix 定义监听、mark、DNS、TUN 和目标守卫。受管核心在启动时加载并核对这些策略。WebUI 公开状态、选节点与测速等指定操作。
+Nix 负责声明监听、mark、DNS、TUN 和目标守卫，由受管核心在启动时加载并核对这些策略，WebUI 则开放状态查看、选节点和测速等有限操作。
 
 
 重启时，如果生成配置只有系统拥有的 `mode` 和 `tun` 字段不同，就直接复用已接受快照；其他改动仍需 `mihomo-on`。Root 策略还把共享域名过滤文件、附加名单和例外塞进来：核心在 hosts/缓存/fake-IP 前查 DNS，在 TCP/UDP 拨号前查应用目标，让 HTTP/SOCKS 代解析用上和系统 DNS 完全一样的名单（内部引导查询也过过滤，但传输和目标验证范围独立；split DNS、原生 MagicDNS 和字面 IP 边界见 [DNS](dns_CN.md)）。
@@ -140,7 +140,7 @@ mihomo-routing rules
 mihomo-routing proxy-only APPROVED_NODE_ID
 ```
 
-处于 **A** 时，先运行 `mihomo-on` 并授权启动代理，再通过桌面 CLI 或 WebUI 选择固定出口。在 **B** 或保持代理意图的 **C** 中，显式选择固定出口无需管理员弹窗。选用 `rules` 需要系统授权。CLI 在终端显示生效模式或失败原因。在 **B** 和 **C** 中，`proxy-status` 会显示路由选择、事务 epoch、观测核心模式和协议覆盖。两种子模式都将核心设为 `mode: rule`，由 Mihomo 执行渲染后的规则表。
+从 **A** 出发时，需要先跑 `mihomo-on` 授权启动代理，桌面 CLI 或 WebUI 才能选固定出口；一旦处于 **B** 或保留代理意图的 **C**，显式切换固定出口不用管理员弹窗，而切回 `rules` 则始终需要系统授权。CLI 会在终端直接输出生效模式或失败原因，**B** 和 **C** 下用 `proxy-status` 可以看到路由选择、事务 epoch、观测核心模式和协议覆盖（两种子模式都会把核心设成 `mode: rule`，让 Mihomo 按渲染后的规则表执行）。
 
 `rules` 保留订阅分流（国内 `DIRECT`、profile `REJECT` 和受管探针规则），而运行时 `proxy-only` 会把所有受支持的应用流量——原生 TCP/UDP、显式代理、严格 Firefox 和两个 DNS 验证器传输——全部绑死到已接受来源远程兜底组里的唯一一个固定叶节点（自动测速、fallback 和规则分组选择都换不掉它，最终适配器仍拒 `DIRECT`/`COMPATIBLE`，原规则、分组和所有固定节点另行保存以便切回 `rules` 时恢复）。
 

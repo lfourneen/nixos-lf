@@ -4,25 +4,21 @@ English | [简体中文](CN/operations_CN.md) | [Documentation](README.md)
 
 ## WebUI and local authorization
 
-Run `mihomo-ui` from an active, unlocked local desktop session. It starts the WebUI and its tray icon, opens the default browser, and prints the loopback address and a one-time pairing code. If the browser does not open, copy the printed address. Enter the code within two minutes. `mihomo-on` opens the same WebUI after administrator authorization and a successful proxy start. Use `mihomo-on --no-ui` for a terminal-only start. Each explicit WebUI launch with either command issues a new code and revokes any previous code and token.
+Run `mihomo-ui` from an active, unlocked desktop session to start the WebUI and its tray icon, open your default browser, and print the loopback URL alongside a one-time pairing code (if the browser doesn't open on its own, copy the URL from the terminal and enter the code within two minutes). Running `mihomo-on` opens that same WebUI once administrator auth and proxy startup succeed, or pass `mihomo-on --no-ui` if you only want the terminal. Every explicit launch with either command issues a fresh code and revokes any previous code or token.
 
-After pairing, the tray icon and local HTTP listener stay up for six hours from pairing, including when the browser is closed. Right-click **Mihomo WebUI** in the Noctalia tray on Niri or in GNOME's Status Tray extension and choose **Open WebUI**. The default browser opens the console using the token already stored for that address in the paired browser profile. Reopening the console or polling its status leaves the original deadline in effect.
+Once paired, the tray icon and local HTTP listener stay alive for six hours—even if you close the browser. Right-click **Mihomo WebUI** in the Noctalia tray (Niri) or GNOME's Status Tray extension and pick **Open WebUI** to jump back in with the token saved in your paired browser profile without resetting the original six-hour deadline. Because the WebUI runs as a systemd user service, closing the terminal you launched it from leaves both the tray and listener running; if `logind` is briefly unavailable, authenticated requests return a retryable error while the paired token keeps its deadline (check `journalctl --user -u 'mihomo-webui-*.service'` for service exits).
 
-The WebUI runs as a systemd user service so closing the terminal that launched it leaves the tray and listener available. If logind is temporarily unavailable, authenticated requests return a retryable error and the paired token keeps its deadline. View service exits with `journalctl --user -u 'mihomo-webui-*.service'`.
+Clicking **Exit** or running `mihomo-ui --revoke` invalidates all codes and tokens and shuts down both the listener and tray icon—which also happens automatically if an unused pairing code expires, six hours pass after pairing, or the desktop session locks or goes inactive. To reconnect afterward, run `mihomo-ui` or `mihomo-on` again and re-pair; meanwhile, the proxy itself keeps running in whatever system mode is active.
 
-**Exit** and `mihomo-ui --revoke` revoke any code or token and shut down the local listener and tray icon. The console also exits when an unused pairing code expires, six hours after successful pairing, or when the desktop session locks or becomes inactive. Run `mihomo-ui` or `mihomo-on` again to pair after exit. The proxy continues in its current system mode.
+Niri uses the Noctalia authentication agent and GNOME uses GNOME Shell's agent—enter your admin password in whichever system dialog pops up. The overview displays the active node and latency for the group targeted by the last `MATCH` rule in `rules`, or the fixed exit in `proxy-only`. Click **Refresh status** to pull the current proxy mode, subscription state, active node, and latest latency from local services (reporting completion or any read errors), or **Reload interface** at the bottom of Settings to reload the page.
 
-Niri uses the Noctalia authentication agent, and GNOME uses the GNOME Shell agent. Enter administrative credentials in that system dialog. The overview shows the selected node and delay of the group targeted by the last `MATCH` rule in `rules`, or the fixed exit in `proxy-only`.
+On the Nodes page, click **Test** on a single node or **Test all** next to **Reload** to test every eligible member of the selected group in `rules`—or every reviewed candidate in the active subscription under `proxy-only`, including nodes hidden by the search filter—showing successful results in milliseconds. In `proxy-only`, a separate worker opens short-lived connections to each candidate against the configured HTTPS test target while normal apps and DNS stay on the active fixed exit (testing requires an active proxy lease).
 
-Use **Refresh status** to read the current proxy mode, subscription status, active node, and latest measured latency from the local services. The page reports when the refresh finishes and identifies any read failures. Use **Reload interface** in Settings to reload the browser page.
-
-On the Nodes page, use **Test** on a node or **Test all** next to **Reload**. A batch covers every eligible member of the selected group in `rules` or every reviewed candidate of the selected subscription in `proxy-only`, including nodes hidden by the search filter. Successful results appear in milliseconds. In `proxy-only`, a separate worker opens short-lived connections to the candidate nodes for the configured HTTPS test. Applications and DNS continue to use the active fixed exit. Testing requires an active proxy lease.
-
-The Settings page switches between **Valley Yellow / Wuling Cyan** accent palettes, **light / dark** appearance, and **Chinese / English** interface text. Preferences are written to `$XDG_STATE_HOME/mihomo-ui/preferences.json` (falling back to `~/.local/state/mihomo-ui/`, then the runtime directory) with mode `0600`; the defaults are Valley Yellow, light, and Chinese. The Reload interface button at the bottom of Settings reloads the page; for static interface changes the background service reads the latest assets from current system configuration, so no restart is needed. If `console.py` itself changed, the service exits after noticing the current system configuration and you can run `mihomo-ui` again; the new version also replaces a detached server that is still serving assets from an old Nix store path.
+In Settings, you can switch between **Valley Yellow** and **Wuling Cyan** accent palettes, **light / dark** themes, and **Chinese / English** UI text; preferences are saved (`0600`) to `$XDG_STATE_HOME/mihomo-ui/preferences.json` (falling back to `~/.local/state/mihomo-ui/` and then the runtime dir), defaulting to Valley Yellow, light, and Chinese. Because the background service reads static UI assets from the active system configuration, clicking **Reload interface** picks up static changes with no restart; if `console.py` itself changed, the service exits once it detects the new configuration so you can re-run `mihomo-ui` (which also replaces any detached server still serving from an old Nix store path).
 
 ## Source registration
 
-Subscription URLs, credentials, and accepted snapshots live in the root-private `/persist/var/lib/mihomo-source` directory. Enter additional subscription URLs through the WebUI or the CLI.
+Subscription URLs, credentials, and accepted snapshots live in root-private `/persist/var/lib/mihomo-source`. You can add new subscription URLs through either the WebUI or the CLI.
 
 ### Add or switch a source
 
@@ -33,13 +29,13 @@ mihomo-source use SOURCE_ID
 mihomo-source refresh
 ```
 
-Import or revoke a source with system authentication. The terminal importer prompts for the URL without echo. For existing sources, selection and refresh use the same checks as the WebUI. In **A**, selection prepares the source for the next start. In **B**, the broker applies a candidate under the current routing policy after validating it. In **C**, selecting a registered source prepares a subsequent explicit recovery. The requested source and active source can differ while validation runs.
+Importing or revoking a source requires system authentication, and the terminal importer reads the URL without echoing it. Selecting or refreshing an existing source runs the exact same checks whether triggered from the CLI or the WebUI: in **A**, selecting prepares the source for the next startup; in **B**, the broker validates the candidate and applies it under the active routing policy; and in **C**, selecting a registered source stages it for an explicit recovery. While validation is running, the requested source and active source can temporarily differ.
 
-If a candidate leaves forwarding unchanged and the current snapshot remains authorized and healthy, existing connections stay open. A real configuration change transitions through **C** before a restart and new health proof. Failed candidates retain a verified compatible fallback, or leave traffic blocked.
+If a candidate leaves forwarding unchanged and the current snapshot is still authorized and healthy, existing connections stay open; any real config change passes through **C** before restarting the core and requiring a fresh health proof. Failed candidates keep a verified compatible fallback if one exists, or hold traffic blocked.
 
 ### Recover a registered source
 
-In blocked mode, select an existing source and use the recovery controls. Applying an eligible cached candidate retains the existing policy. Fetching while blocked requires administrator approval for a bounded recovery lease. For operator recovery, the terminal also provides:
+When blocked in **C**, select a registered source and trigger recovery: applying an eligible cached candidate keeps the existing policy, whereas fetching a fresh one while blocked requires administrator approval for a bounded recovery lease. From the terminal, operators can also run:
 
 ```sh
 sudo proxy-control recover --cached
@@ -48,11 +44,11 @@ sudo proxy-control recover
 
 ### Inspect subscription changes
 
-Use `proxy-status --json` for sanitized fetch, validation, and rollback results. An administrator can compare a downloaded candidate with its local accepted baseline using `mihomo-diff`. This operation reads local data and omits authentication values.
+Use `proxy-status --json` for sanitized fetch, validation, and rollback summaries. Administrators can also compare a downloaded candidate against its local accepted baseline with `mihomo-diff`, which reads local data only and hides authentication values.
 
 ### Portal login
 
-Run `mihomo-off` and authorize the return to **A**, then open a temporary portal session for the actual literal address, for example `firefox-portal http://192.168.1.1/`. The relay permits that address on ports 80 and 443 for up to 15 minutes.
+Run `mihomo-off` and authorize the switch back to **A**, then open a temporary portal session for the exact literal IP—for example `firefox-portal http://192.168.1.1/`. The relay restricts access to ports 80 and 443 on that single address for up to 15 minutes.
 
 ## Switching modes
 
@@ -63,17 +59,17 @@ mihomo-routing rules
 mihomo-off
 ```
 
-The page displays both **A/B/C** and the requested and applied routing policy. The WebUI Routes page states the difference: `rules` uses the subscription's rules and permits DIRECT; `proxy-only` sends all managed application and DNS egress through one approved fixed exit and never uses DIRECT. `mihomo-on` only enters **B**; it does not choose the routing mode for you.
+The WebUI shows both the **A/B/C** state and the requested vs. applied routing policy. As noted on the Routes page, `rules` follows the subscription's rules (including `DIRECT`), whereas `proxy-only` pins all managed application and DNS egress to one approved fixed exit and never uses `DIRECT`. Keep in mind that `mihomo-on` only brings up **B**—it doesn't pick a routing submode for you.
 
-From **A**, authorize `mihomo-on` before selecting `proxy-only`. Use `mihomo-node list --fixed` to find an approved exit ID. If the source or routing changes while the exit list is open, refresh the list and select again. Leave fixed exit with **Switch to routing rules** on the Routes page or run the following command.
+Starting from **A**, authorize `mihomo-on` first before selecting `proxy-only`, and use `mihomo-node list --fixed` to look up approved exit IDs (if the source or routing changes while the list is open, refresh and pick again). To leave a fixed exit, click **Switch to routing rules** on the Routes page or run:
 
 ```sh
 mihomo-routing rules
 ```
 
-The fixed-exit list contains only nodes from the currently selected subscription that passed review and are reachable from the catch-all; switch subscriptions on the Subscriptions page and let them verify first. Changing the fixed exit withdraws the existing **B** authorization and waits for a new health proof. Selecting `rules` or returning to **A** requires system authentication because either operation can permit direct routing.
+Because the fixed-exit list only includes nodes from the active subscription that passed review and are reachable from the catch-all, switch subscriptions on the Subscriptions page and let them verify first. Switching exits withdraws the current **B** authorization and waits for a fresh health proof, while returning to `rules` or **A** requires system authentication since either can re-enable direct routing.
 
-`proxy-status --json` shows the network mode, DNS, readiness, failed probe layer, application health, and source results. `proxy-inspect` shows service and listener diagnostics, `proxy-policy` shows effective policy, and `proxy-application-check` runs desktop DNS, HTTPS, and strict relay observations in healthy **B**. Root can run `proxy-control preflight` for a read-only check of source readiness.
+`proxy-status --json` reports the network mode, DNS, readiness, failed probe layer, application health, and source results; `proxy-inspect` inspects services and listeners; `proxy-policy` shows the active policy; and `proxy-application-check` tests desktop DNS, HTTPS, and strict relay paths on demand in healthy **B** (root can also run `proxy-control preflight` for a read-only check of source readiness).
 
 ## Remote desktop
 
