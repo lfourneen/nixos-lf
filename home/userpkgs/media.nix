@@ -8,6 +8,5 @@
     mpv
     pkgs.unstable.epic-games-launcher
     scrcpy
-    waywallen
   ] ++ pkgs.lib.optional (pkgs ? bilibili) pkgs.bilibili;
 }

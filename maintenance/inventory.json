@@ -103,7 +103,83 @@
       "pins": [],
       "flake": {
         "input": "noctalia",
-        "rev": "b27a87ee491c0fb660bb8b4ffaf8d44f6a6832b9"
+        "rev": "e0a4374110154eda3c0d012f70a4e375f0f33a27"
+      }
+    },
+    {
+      "id": "flake-umbriel",
+      "owner": "lfour",
+      "kind": "nix-flake-pin",
+      "upstream": "noctalia-dev/umbriel cachix branch",
+      "update_mode": "nix flake update umbriel, verify the official cached binary, then rebuild",
+      "current": {
+        "summary": "Wayland compositor and only login session"
+      },
+      "signature": "GitHub revision and NAR hash in flake.lock, signed binaries from noctalia.cachix.org",
+      "fallback": "restore the previous flake.lock and switch to the recorded generation",
+      "max_patch_delay_days": 14,
+      "review_command": "nix flake update umbriel && git diff -- flake.lock",
+      "pins": [],
+      "flake": {
+        "input": "umbriel",
+        "rev": "391da163701401aecde16d0af65610069dd90aa4"
+      }
+    },
+    {
+      "id": "flake-xdg-desktop-portal-umbriel",
+      "owner": "lfour",
+      "kind": "nix-flake-pin",
+      "upstream": "noctalia-dev/xdg-desktop-portal-umbriel cachix branch",
+      "update_mode": "nix flake update xdg-desktop-portal-umbriel, verify the official cached binary, then rebuild",
+      "current": {
+        "summary": "Umbriel screen capture and global shortcuts backend"
+      },
+      "signature": "GitHub revision and NAR hash in flake.lock, signed binaries from noctalia.cachix.org",
+      "fallback": "restore the previous flake.lock and switch to the recorded generation",
+      "max_patch_delay_days": 14,
+      "review_command": "nix flake update xdg-desktop-portal-umbriel && git diff -- flake.lock",
+      "pins": [],
+      "flake": {
+        "input": "xdg-desktop-portal-umbriel",
+        "rev": "605ae52badf5895c9c7d9fc577fb152f2aed5896"
+      }
+    },
+    {
+      "id": "flake-noctalia-greeter",
+      "owner": "lfour",
+      "kind": "nix-flake-pin",
+      "upstream": "noctalia-dev/noctalia-greeter cachix branch",
+      "update_mode": "nix flake update noctalia-greeter, verify the official cached binary, then rebuild",
+      "current": {
+        "summary": "Login screen for greetd"
+      },
+      "signature": "GitHub revision and NAR hash in flake.lock, signed binaries from noctalia.cachix.org",
+      "fallback": "restore the previous flake.lock and switch to the recorded generation",
+      "max_patch_delay_days": 14,
+      "review_command": "nix flake update noctalia-greeter && git diff -- flake.lock",
+      "pins": [],
+      "flake": {
+        "input": "noctalia-greeter",
+        "rev": "0561e79ee702c628e4facb1b510c8b851da4ca4b"
+      }
+    },
+    {
+      "id": "flake-luciole",
+      "owner": "lfour",
+      "kind": "nix-flake-pin",
+      "upstream": "noctalia-dev/luciole cachix branch",
+      "update_mode": "nix flake update luciole, verify the cached package, then rebuild",
+      "current": {
+        "summary": "Luciole provides the file manager and file chooser for Umbriel"
+      },
+      "signature": "GitHub revision and NAR hash in flake.lock, signed binaries from noctalia.cachix.org",
+      "fallback": "restore the previous flake.lock and switch to the recorded generation",
+      "max_patch_delay_days": 14,
+      "review_command": "nix flake update luciole && git diff -- flake.lock",
+      "pins": [],
+      "flake": {
+        "input": "luciole",
+        "rev": "cee9d89f85be28be2a7439f300edaccf13da9454"
       }
     },
     {
@@ -472,44 +548,44 @@
         "summary": "6 enabled plugins from 3 git sources; plugin commits are not pinned, while the Noctalia package itself follows the noctalia flake input"
       },
       "signature": "Git refs only; plugin code runs as the desktop user inside Noctalia, and this repository does not verify plugin commits",
-      "fallback": "remove or disable the plugin in home/config/niri/noctalia.nix and rebuild the home configuration; the runtime plugin cache can be removed separately",
+      "fallback": "remove or disable the plugin in home/config/noctalia/noctalia.nix and rebuild the home configuration; the runtime plugin cache can be removed separately",
       "max_patch_delay_days": 14,
-      "review_command": "sed -n '/plugins = {/,/};/p' home/config/niri/noctalia.nix; review enabled plugin permissions in Noctalia",
+      "review_command": "sed -n '/plugins = {/,/};/p' home/config/noctalia/noctalia.nix; review enabled plugin permissions in Noctalia",
       "pins": [
         {
-          "file": "home/config/niri/noctalia.nix",
+          "file": "home/config/noctalia/noctalia.nix",
           "pattern": "\"noctalia/notes\"\n"
         },
         {
-          "file": "home/config/niri/noctalia.nix",
+          "file": "home/config/noctalia/noctalia.nix",
           "pattern": "\"8bury/mini-docker\"\n"
         },
         {
-          "file": "home/config/niri/noctalia.nix",
+          "file": "home/config/noctalia/noctalia.nix",
           "pattern": "\"nightwatch75/todo\"\n"
         },
         {
-          "file": "home/config/niri/noctalia.nix",
+          "file": "home/config/noctalia/noctalia.nix",
           "pattern": "\"lfourneen/waywallen-bridge\"\n"
         },
         {
-          "file": "home/config/niri/noctalia.nix",
+          "file": "home/config/noctalia/noctalia.nix",
           "pattern": "\"tmelik/system-monitor\"\n"
         },
         {
-          "file": "home/config/niri/noctalia.nix",
+          "file": "home/config/noctalia/noctalia.nix",
           "pattern": "\"lfourneen/netcenter\"\n"
         },
         {
-          "file": "home/config/niri/noctalia.nix",
+          "file": "home/config/noctalia/noctalia.nix",
           "pattern": "location = \"https://github.com/noctalia-dev/official-plugins\";\n"
         },
         {
-          "file": "home/config/niri/noctalia.nix",
+          "file": "home/config/noctalia/noctalia.nix",
           "pattern": "location = \"https://github.com/noctalia-dev/community-plugins\";\n"
         },
         {
-          "file": "home/config/niri/noctalia.nix",
+          "file": "home/config/noctalia/noctalia.nix",
           "pattern": "location = \"https://github.com/lfourneen/noctalia-plugins\";\n"
         }
       ]
@@ -671,5 +747,5 @@
       "network_ref": "browser-isolation"
     }
   ],
-  "lock_graph_sha256": "8e4a599661fdc109b4024345bcfa5edceeae80b844f75726ac08161aeb26382c"
+  "lock_graph_sha256": "d17ca1ef96467d40e2ac4a84b1b590f5e3e50d06e128c1e2718df936952b4fcc"
 }

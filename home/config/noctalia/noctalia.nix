@@ -197,7 +197,7 @@ let
         manager_placement = "attached";
       };
       "lfourneen/waywallen-bridge" = {
-        yield_wallpaper = false;
+        yield_wallpaper = true;
       };
       "lfourneen/netcenter" = {
         include_udp = true;
@@ -251,7 +251,7 @@ let
       external_ip_enabled = true;
       font_family = "Maple Mono NF CN";
       lang = "";
-      niri_overview_type_to_launch_enabled = true;
+      umbriel_overview_type_to_launch_enabled = true;
       password_style = "random";
       polkit_agent = true;
       screen_time_enabled = true;
@@ -264,6 +264,7 @@ let
       };
       screen_corners = { enabled = true; };
       screenshot = { directory = "${homeDir}/Pictures/Screenshots"; };
+      window_switcher.mru = true;
     };
     theme = {
       mode = "dark";
@@ -276,7 +277,7 @@ let
       source = "wallpaper";
       wallpaper_scheme = "m3-content";
       templates = {
-        builtin_ids = [ "btop" "helix" "kitty" "niri" ];
+        builtin_ids = [ "btop" "helix" "kitty" "luciole" "umbriel" ];
         community_ids = [
           "opencode"
           "discord"
@@ -293,17 +294,8 @@ let
         ];
       };
     };
-    # Keep Noctalia's own wallpaper instance enabled: waywallen-bridge drives the
-    # palette (theme.source = "wallpaper") by pushing the live wallpaper's still
-    # frame through `noctalia.setWallpaper()`, and the Home-tab thumbnail needs
-    # the instance to exist. Its layer is made invisible by a niri layer-rule
-    # (`namespace="^noctalia-wallpaper*"`, opacity 0.0), so the video wallpaper
-    # stays visible.
-    #
-    # The paths below are only a first-boot fallback: once the bridge runs it
-    # rewrites them in ~/.local/state/noctalia/settings.toml to a generated
-    # `frame-<uuid>.jpg` under the plugin's data dir, which is why they must not
-    # be pinned to whatever path is live right now.
+    # Noctalia draws the fallback until Waywallen has a renderer. The bridge then
+    # releases each background surface and supplies a still for the palette and lock screen.
     wallpaper = {
       enabled = true;
       default = { path = "${noctaliaPackage}/share/noctalia/assets/noctalia-wallpaper.png"; };
@@ -343,6 +335,8 @@ let
     };
   };
 
+  migrationPython = pkgs.python3.withPackages (ps: [ ps.tomlkit ]);
+
   # Generate a read-only config directory in the Nix store
   noctaliaConfigDir = pkgs.runCommand "noctalia-config-dir" { } ''
     mkdir -p $out
@@ -363,45 +357,9 @@ in
     TARGET_DIR="$HOME/.config/noctalia"
     STATE_DIR="''${NOCTALIA_STATE_HOME:-''${XDG_STATE_HOME:-$HOME/.local/state}}/noctalia"
 
-    # Migrate the old light overrides once, while the previous managed config
-    # is still in place. Later settings changes survive subsequent rebuilds.
-    $DRY_RUN_CMD ${lib.getExe pkgs.python3} - "$TARGET_DIR/config.toml" "$STATE_DIR/settings.toml" <<'PY'
-    import re
-    import sys
-    import tomllib
-    from pathlib import Path
-    from tempfile import TemporaryDirectory
-
-    previous_config, settings = map(Path, sys.argv[1:])
-    try:
-        previous_theme = tomllib.loads(previous_config.read_text()).get("theme", {})
-        if previous_theme.get("mode") != "light":
-            sys.exit()
-
-        settings = settings.resolve()
-        original = settings.read_text()
-        expected = tomllib.loads(original)
-    except (FileNotFoundError, tomllib.TOMLDecodeError):
-        sys.exit()
-
-    theme = expected.get("theme", {})
-    for key in ("mode", "shell_mode"):
-        if theme.get(key) == "light":
-            del theme[key]
-
-    def clear_light_modes(section):
-        body = re.sub(r'(?m)^[ \t]*(?:mode|shell_mode)[ \t]*=[ \t]*"light"[ \t]*(?:#[^\n]*)?$\n?', "", section[2])
-        return section[1] + body
-
-    updated = re.sub(r"(?ms)^(\[theme\][ \t]*\n)(.*?)(?=^[ \t]*\[|\Z)", clear_light_modes, original)
-    if updated != original and tomllib.loads(updated) == expected:
-        with TemporaryDirectory(dir=settings.parent) as workdir:
-            replacement = Path(workdir) / settings.name
-            replacement.write_text(updated)
-            replacement.chmod(settings.stat().st_mode & 0o777)
-            if settings.read_text() == original:
-                replacement.replace(settings)
-    PY
+    # The saved settings take priority over config.toml. Migrate against the old
+    # base before replacing it so later edits to the new setup are preserved.
+    run ${lib.getExe migrationPython} ${./migrate-settings.py} "$TARGET_DIR/config.toml" "$STATE_DIR/settings.toml"
 
     $DRY_RUN_CMD mkdir -p "$TARGET_DIR"
     $DRY_RUN_CMD cp -r --no-preserve=mode "${noctaliaConfigDir}/." "$TARGET_DIR/"

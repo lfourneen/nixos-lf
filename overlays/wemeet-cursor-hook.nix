@@ -30,7 +30,7 @@ stdenv.mkDerivation {
   '';
 
   meta = {
-    description = "LD_PRELOAD hook forcing an embedded cursor for wemeet ScreenCast on niri";
+    description = "LD_PRELOAD hook forcing an embedded cursor for wemeet ScreenCast on Wayland";
     homepage = "https://github.com/OneZ3r0/wemeet-cursor-hook";
     platforms = lib.platforms.linux;
   };

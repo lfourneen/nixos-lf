@@ -6,7 +6,6 @@
 
 | 入口 | 自定义与维护 |
 | --- | --- |
-| [packages.nix](packages.nix) | 锁定的 Niri 26.04 带了固定 hash 的 SHM 录屏回移补丁，并临时关掉了包检查；等升级到合入该补丁的版本并测通录屏后就可以去掉（[Niri #1791](https://github.com/niri-wm/niri/pull/1791)） |
 | [dsh-desktop-appimage.nix](dsh-desktop-appimage.nix) | ASAR 菜单调整、内置 `pnpm` git 安装处理、解包/执行位和 Landlock 启动器；每次升 AppImage 都要核对 JS 锚点、`pnpm`、sharp WASM 和可执行资源 |
 | [bilibili-appimage.nix](bilibili-appimage.nix) | 替换桌面启动命令并包了一层 Wayland 启动器；升级后检查 desktop 布局和沙箱参数 |
 | [opencode-rune-appimage.nix](opencode-rune-appimage.nix) | 固定 x86_64 开发版 AppImage，并安装桌面入口和 hicolor 图标；升级后核对启动器和 URL 处理器 |

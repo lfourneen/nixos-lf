@@ -1,7 +1,8 @@
-{ pkgs, lib, ... }:
+{ inputs, config, pkgs, lib, ... }:
 
 let
   defaultApplications = import ./mimeapps.nix;
+  system = pkgs.stdenv.hostPlatform.system;
 
   kittyLauncher = pkgs.writeShellScript "kitty" ''
     font='font_family=family="Maple Mono NF CN" style="Medium Italic"'
@@ -28,17 +29,6 @@ in
   # Dconf
   programs.dconf.enable = true;
 
-  environment.gnome.excludePackages = with pkgs; [
-    epiphany
-    gnome-calendar
-    gnome-connections
-    gnome-contacts
-    gnome-maps
-    gnome-music
-    gnome-tour
-    gnome-weather
-  ];
-
   # Default applications live at the system level so ~/.config/mimeapps.list
   # stays a writable file the desktop can rewrite ("set as default").
   # See system/config/mimeapps.nix for why home-manager's xdg.mimeApps broke it.
@@ -46,24 +36,33 @@ in
     "[Default Applications]\n"
     + lib.concatStrings (lib.mapAttrsToList (type: app: "${type}=${app}\n") defaultApplications);
 
-  # Desktop Evironment
   services = {
-    # Gnome
     gnome.gnome-keyring.enable = true;
 
-    desktopManager = {
-      # GNOME
-      gnome.enable = true;
-    };
-
     displayManager = {
-      defaultSession = "niri";
-
-      # GDM
-      gdm = {
+      defaultSession = "umbriel";
+      noctalia-greeter = {
         enable = true;
+        package = inputs.noctalia-greeter.packages.${system}.default;
+        settings = {
+          session.default = "Umbriel";
+          user.default = config.my.machine.desktopUser;
+        };
       };
     };
+  };
+
+  environment.pathsToLink = [ "/share/wayland-sessions" ];
+  environment.sessionVariables = {
+    # Route native GTK 3 and Qt file dialogs through the selected FileChooser portal.
+    GTK_USE_PORTAL = "1";
+
+    QT_QPA_PLATFORMTHEME = "xdgdesktopportal";
+
+    # Desktop clients still need the proxy settings schema outside a GNOME session.
+    XDG_DATA_DIRS = [
+      "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}"
+    ];
   };
 
   # DBUS
@@ -75,12 +74,17 @@ in
   # XDG
   xdg.portal = {
     enable = true;
-    wlr.enable = true;
+    config.umbriel = {
+      default = [ "umbriel" "gtk" ];
+      "org.freedesktop.impl.portal.FileChooser" = [ "luciole" "gtk" ];
+      "org.freedesktop.impl.portal.Secret" = "gnome-keyring";
+    };
+
     extraPortals = [
-      pkgs.xdg-desktop-portal
       pkgs.xdg-desktop-portal-gtk
-      pkgs.xdg-desktop-portal-wlr
-      pkgs.xdg-desktop-portal-gnome
+
+      # Luciole ships the file manager and its D-Bus file chooser together.
+      inputs.luciole.packages.${system}.default
     ];
   };
 
@@ -95,44 +99,21 @@ in
     };
   };
 
-  services.udev.packages = with pkgs; [
-    pkgs.gnome-settings-daemon
-  ];
-
   # Colord
   services.colord.enable = true;
 
   # Indusrial I/O
   hardware.sensor.iio.enable = true;
 
-  # Niri
-  programs.niri.enable = true;
   programs.xwayland.enable = true;
 
-  environment.systemPackages = with pkgs; [
-    # Gnome extensions
-    gnomeExtensions.advanced-weather-companion
-    gnomeExtensions.astra-monitor
-    gnomeExtensions.bluetooth-battery-meter
-    gnomeExtensions.caffeine
-    gnomeExtensions.clipboard-indicator
-    gnomeExtensions.coverflow-alt-tab
-    gnomeExtensions.dash-to-dock
-    gnomeExtensions.desktop-icons-ng-ding
-    gnomeExtensions.dim-completed-calendar-events
-    gnomeExtensions.docker
-    gnomeExtensions.emoji-copy
-    gnomeExtensions.force-quit
-    gnomeExtensions.just-perfection
-    gnomeExtensions.kiwi-is-not-apple
-    gnomeExtensions.kiwi-menu
-    gnomeExtensions.proxy-switcher
-    gnomeExtensions.quick-settings-audio-devices-renamer
-    pkgs.unstable.gnomeExtensions.status-tray
-    gnomeExtensions.user-themes
-    gnomeExtensions.wifi-qrcode
-    gnomeExtensions.workspace-indicator
+  programs.umbriel = {
+    enable = true;
+    package = inputs.umbriel.packages.${system}.default;
+    portalPackage = inputs.xdg-desktop-portal-umbriel.packages.${system}.default;
+  };
 
+  environment.systemPackages = with pkgs; [
     # GNOME icon theme
     pkgs.adwaita-icon-theme
 
@@ -140,16 +121,13 @@ in
     dconf-editor
     ddcutil
     gnome-software
-    gnome-tweaks
     ptyxis
 
-
-    # Niri
+    # Wayland utilities
     kittyWithFont
     lswt
     pkgs.unstable.linux-wallpaperengine
     pkgs.unstable.mpvpaper
-    xwayland-satellite # xwayland support
     wl-clipboard
     clipman
     wayland-utils

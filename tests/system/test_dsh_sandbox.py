@@ -188,7 +188,7 @@ class Harness:
             "DISPLAY": ":7",
             "WAYLAND_DISPLAY": self.wayland,
             "XDG_SESSION_TYPE": "wayland",
-            "XDG_CURRENT_DESKTOP": "niri",
+            "XDG_CURRENT_DESKTOP": "umbriel",
             "DBUS_SESSION_BUS_ADDRESS": f"unix:path={self.runtime}/bus",
             "http_proxy": "http://proxy.test:3128",
             "HTTPS_PROXY": "http://proxy.test:3128",

@@ -115,11 +115,7 @@
       gtk4
       libayatana-appindicator
       xdg-desktop-portal
-      xdg-desktop-portal-gnome
       xdg-desktop-portal-gtk
-      xdg-desktop-portal-shana
-      xdg-desktop-portal-termfilechooser
-      xdg-desktop-portal-wlr
 
       # Networking and WebKit Browser Engine
       libsoup_3

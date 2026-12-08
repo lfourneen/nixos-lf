@@ -10,7 +10,7 @@
 
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
-这是一套用 Nix flakes 和 Home Manager 管理的个人 NixOS 工作站配置，涵盖 Niri 桌面、日常软件、开发环境和加密存储。网络部分把 `nftables` 防火墙、基于 Mihomo 的系统级透明代理和带本地 DNSSEC 验证的加密 DNS 整合到了一起。
+这是一套用 Nix flakes 和 Home Manager 管理的个人 NixOS 工作站配置，涵盖基于 Umbriel 的 Noctalia 桌面、日常软件、开发环境和加密存储。网络部分把 `nftables` 防火墙、基于 Mihomo 的系统级透明代理和带本地 DNSSEC 验证的加密 DNS 整合到了一起。
 
 系统面向 `x86_64-linux`，基于 NixOS 26.11 分支，部分软件取自 Unstable，构建入口为 `nixosConfigurations.lfour`。
 
@@ -34,7 +34,9 @@
 
 ## 桌面与系统
 
-- **Wayland 桌面**：默认会话是 Niri，搭配 Noctalia 负责状态栏、启动器、通知和随壁纸联动的主题；GDM 里也留了 GNOME 可选。中文输入法使用 Fcitx5 + Rime。
+- **Wayland 桌面。** Noctalia Greeter 登录后进入 Umbriel，这是本机唯一的桌面会话。Noctalia Shell 提供状态栏、启动器、通知和锁屏。Luciole 是默认文件管理器，也负责应用通过 portal 请求的文件选择框。greetd 的密码登录可解锁 GNOME Keyring，中文输入法使用 Fcitx5 + Rime。
+- **动态壁纸。** Waywallen 负责播放。渲染器运行时，Waywallen Bridge 让 Noctalia 在各显示器上让出背景层，并把视频静帧交给配色和锁屏。如果桌面只显示静帧，检查桥接插件的 `yield_wallpaper` 开关。[桌面 Home 配置](home/config/noctalia)
+- **桌面更新。** Shell、Umbriel、Umbriel Portal、Greeter 和 Luciole 都跟踪各自的官方 `cachix` 分支，具体版本由 `flake.lock` 锁定。[Noctalia 官方二进制缓存](https://app.cachix.org/cache/noctalia)
 - **存储与持久化**：Disko 声明了基于 LUKS2 加密的 Btrfs 布局，每次开机重建根子卷，Impermanence 负责把指定的系统和应用数据留在 `/persist`。
 - **开发环境**：配好了 Brush、带 LSP 的 Neovim、VS Code 和 Zed，外加 rootless Docker、虚拟化工具，以及给传统 Linux 二进制准备的 FHS 环境。
 - **Firefox**：使用原生 Nix 包，内置锁定的隐私策略、外层文件系统沙箱、独立身份 profile 和临时门户浏览器，每次启动都会先核对网络状态。
@@ -83,6 +85,14 @@ sudo nixos-rebuild switch --flake .#lfour
 如果你改了 flake 输出名，把命令里的 `lfour` 换成自己的名字，之后重建也都指向自己维护的那份仓库就行。
 
 NixOS 发行分支和共用的 `stateVersion` 在 [flake.nix](flake.nix) 里。升级版本时先确认不兼容变更并迁移受影响的应用程序数据，再把 Nixpkgs 和 Home Manager 的 input 分支与 `stateVersion` 一起更新。
+
+单独更新 Noctalia 套件时，可以同时更新以下五个输入，并验证锁定的二进制可用。验证通过后同步[维护台账](docs/CN/maintenance_CN.md#升级流程)。
+
+```sh
+nix flake update noctalia umbriel xdg-desktop-portal-umbriel noctalia-greeter luciole
+nix build --no-link --max-jobs 0 --inputs-from . \
+  noctalia#default umbriel#default xdg-desktop-portal-umbriel#default noctalia-greeter#default luciole#default
+```
 
 ## 日常网络操作
 

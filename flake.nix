@@ -39,7 +39,12 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    noctalia.url = "github:noctalia-dev/noctalia/cachix";
+    # These refs advance after upstream CI publishes the binaries to Cachix.
+    noctalia.url = "git+https://github.com/noctalia-dev/noctalia?ref=cachix&shallow=1";
+    umbriel.url = "git+https://github.com/noctalia-dev/umbriel?ref=cachix&shallow=1";
+    xdg-desktop-portal-umbriel.url = "git+https://github.com/noctalia-dev/xdg-desktop-portal-umbriel?ref=cachix&shallow=1";
+    noctalia-greeter.url = "git+https://github.com/noctalia-dev/noctalia-greeter?ref=cachix&shallow=1";
+    luciole.url = "git+https://github.com/noctalia-dev/luciole?ref=cachix&shallow=1";
 
     nix-flatpak.url = "github:gmodena/nix-flatpak";
 

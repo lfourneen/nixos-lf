@@ -6,9 +6,7 @@ let
 in
 {
   dconf.settings = {
-    # GTK/client-side cursor theme (resize, text, not-allowed, ...). The
-    # compositor (niri) uses its own `cursor { xcursor-theme }`; without this,
-    # GTK apps fall back to whatever gsettings holds and the two look different.
+    # Match the GTK client-side cursor to Umbriel's compositor cursor.
     # Theme lives in ~/.local/share/icons, so no nix package is needed.
     "org/gnome/desktop/interface" = {
       cursor-theme = "Iochi Mari (Gym ver.)";

@@ -2,7 +2,7 @@
 
 {
   # The Flatpak launcher uses ONLYOFFICE's client-side title bar, whose
-  # XWayland shadow margin shows up as a frame under niri. Force the system
+  # XWayland shadow margin shows up as a frame on Wayland. Force the system
   # title bar so the app uses the compositor-managed window instead.
   xdg.dataFile."applications/org.onlyoffice.desktopeditors.desktop".text = ''
     [Desktop Entry]

@@ -1,0 +1,89 @@
+{ pkgs, ... }:
+
+let
+  # waywallen remembers the last wallpaper as a *library item id*
+  # (~/.config/waywallen/config.toml `last_wallpaper`). When that item later
+  # disappears (its file was renamed or deleted), startup restore aborts with
+  # "wallpaper '<id>' not found" and paints nothing -> black desktop; upstream
+  # has no fallback. Repair any id that no longer maps to an existing file
+  # before the daemon reads its config, so its own restore always has a valid
+  # target. Valid ids are left untouched, so the last applied wallpaper is
+  # preserved. Upstream display recall passes the saved ID to apply_wallpaper,
+  # which returns WallpaperNotFound for a removed library item.
+  waywallenFallbackWallpaper = ""; # basename to prefer; "" = any video
+  waywallenFixRestore = pkgs.writeText "waywallen-fix-restore.py" ''
+    import os, re, sqlite3, sys
+
+    home = os.environ.get("HOME", "")
+    cfg = os.path.join(home, ".config/waywallen/config.toml")
+    db = os.path.join(home, ".local/share/waywallen/waywallen-v2.db")
+    preferred = "${waywallenFallbackWallpaper}"
+
+    if not (os.path.isfile(cfg) and os.path.isfile(db)):
+        sys.exit(0)
+
+    con = sqlite3.connect(db)
+    rows = list(con.execute(
+        "SELECT i.id, i.path, l.path, i.type"
+        "  FROM item i JOIN library l ON i.library_id = l.id"))
+    con.close()
+
+    present = []
+    for iid, ipath, lpath, itype in rows:
+        if os.path.exists(os.path.join(lpath, ipath)):
+            present.append((str(iid), ipath, itype))
+
+    def pick():
+        if preferred:
+            for iid, ipath, itype in present:
+                if itype == "video" and (os.path.basename(ipath) == preferred or ipath == preferred):
+                    return iid
+        for iid, ipath, itype in present:
+            if itype == "video":
+                return iid
+        return present[0][0] if present else None
+
+    valid = set(iid for iid, _, _ in present)
+    text = open(cfg, "r", encoding="utf-8").read()
+    chosen = []
+
+    def repl(m):
+        val = m.group(1)
+        if val in valid:
+            return m.group(0)
+        if not chosen:
+            chosen.append(pick())
+        if chosen[0] is None:
+            return m.group(0)
+        return 'last_wallpaper = "' + chosen[0] + '"'
+
+    new = re.sub(r'last_wallpaper *= *"([^"]*)"', repl, text)
+    if new != text:
+        with open(cfg + ".tmp", "w", encoding="utf-8") as fh:
+            fh.write(new)
+        os.replace(cfg + ".tmp", cfg)
+        sys.stderr.write("waywallen: stale last_wallpaper -> " + str(chosen[0]) + "\n")
+  '';
+
+in
+{
+  home.packages = [ pkgs.waywallen ];
+
+  # Waywallen selects its layer-shell backend in the Umbriel session.
+  systemd.user.services.waywallen = {
+    Unit = {
+      Description = "waywallen wallpaper daemon (tray, no GUI)";
+      PartOf = [ "graphical-session.target" ];
+      After = [ "graphical-session.target" ];
+    };
+    Service = {
+      # Best effort: a failed repair must not keep the daemon down, so the
+      # leading '-' makes systemd log the exit code but continue.
+      ExecStartPre = [ "-${pkgs.python3}/bin/python3 ${waywallenFixRestore}" ];
+      ExecStart = "${pkgs.waywallen}/bin/waywallen --no-ui";
+      Restart = "always";
+      RestartSec = 5;
+    };
+    Install.WantedBy = [ "graphical-session.target" ];
+  };
+}

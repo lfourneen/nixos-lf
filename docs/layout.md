@@ -12,6 +12,8 @@ System services and policy live under `system/`, while Home Manager modules unde
 | [`system/programs/mihomo/`](../system/programs/mihomo) | Managed Mihomo package, systemd service, source broker, and local WebUI |
 | [`system/programs/gost/`](../system/programs/gost) | Gost packaging, HTTP patch, and relay service |
 | [`system/programs/hermes/`](../system/programs/hermes) | Agent configuration, `hermes-skills/`, mail CLI, and restricted rootless Docker integration |
+| [`system/config/desktop.nix`](../system/config/desktop.nix) | Noctalia Greeter, Umbriel session, file chooser portals and Secret Service |
+| [`home/config/noctalia/`](../home/config/noctalia) | Noctalia Shell, Umbriel input and layout, window rules, and the Waywallen user service |
 | [`home/config/mihomo/`](../home/config/mihomo) | User refresh notifications and terminal status rendering |
 | [`home/programs/brush.nix`](../home/programs/brush.nix) | Desktop user's interactive Brush commands and environment |
 | [`home/programs/firefox/`](../home/programs/firefox) | Managed browser preferences, launcher, and desktop sandbox |

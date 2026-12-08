@@ -10,7 +10,7 @@
 
 <p align="center">English | <a href="README_CN.md">简体中文</a></p>
 
-This is my personal NixOS workstation configuration, managed with Nix flakes and Home Manager. It sets up a Niri desktop, daily apps, development tools, and encrypted storage, with a network stack built around an nftables firewall, system-wide transparent proxying via Mihomo, and encrypted DNS with local DNSSEC validation.
+This is my personal NixOS workstation configuration, managed with Nix flakes and Home Manager. It sets up the Noctalia desktop on Umbriel, daily apps, development tools, and encrypted storage, with a network stack built around an nftables firewall, system-wide transparent proxying via Mihomo, and encrypted DNS with local DNSSEC validation.
 
 The system builds from `nixosConfigurations.lfour` for `x86_64-linux`, tracking the NixOS 26.11 branch with selected packages pulled from Unstable.
 
@@ -34,7 +34,9 @@ Both the [network modules](system/config/network/) and [NixOS VM tests](tests/ch
 
 ## Desktop and system
 
-- **Wayland desktop.** Niri is the default session, paired with Noctalia for the bar, launcher, notifications, and wallpaper-driven theming. GNOME is also available in GDM, and Fcitx5 with Rime handles Chinese input.
+- **Wayland desktop.** Noctalia Greeter starts Umbriel, the workstation’s only login session. Noctalia Shell supplies the bar, launcher, notifications and lock screen. Luciole is the default file manager and handles portal file dialogs. GNOME Keyring unlocks through greetd password login, and Fcitx5 with Rime handles Chinese input.
+- **Wallpapers.** Waywallen renders the animated background. While its renderer is active, Waywallen Bridge releases Noctalia’s background surfaces on each output and supplies a still for the palette and lock screen. If the video is covered by a still, check the bridge’s `yield_wallpaper` setting. [Home desktop configuration](home/config/noctalia)
+- **Desktop updates.** The shell, compositor, Umbriel portal, greeter and Luciole track their official `cachix` branches, with the exact revisions recorded in `flake.lock`. [Noctalia binary cache](https://app.cachix.org/cache/noctalia)
 - **Storage and persistence.** Disko lays out a LUKS2-encrypted Btrfs setup where the root subvolume is wiped and recreated on every boot, while Impermanence keeps selected system and application state under `/persist`.
 - **Development environment.** Brush, Neovim (with LSPs), VS Code, and Zed are configured alongside rootless Docker, virtualization tools, and FHS environments for software that expects a traditional Linux filesystem layout.
 - **Firefox.** Packaged natively with locked privacy settings, an outer filesystem sandbox, a separate identity profile, and a temporary portal browser. Startup checks the current network state before launching.
@@ -83,6 +85,14 @@ sudo nixos-rebuild switch --flake .#lfour
 If you rename the flake output, replace `lfour` in both commands accordingly, and point future rebuilds at your own checkout.
 
 Release branches and the shared `stateVersion` live in [flake.nix](flake.nix). When upgrading NixOS, review the breaking changes and migrate affected application data, then bump the Nixpkgs and Home Manager input branches together with `stateVersion`.
+
+To update the five Noctalia inputs together and check that their locked binaries are available, run the following before syncing the [maintenance inventory](docs/maintenance.md#upgrade-workflow).
+
+```sh
+nix flake update noctalia umbriel xdg-desktop-portal-umbriel noctalia-greeter luciole
+nix build --no-link --max-jobs 0 --inputs-from . \
+  noctalia#default umbriel#default xdg-desktop-portal-umbriel#default noctalia-greeter#default luciole#default
+```
 
 ## Daily networking
 

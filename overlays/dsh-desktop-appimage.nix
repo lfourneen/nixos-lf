@@ -324,12 +324,9 @@ let
         esac
         [ -S "$waylandPath" ] && unixArgs+=(--unix "$waylandPath")
       fi
-      for path in "$runtimeDir"/wayland-* "$runtimeDir"/niri.wayland-*.sock; do
+      for path in "$runtimeDir"/wayland-*; do
         [ -S "$path" ] && unixArgs+=(--unix "$path")
       done
-      if [ -n "''${NIRI_SOCKET:-}" ] && [ -S "$NIRI_SOCKET" ]; then
-        unixArgs+=(--unix "$NIRI_SOCKET")
-      fi
       if [ -n "''${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ]; then
         unixArgs+=(--unix "$SSH_AUTH_SOCK")
       fi

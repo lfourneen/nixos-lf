@@ -2,9 +2,8 @@
   imports = [
     # Folders
     ./agent-skills
-    ./gnome
     ./mihomo
-    ./niri
+    ./noctalia
 
     # Files
     ./dconf.nix

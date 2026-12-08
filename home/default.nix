@@ -1,5 +1,3 @@
-{ inputs, ... }:
-
 {
   imports = [
     # Folders
@@ -9,9 +7,6 @@
 
     # Files
     ./home-manager.nix
-
-    # External modules
-    inputs.noctalia.homeModules.default
   ];
 }
 

@@ -10,6 +10,7 @@
 # /etc/xdg/mimeapps.list is only a fallback: it seeds the defaults, a user
 # override in ~/.config/mimeapps.list is written normally and wins per type.
 {
+  "inode/directory" = "dev.noctalia.luciole.desktop";
   "text/html" = "firefox.desktop";
   "x-scheme-handler/about" = "firefox.desktop";
   "x-scheme-handler/http" = "firefox.desktop";

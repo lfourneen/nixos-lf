@@ -57,8 +57,8 @@ in
     };
 
     # Keep QQ on the Wayland backend (launcher passes --ozone-platform=wayland
-    # when WAYLAND_DISPLAY is set) so the CSD titlebar stays draggable under
-    # niri, while leaving the X11 socket available for its clipboard code.
+    # when WAYLAND_DISPLAY is set) so the CSD titlebar stays draggable.
+    # Its clipboard code also uses the X11 socket.
     overrides.settings."com.qq.QQ" = {
       Context = {
         sockets = [ "wayland" "x11" ];

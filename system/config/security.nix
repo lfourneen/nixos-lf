@@ -167,15 +167,6 @@
     };
   };
 
-  #services.earlyoom = {
-    #enable = true;
-    #freeMemThreshold = 5;
-    #freeSwapThreshold = 10;
-    #enableNotifications = true;
-    #avoidRegex = "(niri|kitty|Xwayland|wireplumber|pipewire)";
-    #preferRegex = "(python|ComfyUI)";
-  #};
-
   # Removable media / desktop integration
   services.gvfs.enable = true;
   services.udisks2.enable = true;
@@ -193,4 +184,3 @@
     lynis osslsigncode
   ];
 }
-

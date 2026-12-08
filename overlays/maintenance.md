@@ -6,7 +6,6 @@ Local overlays are registered in [packages.nix](packages.nix). AppImage and port
 
 | Entry | Customization / maintenance |
 | --- | --- |
-| [packages.nix](packages.nix) | Pinned Niri 26.04 carries a fixed-hash SHM screencast backport with package checks disabled; drop this override once the active source includes the SHM merge and screencasting is verified ([Niri #1791](https://github.com/niri-wm/niri/pull/1791)) |
 | [dsh-desktop-appimage.nix](dsh-desktop-appimage.nix) | ASAR menu tweaks, bundled `pnpm` git-install handling, unpack/executable permissions, and Landlock launcher; check exact JS anchors, bundled `pnpm`, sharp WASM, and executable assets on every AppImage bump |
 | [bilibili-appimage.nix](bilibili-appimage.nix) | Desktop command replacement and Wayland launcher; verify desktop layout changes and sandbox flags |
 | [opencode-rune-appimage.nix](opencode-rune-appimage.nix) | Pins the x86_64 development AppImage and installs its desktop entry and hicolor icons; verify the launcher and URL handler after updates |

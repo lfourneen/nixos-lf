@@ -41,7 +41,7 @@ in
         # Irreplaceable data. A directory-level immutable flag makes `rm -rf`
         # fail on every entry instead of unlinking it; it also blocks creating
         # new files there, so `sudo home-guard unlock` before saving something.
-        # Deliberately absent: ~/Pictures (niri writes screenshots there),
+        # Deliberately absent: ~/Pictures (Noctalia writes screenshots there),
         # ~/Desktop, ~/Downloads, ~/Projects (high churn, agent workspace).
         #"${cfg.home}/Documents"
         #"${cfg.home}/Videos"
