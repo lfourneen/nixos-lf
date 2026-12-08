@@ -18,9 +18,11 @@ Exit codes: 0 consistent or successfully published, 1 drift or refused large
 change (nothing was written), 2 invalid input or tool error.
 
 Downloads use HTTPS for the initial URL and every redirect. Each source has an
-explicit host allowlist, at most three redirects, a wall-clock deadline and a
-byte cap. Responses are streamed in 64 KiB chunks to a private temporary file
-while hashing.
+explicit host allowlist, at most three redirects, a per-attempt wall-clock
+deadline and a byte cap. Responses are streamed in 64 KiB chunks to a private
+temporary file while hashing. Transient transport failures and truncated
+bodies are retried up to three times; a body shorter than its Content-Length is
+never accepted.
 
 Data, manifest and header are staged, fsynced and re-read before publication.
 Publication holds a writer lock and a durable rollback journal. Interrupted
@@ -35,6 +37,7 @@ import datetime as dt
 import errno
 import fcntl
 import hashlib
+import http.client
 import json
 import lzma
 import os
@@ -71,6 +74,8 @@ MAX_NIX_BYTES = 1024 * 1024
 MAX_SOURCE_LINE_BYTES = 8192
 XZ_MEMORY_LIMIT = 128 * 1024 * 1024
 MAX_REDIRECTS = 3
+MAX_DOWNLOAD_ATTEMPTS = 3
+RETRY_BACKOFF_SECONDS = 2.0
 PROTECTED_DOMAINS = json.loads((ROOT / "system/config/network/dns/protected-domains.json").read_text())
 READ_CHUNK = 64 * 1024
 SOCKET_TIMEOUT = 30.0
@@ -152,6 +157,10 @@ class ValidationError(BlocklistError):
 
 class DownloadError(BlocklistError):
     """A source could not be fetched within its transport constraints."""
+
+
+class TransientDownloadError(DownloadError):
+    """A source failed in a way that may succeed when fetched again."""
 
 
 @dataclass(frozen=True)
@@ -552,7 +561,7 @@ def make_opener(
     return opener, policy
 
 
-def download_source(
+def _download_once(
     url: str,
     allowed_hosts: set[str] | frozenset[str],
     destination: Path,
@@ -587,13 +596,23 @@ def download_source(
     try:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise DownloadError("download deadline exceeded before request")
+            raise TransientDownloadError("download deadline exceeded before request")
         try:
             response = opener.open(request, timeout=min(socket_timeout, remaining))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429 or 500 <= exc.code <= 599:
+                raise TransientDownloadError(
+                    f"source returned HTTP {exc.code}"
+                ) from exc
+            raise DownloadError(f"source returned HTTP {exc.code}") from exc
         except (urllib.error.URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
-            raise DownloadError(f"cannot fetch source: {exc}") from exc
+            raise TransientDownloadError(f"cannot fetch source: {exc}") from exc
         with response:
             if response.status != 200:
+                if response.status == 429 or 500 <= response.status <= 599:
+                    raise TransientDownloadError(
+                        f"source returned HTTP {response.status}"
+                    )
                 raise DownloadError(f"source returned HTTP {response.status}")
             final_url = response.geturl()
             validate_url(final_url, allowed, initial_schemes)
@@ -616,11 +635,17 @@ def download_source(
                     )
             while True:
                 if time.monotonic() > deadline:
-                    raise DownloadError("download deadline exceeded")
+                    raise TransientDownloadError("download deadline exceeded")
                 try:
                     chunk = response.read1(READ_CHUNK)
                 except (TimeoutError, socket.timeout) as exc:
-                    raise DownloadError("download deadline exceeded while reading") from exc
+                    raise TransientDownloadError(
+                        "download deadline exceeded while reading"
+                    ) from exc
+                except (ConnectionError, http.client.IncompleteRead) as exc:
+                    raise TransientDownloadError(
+                        f"source connection interrupted: {exc}"
+                    ) from exc
                 if not chunk:
                     break
                 total += len(chunk)
@@ -631,7 +656,7 @@ def download_source(
                 handle.write(chunk)
                 digest.update(chunk)
             if expected is not None and total != expected:
-                raise DownloadError(
+                raise TransientDownloadError(
                     f"Content-Length {expected} does not match {total} received bytes"
                 )
         handle.flush()
@@ -643,7 +668,7 @@ def download_source(
         raise
     if total == 0:
         temp_path.unlink(missing_ok=True)
-        raise DownloadError("source returned an empty body")
+        raise TransientDownloadError("source returned an empty body")
     return DownloadedFile(
         path=temp_path,
         final_url=final_url,
@@ -651,6 +676,53 @@ def download_source(
         sha256=digest.hexdigest(),
         content_type=content_type,
     )
+
+
+def download_source(
+    url: str,
+    allowed_hosts: set[str] | frozenset[str],
+    destination: Path,
+    *,
+    max_bytes: int = MAX_SOURCE_BYTES,
+    deadline_seconds: float = DEADLINE_SECONDS,
+    socket_timeout: float = SOCKET_TIMEOUT,
+    initial_schemes: tuple[str, ...] = ("https",),
+    attempts: int = 1,
+) -> DownloadedFile:
+    """Fetch one source, retrying transient transport failures.
+
+    Each attempt writes to a fresh temporary file: a short body is never
+    treated as complete, and no bytes from two responses are spliced. The
+    wall-clock deadline applies to each attempt.
+    """
+    if attempts < 1:
+        raise ValueError("attempts must be at least 1")
+    last_error: DownloadError | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return _download_once(
+                url,
+                allowed_hosts,
+                destination,
+                max_bytes=max_bytes,
+                deadline_seconds=deadline_seconds,
+                socket_timeout=socket_timeout,
+                initial_schemes=initial_schemes,
+            )
+        except TransientDownloadError as exc:
+            last_error = exc
+            if attempt == attempts:
+                break
+            delay = min(RETRY_BACKOFF_SECONDS * attempt, 8.0)
+            print(
+                f"!! download attempt {attempt}/{attempts} failed: {exc}; "
+                f"retrying in {delay:g}s",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+    if last_error is None:
+        raise DownloadError("download failed without a recorded error")
+    raise last_error
 
 
 def fetch_source(
@@ -667,14 +739,18 @@ def fetch_source(
     host = urllib.parse.urlsplit(source["url"]).hostname
     if host is None or host.lower() not in {item.lower() for item in allowed}:
         raise DownloadError(f"{source['name']}: source URL host is not allowlisted")
-    return download_source(
-        source["url"],
-        allowed,
-        workdir / f"{source['name']}.source",
-        max_bytes=max_bytes,
-        deadline_seconds=deadline_seconds,
-        socket_timeout=socket_timeout,
-    )
+    try:
+        return download_source(
+            source["url"],
+            allowed,
+            workdir / f"{source['name']}.source",
+            max_bytes=max_bytes,
+            deadline_seconds=deadline_seconds,
+            socket_timeout=socket_timeout,
+            attempts=MAX_DOWNLOAD_ATTEMPTS,
+        )
+    except DownloadError as exc:
+        raise DownloadError(f"{source['name']}: {exc}") from exc
 
 
 def load_sources(path: Path | None) -> list[dict]:

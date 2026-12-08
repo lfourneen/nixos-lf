@@ -161,7 +161,7 @@ Fetches the configured upstream lists, validates every name, deduplicates them, 
 | `--accept-large-change` | Publish a change above the review thresholds |
 | `--json` | Print the result as JSON |
 
-Exit codes are `0` for consistent or published data, `1` for drift or a refused large change, and `2` for invalid input. Downloads enforce HTTPS across redirects, a host allowlist, a wall-clock deadline, and a size cap; publication uses a writer lock and rollback journal (subsequent refreshes recover interrupted writes, and verification rejects unfinished publications), and protected infrastructure domains are blocked from entering the snapshot.
+Exit codes are `0` for consistent or published data, `1` for drift or a refused large change, and `2` for invalid input. Downloads enforce HTTPS across redirects, a host allowlist, a per-attempt wall-clock deadline, and a size cap; transient transport failures and truncated bodies are retried up to three times before the refresh is refused. Publication uses a writer lock and rollback journal (subsequent refreshes recover interrupted writes, and verification rejects unfinished publications), and protected infrastructure domains are blocked from entering the snapshot.
 
 ## verify-network.py
 

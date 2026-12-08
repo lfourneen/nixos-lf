@@ -95,6 +95,17 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                            headers={"Content-Length": "1000000"})
         elif path == "/oversize-stream":
             self.send_body(b"x" * 100000, content_length=False)
+        elif path == "/flaky":
+            count = getattr(self.server, "flaky_requests", 0) + 1
+            self.server.flaky_requests = count
+            if count == 1:
+                self.send_body(
+                    OK_HOSTS[: len(OK_HOSTS) // 2],
+                    content_length=False,
+                    headers={"Content-Length": str(len(OK_HOSTS))},
+                )
+            else:
+                self.send_body(OK_HOSTS)
         elif path == "/slow":
             self.send_response(200)
             self.send_header("Content-Length", "1000000")
@@ -187,6 +198,16 @@ class TransportTests(unittest.TestCase):
         with self.assertRaises(bl.DownloadError) as caught:
             self.fetch("/oversize-stream", max_bytes=4096)
         self.assertIn("size limit", str(caught.exception))
+
+    def test_truncated_body_is_retried(self):
+        self.fixture.server.flaky_requests = 0
+        original = bl.RETRY_BACKOFF_SECONDS
+        bl.RETRY_BACKOFF_SECONDS = 0
+        self.addCleanup(setattr, bl, "RETRY_BACKOFF_SECONDS", original)
+        result = self.fetch("/flaky", attempts=2)
+        self.assertEqual(result.path.read_bytes(), OK_HOSTS)
+        self.assertEqual(result.size, len(OK_HOSTS))
+        self.assertEqual(self.fixture.server.flaky_requests, 2)
 
     def test_slow_response_hits_the_wall_clock_deadline(self):
         start = time.monotonic()
