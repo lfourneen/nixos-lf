@@ -4,15 +4,15 @@
 # The manifest binds source counts and compressed/decompressed digests.
 
 # BEGIN GENERATED
-#   stevenblack    80616  https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
-#   peterlowe       3576  https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext
+#   stevenblack    80608  https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
+#   peterlowe       3579  https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext
 #   adaway          6540  https://adaway.org/hosts.txt
-#   oisd_big      212605  https://big.oisd.nl/dnsmasq
+#   oisd_big      216286  https://big.oisd.nl/dnsmasq
 #   1hosts_lite   202953  https://raw.githubusercontent.com/badmojr/1Hosts/master/Lite/hosts.txt
 #   notracking    250170  https://raw.githubusercontent.com/notracking/hosts-blocklists/master/hostnames.txt
-#   total         666628  merged and de-duplicated
-# Snapshot: 2026-12-02
-# Manifest: sha256 0c40c27201aaff616abde41638aaa7cadd80fb43bc1e2826bc001c203bc7aa40
+#   total         669991  merged and de-duplicated
+# Snapshot: 2026-12-08
+# Manifest: sha256 dac17b313fd44407628b76250e94a69422d7e5e7b075605a7280bc8f7351265f
 # END GENERATED
 #
 # Additions that are specific to this host belong in `my.proxy.blockedDomains`

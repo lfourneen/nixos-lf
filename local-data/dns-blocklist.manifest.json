@@ -1,6 +1,6 @@
 {
   "schema": "lf-dns-blocklist-manifest/1",
-  "generated_at": "2026-12-02",
+  "generated_at": "2026-12-08",
   "generator": "scripts/refresh-dns-blocklist.py",
   "limits": {
     "max_domain_bytes": 253,
@@ -17,9 +17,9 @@
       "url": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
       "final_url": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
       "format": "hosts",
-      "bytes": 2460385,
-      "sha256": "e81e4f7c7bdbca3038eddefb35e32059929a8386be0a317f9f5d86a5bf68e35a",
-      "count": 80616,
+      "bytes": 2457086,
+      "sha256": "cc5dc3789a79e52e5db1e4c961d2c90688d9814f78a8635e77e967b637908e84",
+      "count": 80608,
       "content_type": "text/plain; charset=utf-8",
       "origin": "network",
       "invalid_lines": 7,
@@ -31,9 +31,9 @@
       "url": "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext",
       "final_url": "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext",
       "format": "hosts",
-      "bytes": 95757,
-      "sha256": "880a53a8a51aa848e7f481d14037c03a074946e41d0cd7c0224e4c75211aca09",
-      "count": 3576,
+      "bytes": 95887,
+      "sha256": "a4a70898cc7c66bcbd2202b1b64c01fe32b9ff6ed8f90721d0428749474232d8",
+      "count": 3579,
       "content_type": "text/plain;charset=UTF-8",
       "origin": "network",
       "invalid_lines": 0,
@@ -59,9 +59,9 @@
       "url": "https://big.oisd.nl/dnsmasq",
       "final_url": "https://big.oisd.nl/dnsmasq",
       "format": "dnsmasq",
-      "bytes": 6066227,
-      "sha256": "c3dded2e506229a44cb683257ae54b5b8656e1dc09392f94728b500136a3ff26",
-      "count": 212605,
+      "bytes": 6174750,
+      "sha256": "104d8dff46ac4f5b52d045337610b388c63ec22ebbe6502551fcd5c11c378ca6",
+      "count": 216286,
       "content_type": "text/plain",
       "origin": "network",
       "invalid_lines": 0,
@@ -98,10 +98,10 @@
     }
   ],
   "merged": {
-    "count": 666628,
-    "sha256": "aef451761afbf745e276ed699650db4c8c7eb3ec684286285dd322b7f3e33fe1",
-    "uncompressed_bytes": 16772049,
-    "compressed_sha256": "3dcb01c9882179abd7324612a1ba01b01be7ef8b6f959771e35be6659d86bfe8",
-    "compressed_bytes": 3899800
+    "count": 669991,
+    "sha256": "932adfbb2da749b34670a64053ebacfc7a464da50a7991a5756281fd08f8ad60",
+    "uncompressed_bytes": 16838480,
+    "compressed_sha256": "bb07f4253992ea3564efc36b481088cf8586caf51168dc818ea483dac422ccb1",
+    "compressed_bytes": 3921160
   }
 }
