@@ -24,6 +24,10 @@
     tree
     usbutils
 
+    # Media
+    imv
+    mpv
+
     # Sandbox
     bubblewrap
     e2fsprogs
@@ -32,6 +36,7 @@
 
     # Search & files
     ripgrep-all
+    yazi
 
     # Git & GitHub
     gh
