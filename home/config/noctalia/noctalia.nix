@@ -201,7 +201,8 @@ let
       };
       "lfourneen/netcenter" = {
         include_udp = true;
-        only_own_processes = true;
+        only_own_processes = false;
+        hide_system_ports = false;
         panel_placement = "attached";
         panel_position = "auto";
         panel_open_near_click = true;

@@ -10,6 +10,8 @@ let
 
 in
 {
+  imports = [ ./diagnostics/netcenter/netcenter-accounting.nix ];
+
   assertions = [
     {
       assertion = !config.services.openssh.enable;
