@@ -118,7 +118,7 @@ in
 
     _brush_switch() {
       printf '%s\n' 'Rebuilding system with nh...'
-      sudo nh -v os switch --ask --bypass-root-check --diff full --print-build-logs "$1"
+      sudo nh os switch --ask --bypass-root-check --diff full "$1"
     }
 
     _brush_update_flake() {
