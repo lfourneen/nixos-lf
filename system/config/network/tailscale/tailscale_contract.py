@@ -21,8 +21,22 @@ def check(source, expected):
     if not re.search(r"if UseSocketMark\(\)\s*\{\s*sockErr = setBypassMark\(fd\)", linux):
         raise ValueError("Tailscale socket control changed; review mark/fallback behavior")
     magicsock = (source / "wgengine/magicsock/magicsock.go").read_text()
-    if "netns.Listener(c.logf, c.netMon)" not in magicsock:
-        raise ValueError("magicsock no longer uses the reviewed Linux socket control")
+    # The ping path also uses this listener, so match the UDP bind itself.
+    listener = r"netns\.Listener\(c\.logf, c\.netMon\)"
+    if "sockopts.BindUDPGroup(" in magicsock:
+        if not re.search(r"sockopts\.BindUDPGroup\(\s*ctx,\s*[^\n]+,\s*c\.udpSockets,\s*"
+                         + listener + r"\.Control,", magicsock):
+            raise ValueError("magicsock UDP socket groups lost the reviewed Linux socket control")
+        reuseport = (source / "net/sockopts/reuseport.go").read_text()
+        for call in ("listenUDP(ctx, control, network, port)",
+                     "return control(network, address, c)",
+                     "listenUDP(ctx, joining, network, boundPort)",
+                     "net.ListenConfig{Control: control}"):
+            if call not in reuseport:
+                raise ValueError("UDP socket group binding changed; review per-socket mark behavior")
+    elif not re.search(r"nettype\.MakePacketListenerWithNetIP\(" + listener
+                       + r"\)\.ListenPacket\(ctx, network, addr\)", magicsock):
+        raise ValueError("magicsock UDP binding lost the reviewed Linux socket control")
     standalone = (source / "net/netcheck/standalone.go").read_text()
     for family in ("udp4", "udp6"):
         if not re.search(r'netns\.Listener\(c\.logf, c\.NetMon\)\)\.ListenPacket\(ctx, "'

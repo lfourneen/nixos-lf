@@ -41,7 +41,7 @@
       "version": "1.19.34",
       "source": "sha256-5sdl+Zodfvo/qaa5zLlj2PaaFoOf3xFScyRLw5a2Oqo=",
       "dependencies": "sha256-29dWXUPyrlzHIxhss8aYuVmb8Wx4rPyNxjT2mmUI/LI=",
-      "recipe": "865274fe298ad2c87394d7edf2a82fbd0aafe58f3739c799694e8871af3a1311"
+      "recipe": "378b9928b67ef0ba3ed058ebccc50ff2396227418ba8316d3ea3ce87a623d1c8"
     },
     "networkmanager": {
       "version": "1.58.1",
@@ -56,10 +56,10 @@
       "recipe": "fc28cb86ff573b8c0108bad7f5a354d75c735667e84d51cedadb569f9cee404e"
     },
     "seccomp": {
-      "version": "2.6.1",
-      "source": "sha256-UB9mxmciXVN5G5fh18+Fq3ZMKX0EiB9g849FHEsO4b4=",
+      "version": "2.6.2",
+      "source": "sha256-a4RdNSxteIfY0TTEPYaFDUD13O4RrRZ1wYGXrk2GnUI=",
       "dependencies": null,
-      "recipe": "d88036a861ce8e5e2c4c6d634e4d89222de39ec5a966399fdccbda207d609625"
+      "recipe": "d736a6f0eebb0230b09df12b02b1b12e47ee4f3b58cd07f9e9b8065e891d6549"
     },
     "systemd": {
       "version": "262.2",
@@ -68,10 +68,10 @@
       "recipe": "edde35a704d080e1e67c0084aff0b057589222fc6302cc2c4d37af84322c5d4f"
     },
     "tailscale": {
-      "version": "1.104.7",
-      "source": "sha256-6bCZpWZY4IYF5Vz/a65naqAa83IIPvmk2yuqet317n8=",
-      "dependencies": "sha256-IJ0m56UP0RyMBE5eQeQ082EMJZfvrgE37lfPHE2ujCA=",
-      "recipe": "847d6d3925f1a99b5260ff0fea2ae34423625a3d1bf855ae3facdc7758b4a9a8"
+      "version": "1.106.3",
+      "source": "sha256-xdNOzdp+ZI4y2zL4nYnvccFxq/cchQ+S3AG3Qwyf2/w=",
+      "dependencies": "sha256-OtxkMh/cpH2wN0+yThIRCVgtTwzK7rCqDl0LDgrVEYg=",
+      "recipe": "00468f4a95c4482e9bbdb578d3433b0526a71802840fa6c675ca84fde08612a9"
     },
     "unbound": {
       "version": "1.26.2",
@@ -80,10 +80,10 @@
       "recipe": "70d7ace831abe8a930b707978aa4caf59aa4e18a12345e6782d48ccea2362493"
     },
     "dhcpcd": {
-      "version": "10.5.2",
-      "source": "sha256-lrV6SaB/HmTptZigZ1Lf28eUPz0igxyT6omZwXDSuGM=",
+      "version": "10.5.3",
+      "source": "sha256-kS2EmrIk47w+ZoXjPcAKaXF5otnKlrSa71wPYI3tAtk=",
       "dependencies": null,
-      "recipe": "fc0722ebebebdea0ca628311ca9480e6715fe8948ef691a592ca897b08bd0147"
+      "recipe": "3710cdbb2f8360da032718a61d66aa23e60053661eb9f160677c180a107c55ee"
     }
   },
   "components": {
