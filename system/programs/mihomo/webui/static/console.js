@@ -166,14 +166,11 @@ const english = {
   "按订阅自带的分流规则运行。规则允许直连的流量会直接出网，其余流量按规则组走代理。你可以在“节点”页切换规则组节点，也可以测试节点延迟。": "Uses the routing rules supplied by the subscription. Traffic that the rules allow as DIRECT exits locally, and all other traffic follows the rule groups. You can switch rule-group nodes or test node latency on the Nodes page.",
   "所有受管应用和 DNS 都只通过一个已审核节点出网。规则中的 DIRECT 不会生效，规则组的选择也不再影响应用出口。切换模式或更换节点时，系统会先进入保护模式 C，验证通过后才回到 B。如果验证失败，会停在 C 等待处理。": "All managed apps and DNS exit through one reviewed node. DIRECT entries in the rules no longer apply, and rule-group choices no longer affect app egress. Switching modes or nodes first enters protected mode C, and the system returns to B only after verification succeeds. If verification fails, it stays in C until the problem is fixed.",
   "已应用": "Applied",
-  "允许规则中的 DIRECT 直连，并恢复规则组节点选择。": "Allows DIRECT entries in the rules and restores rule-group node selection.",
   "切换到规则路由": "Switch to rule routing",
-  "这是退出固定出口的入口。切换可能短暂进入保护模式 C，并需要管理员授权。": "This is the exit from fixed egress. Switching may briefly enter protected mode C and requires administrator authorization.",
-  "所有受管应用和 DNS 都通过一个已审核节点出网，规则中的 DIRECT 不会生效。": "All managed apps and DNS exit through one reviewed node, and DIRECT entries in the rules do not apply.",
+  "从固定出口切回规则路由需要管理员授权。": "Returning from fixed egress requires administrator authorization.",
   "当前订阅：": "Current source: ",
   "。只显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请先在“订阅”页切换。": ". Only reviewed nodes from this source that are eligible for fixed egress are shown. To use another source, switch to it on the Sources page first.",
   "已审核出口": "Reviewed egress",
-  "占位项不是“自动选择”，选中它不会提交。要退出固定出口，请使用上方的“切换到规则路由”。": "The placeholder is not an automatic choice and will not submit. To leave fixed egress, use Switch to rule routing above.",
   "应用固定出口": "Apply fixed egress",
   "策略事务": "Policy transaction",
   "请求 ≠ 生效": "Requested ≠ applied",
@@ -186,18 +183,17 @@ const english = {
   "使用缓存": "Use cache",
   "重新下载": "Download again",
   "界面设置": "Interface settings",
-  "配色和外观保存在本机，重新打开控制台后仍然生效。": "Palette and appearance are stored locally and persist after reopening the console.",
-  "本机偏好": "Local preference",
+  "界面偏好保存在本机。": "Preferences are saved on this device.",
   "配色": "Palette",
-  "强调色与轨道标线会一起切换。": "The accent color and orbit markings switch together.",
+  "强调色与轨道标线会一起切换。": "Change the accent and orbit colors.",
   "谷地黄": "Valley Yellow",
   "武陵青": "Wuling Cyan",
   "外观": "Appearance",
-  "亮色适合纸面阅读，暗色适合夜间操作。": "Light is easier on paper-like surfaces; dark is better at night.",
+  "亮色适合阅读，暗色适合夜间。": "Light for reading. Dark for night.",
   "亮色": "Light",
   "暗色": "Dark",
   "语言": "Language",
-  "切换界面文案，不改变系统代理行为。": "Switch interface text without changing proxy behavior.",
+  "切换界面文案，不改变系统代理行为。": "Choose the interface language.",
   "中文": "Chinese",
   "简体中文": "Simplified Chinese",
   "界面偏好只保存在运行 WebUI 的本机账户里，不会写入订阅，也不会影响代理行为。": "Interface preferences are stored only under the local account running the WebUI. They are not written to subscriptions and do not affect proxy behavior.",
@@ -376,7 +372,9 @@ const englishTerms = {
   eligible: "recovery available",
 };
 
-let language = document.documentElement.dataset.language === "en" ? "en" : "zh";
+const preferenceValues = {palette: ["valley", "wuling"], appearance: ["light", "dark"], language: ["zh", "en"]};
+const preferenceDefaults = {palette: "valley", appearance: "dark", language: "en"};
+let language = readPreferences().language;
 
 function tr(value, variables = null) {
   let result = language === "en" ? (Object.hasOwn(english, value) ? english[value] : value) : value;
@@ -410,7 +408,7 @@ function translateDocument() {
     if (!Object.hasOwn(english, key)) continue;
     const leading = source.match(/^\s*/)[0];
     const trailing = source.match(/\s*$/)[0];
-    node.nodeValue = leading + tr(key) + trailing;
+    node.nodeValue = leading + tr(key, node.__i18nVariables) + trailing;
   }
   for (const node of document.querySelectorAll("[data-i18n-placeholder]")) {
     node.placeholder = tr(node.dataset.i18nPlaceholder);
@@ -423,17 +421,18 @@ function translateDocument() {
 
 function applyLanguage(next) {
   const previous = language;
-  language = next === "en" ? "en" : "zh";
+  language = next;
   document.documentElement.dataset.language = language;
   document.documentElement.lang = language === "en" ? "en" : "zh-CN";
   translateDocument();
   text("page-title", tr(titles[state.view] || titles.overview));
+  renderSessionControls();
   text("settings-message", "");
   if (state.token) {
+    if (previous !== language) renderEgress();
     renderStatus();
     renderSources();
     renderNodes();
-    if (previous !== language) void updateEgress();
   }
 }
 
@@ -477,8 +476,6 @@ const term = (value) => {
   return Object.hasOwn(table, value) ? table[value] : value;
 };
 const resultText = (value) => value === true ? tr("已通过") : value === false ? tr("未通过") : tr("未检测");
-const preferenceValues = {palette: ["valley", "wuling"], appearance: ["light", "dark"], language: ["zh", "en"]};
-const preferenceDefaults = {palette: "valley", appearance: "light", language: "zh"};
 
 function readPreferences() {
   const value = document.documentElement.dataset;
@@ -603,9 +600,14 @@ function control(label, listener, disabled = false) {
   return button;
 }
 
-function notice(message, kind = "") {
-  text("notice", message);
-  element("notice").dataset.kind = kind;
+function notice(message, kind = "", variables = null) {
+  const box = element("notice");
+  box.textContent = tr(message, variables);
+  if (box.firstChild && Object.hasOwn(english, message)) {
+    box.firstChild.__i18nSource = message;
+    box.firstChild.__i18nVariables = variables;
+  }
+  box.dataset.kind = kind;
   hidden("notice", !message);
 }
 
@@ -642,6 +644,13 @@ function stopPolling() {
   state.poll = null;
 }
 
+function renderSessionControls() {
+  text("session-label", tr(state.token ? "会话已配对" : "待配对"));
+  const button = element("reload");
+  button.textContent = tr(state.refreshing ? "正在刷新…" : "刷新状态");
+  button.disabled = state.refreshing;
+}
+
 function setSession(token, expiresAt) {
   window.clearTimeout(state.sessionExpiry);
   if (!token && state.token && readSession()?.token === state.token) {
@@ -653,7 +662,7 @@ function setSession(token, expiresAt) {
     text("pair-message", errorText("session-required"));
   }, Math.max(0, expiresAt - Date.now())) : null;
   document.body.dataset.session = token ? "active" : "";
-  text("session-label", token ? tr("会话已配对") : tr("待配对"));
+  renderSessionControls();
   hidden("pair-screen", Boolean(token));
   hidden("console", !token);
   hidden("reload", !token);
@@ -766,6 +775,12 @@ async function updateEgress() {
   state.egress = result?.nodes || [];
   state.egressBinding = binding;
   state.egressError = issue;
+  renderEgress();
+  renderStatus();
+  return state.egressError;
+}
+
+function renderEgress() {
   const select = element("egress-select");
   const prior = select.value;
   select.replaceChildren(option("", tr(state.egress.length ? "选择固定出口" : "暂无可用出口")));
@@ -775,8 +790,6 @@ async function updateEgress() {
   }
   const choice = prior || state.status?.egress_requested;
   select.value = state.egress.some((node) => node.id === choice) ? choice : "";
-  renderStatus();
-  return state.egressError;
 }
 
 async function updateRuleEgress() {
@@ -1179,19 +1192,16 @@ async function refreshStatus() {
   const token = state.token;
   if (!token || state.refreshing) return;
   state.refreshing = true;
-  const button = element("reload");
-  button.disabled = true;
-  text("reload", tr("正在刷新…"));
+  renderSessionControls();
   try {
     const {error, issues} = await refresh({foreground: false});
     if (token !== state.token) return;
-    if (error) notice(tr("状态刷新失败。{error}", {error}), "error");
-    else if (issues?.length) notice(tr("部分状态未能更新。{errors}", {errors: issues.join(" · ")}), "error");
-    else notice(tr("状态已刷新。"));
+    if (error) notice("状态刷新失败。{error}", "error", {error});
+    else if (issues?.length) notice("部分状态未能更新。{errors}", "error", {errors: issues.join(" · ")});
+    else notice("状态已刷新。");
   } finally {
     state.refreshing = false;
-    button.disabled = false;
-    text("reload", tr("刷新状态"));
+    renderSessionControls();
   }
 }
 

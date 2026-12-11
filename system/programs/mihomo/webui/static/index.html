@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="zh-CN" data-palette="valley" data-appearance="light">
+<html lang="zh-CN" data-palette="valley" data-appearance="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Mihomo 控制台</title>
+  <title>Mihomo Console</title>
   <link rel="stylesheet" href="/console.css">
   <script src="/vessel.js" defer></script>
   <script src="/sketches.js" defer></script>
@@ -211,36 +211,23 @@
                   <p>两种模式只能选一种。切换时，系统会先进入保护模式 C 进行验证。</p>
                 </div>
               </div>
-              <div class="mode-help-grid">
-                <article class="mode-card" data-mode="rules">
-                  <span class="mode-index" aria-hidden="true">01</span>
-                  <h3>规则路由 <code>rules</code></h3>
+              <div class="route-panels">
+                <section class="panel" aria-labelledby="rules-title">
+                  <div class="section-toolbar"><h3 id="rules-title">规则路由 <code>rules</code></h3><span id="applied-rules" class="tag" hidden>已应用</span></div>
                   <p>按订阅自带的分流规则运行。规则允许直连的流量会直接出网，其余流量按规则组走代理。你可以在“节点”页切换规则组节点，也可以测试节点延迟。</p>
-                </article>
-                <article class="mode-card" data-mode="fixed">
-                  <span class="mode-index" aria-hidden="true">02</span>
-                  <h3>固定出口 <code>proxy-only</code></h3>
+                  <p class="hint">从固定出口切回规则路由需要管理员授权。</p>
+                  <div class="card-actions"><button id="rules-action" type="button" class="button outline">切换到规则路由</button></div>
+                </section>
+                <section class="panel" aria-labelledby="fixed-title">
+                  <div class="section-toolbar"><h3 id="fixed-title">固定出口 <code>proxy-only</code></h3><span id="applied-fixed" class="tag" hidden>已应用</span></div>
                   <p>所有受管应用和 DNS 都只通过一个已审核节点出网。规则中的 DIRECT 不会生效，规则组的选择也不再影响应用出口。切换模式或更换节点时，系统会先进入保护模式 C，验证通过后才回到 B。如果验证失败，会停在 C 等待处理。</p>
-                </article>
+                  <p class="hint"><span data-i18n="当前订阅：">当前订阅：</span><strong id="fixed-source">—</strong><span data-i18n="。只显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请先在“订阅”页切换。">。只显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请先在“订阅”页切换。</span></p>
+                  <label for="egress-select">已审核出口</label>
+                  <select id="egress-select"></select>
+                  <div class="card-actions"><button id="fixed-action" type="button" class="button primary">应用固定出口</button></div>
+                </section>
               </div>
             </section>
-            <div class="panels route-panels">
-              <section class="panel" aria-labelledby="rules-title">
-                <div class="section-toolbar"><h2 id="rules-title">规则路由</h2><span id="applied-rules" class="tag" hidden>已应用</span></div>
-                <p>允许规则中的 DIRECT 直连，并恢复规则组节点选择。</p>
-                <div class="card-actions"><button id="rules-action" type="button" class="button outline">切换到规则路由</button></div>
-                <p class="hint">这是退出固定出口的入口。切换可能短暂进入保护模式 C，并需要管理员授权。</p>
-              </section>
-              <section class="panel" aria-labelledby="fixed-title">
-                <div class="section-toolbar"><h2 id="fixed-title">固定出口</h2><span id="applied-fixed" class="tag" hidden>已应用</span></div>
-                <p>所有受管应用和 DNS 都通过一个已审核节点出网，规则中的 DIRECT 不会生效。</p>
-                <p class="hint"><span data-i18n="当前订阅：">当前订阅：</span><strong id="fixed-source">—</strong><span data-i18n="。只显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请先在“订阅”页切换。">。只显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请先在“订阅”页切换。</span></p>
-                <label for="egress-select">已审核出口</label>
-                <select id="egress-select"></select>
-                <p class="hint">占位项不是“自动选择”，选中它不会提交。要退出固定出口，请使用上方的“切换到规则路由”。</p>
-                <div class="card-actions"><button id="fixed-action" type="button" class="button primary">应用固定出口</button></div>
-              </section>
-            </div>
             <section class="panel" aria-labelledby="pending-title">
               <div class="section-toolbar"><h2 id="pending-title">策略事务</h2><span class="tag">请求 ≠ 生效</span></div>
               <div class="transaction-grid">
@@ -269,9 +256,8 @@
               <div class="section-toolbar">
                 <div>
                   <h2 id="settings-title">界面设置</h2>
-                  <p>配色和外观保存在本机，重新打开控制台后仍然生效。</p>
+                  <p>界面偏好保存在本机。</p>
                 </div>
-                <span class="tag">本机偏好</span>
               </div>
               <div class="settings-grid">
                 <fieldset class="theme-fieldset">
@@ -292,7 +278,7 @@
                 </fieldset>
                 <fieldset class="theme-fieldset">
                   <legend>外观</legend>
-                  <p class="hint">亮色适合纸面阅读，暗色适合夜间操作。</p>
+                  <p class="hint">亮色适合阅读，暗色适合夜间。</p>
                   <div class="theme-options">
                     <label class="theme-option">
                       <input type="radio" name="appearance" value="light">

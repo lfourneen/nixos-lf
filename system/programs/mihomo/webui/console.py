@@ -46,7 +46,7 @@ SECRET = re.compile(r"[a-zA-Z0-9_-]{32,48}\Z")
 PALETTES = ("valley", "wuling")
 APPEARANCES = ("light", "dark")
 LANGUAGES = ("zh", "en")
-DEFAULT_PREFERENCES = {"palette": "valley", "appearance": "light", "language": "zh"}
+DEFAULT_PREFERENCES = {"palette": "valley", "appearance": "dark", "language": "en"}
 CURRENT_SETTINGS = Path("/etc/mihomo-console/settings.json")
 
 ASSETS = {
@@ -67,10 +67,10 @@ READ_ACTIONS = {
 
 
 def render_index(template, preferences):
-    marker = b'<html lang="zh-CN" data-palette="valley" data-appearance="light">'
+    marker = b'<html lang="zh-CN" data-palette="valley" data-appearance="dark">'
     if marker not in template:
         return template
-    language = preferences.get("language", "zh")
+    language = preferences.get("language", DEFAULT_PREFERENCES["language"])
     tag = (f'<html lang="{"en" if language == "en" else "zh-CN"}"'
            f' data-palette="{preferences["palette"]}"'
            f' data-appearance="{preferences["appearance"]}"'
@@ -867,11 +867,11 @@ def load_preferences(path):
             or value.get("palette") not in PALETTES
             or value.get("appearance") not in APPEARANCES):
         return dict(DEFAULT_PREFERENCES)
-    language = value.get("language", "zh")
+    language = value.get("language")
     return {
         "palette": value["palette"],
         "appearance": value["appearance"],
-        "language": language if language in LANGUAGES else "zh",
+        "language": language if language in LANGUAGES else DEFAULT_PREFERENCES["language"],
     }
 
 

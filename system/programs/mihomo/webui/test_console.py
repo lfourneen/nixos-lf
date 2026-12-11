@@ -426,9 +426,11 @@ class ConsoleTests(unittest.TestCase):
     def test_preferences_roundtrip_validation_and_index_injection(self):
         status, _, body = self.request("/api/preferences")
         self.assertEqual(status, 200)
-        self.assertEqual(body["result"], {"palette": "valley", "appearance": "light", "language": "zh"})
+        self.assertEqual(body["result"], {"palette": "valley", "appearance": "dark", "language": "en"})
+        self.assertIn(b'<html lang="en" data-palette="valley" data-appearance="dark" data-language="en">',
+                      console.render_index(self.web.index_template, body["result"]))
         _, token = self.pair()
-        changed = {"palette": "wuling", "appearance": "dark", "language": "en"}
+        changed = {"palette": "wuling", "appearance": "light", "language": "zh"}
         status, _, body = self.request("/api/preferences", changed, headers=token)
         self.assertEqual(status, 200)
         self.assertEqual(body["result"], changed)
@@ -441,15 +443,15 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.web.preferences_path.stat().st_mode), 0o600)
         self.assertEqual(json.loads(self.web.preferences_path.read_bytes()), changed)
         page = console.render_index(self.web.index_template, changed)
-        self.assertIn(b'lang="en"', page)
-        self.assertIn(b'data-language="en"', page)
+        self.assertIn(b'lang="zh-CN"', page)
+        self.assertIn(b'data-language="zh"', page)
         self.assertIn(b'data-palette="wuling"', page)
-        self.assertIn(b'data-appearance="dark"', page)
+        self.assertIn(b'data-appearance="light"', page)
 
     def test_two_key_preferences_migrate_to_the_default_language(self):
-        self.web.preferences_path.write_text('{"palette":"wuling","appearance":"dark"}')
+        self.web.preferences_path.write_text('{"palette":"wuling","appearance":"light"}')
         self.assertEqual(console.load_preferences(self.web.preferences_path),
-                         {"palette": "wuling", "appearance": "dark", "language": "zh"})
+                         {"palette": "wuling", "appearance": "light", "language": "en"})
 
     def test_asset_directory_follows_current_settings_until_console_changes(self):
         with tempfile.TemporaryDirectory() as directory:
