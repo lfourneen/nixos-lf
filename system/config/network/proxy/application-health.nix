@@ -11,6 +11,7 @@ let
     setpriv = "${pkgs.util-linux}/bin/setpriv";
     curl = lib.getExe pkgs.curl;
     getent = "${pkgs.glibc.getent}/bin/getent";
+    ip = "${pkgs.iproute2}/bin/ip";
     uid = desktop.uid;
     gid = config.users.groups.${desktop.group}.gid;
     group_socket = "/run/mihomo-core/core/mihomo.sock";
@@ -21,11 +22,6 @@ let
     inherit url host;
   });
   runProbe = "${lib.getExe pkgs.python3} ${./application_health.py} ${settings}";
-  # Mihomo and guest policy tables can retain default routes without an uplink.
-  hasUplink = pkgs.writeShellScript "proxy-application-has-uplink" ''
-    ${pkgs.iproute2}/bin/ip -4 route show table main type unicast default | ${pkgs.gnugrep}/bin/grep -q . ||
-      ${pkgs.iproute2}/bin/ip -6 route show table main type unicast default | ${pkgs.gnugrep}/bin/grep -q .
-  '';
 
 in
 {
@@ -47,11 +43,10 @@ in
 
     systemd.services.proxy-application-health = {
       description = "Observe system DNS and desktop HTTPS paths after a proxy selection changes";
-      after = [ "proxy-mode.service" ];
+      after = [ "network.target" "proxy-mode.service" ];
       serviceConfig = {
         Type = "oneshot";
         ExecStart = runProbe;
-        ExecCondition = hasUplink;
         RuntimeDirectory = "proxy-application-health";
         RuntimeDirectoryPreserve = true;
         TimeoutStartSec = 15;

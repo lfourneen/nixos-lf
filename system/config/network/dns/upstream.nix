@@ -15,6 +15,10 @@ let
     nmcli = "${pkgs.networkmanager}/bin/nmcli";
     dhcpcd = "${pkgs.dhcpcd}/sbin/dhcpcd";
     dhcpcd_config = dhcpcdConfig;
+
+    # dhcpcd's 0600 control socket needs CAP_DAC_OVERRIDE, so its exit hook
+    # mirrors the current DHCPv4 DNS servers into this runtime file instead.
+    lease_directory = if config.networking.dhcpcd.enable then "/run/dhcpcd" else null;
     dhcp_interfaces = dhcpIfaces;
     interfaces = [ m.wired.name m.wireless.name ];
   });
@@ -191,7 +195,8 @@ in
   # recovery routes in A.
   systemd.services.dns-upstream = {
     description = "Select the DNS route for the enforced network policy";
-    after = [ "network.target" "nftables.service" ];
+    wants = [ "dnsmasq.service" ];
+    after = [ "network.target" "nftables.service" "dnsmasq.service" "unbound.service" ];
     wantedBy = [ "multi-user.target" ];
     unitConfig.StartLimitIntervalSec = 0;
     unitConfig.OnFailure = [ "netsec-alert@%n.service" ];
@@ -251,7 +256,6 @@ in
         budget_epoch=$(cat /proc/sys/kernel/random/uuid)
         no_resolver_logged=0
         PL_TOTAL=1800; budget_left=1800
-        ready_sent=0
         policy_version=-1
         split='{"entries":[],"context":null}'
         client_probe_retry=""
@@ -300,6 +304,19 @@ in
           fi
           [[ "$boot_until" =~ ^[0-9]+$ ]] || return 1
           ''}
+        }
+        dot_routes_unreachable() {
+          local address result
+          for address in ${lib.escapeShellArgs (map (endpoint: endpoint.address) m.dotEndpoints)}; do
+            if result=$(LC_ALL=C timeout 1 ip route get "$address" ipproto tcp dport ${toString port.dot} 2>&1); then
+              return 1
+            fi
+            case "$result" in
+              'RTNETLINK answers: Network is unreachable'|'RTNETLINK answers: No route to host') ;;
+              *) return 1 ;;
+            esac
+          done
+          return 0
         }
         dot_ok() {
           local probe_exit=0
@@ -502,12 +519,9 @@ in
           if [ "$notify" = 1 ]; then ${config.my.proxy.requestVerify}; fi
         }
 
-        # A safe seed exists from tmpfiles. Reconcile every pass, including a
-        # failed reload and same-status DHCP DNS changes; no state-only shortcut.
-        # Release dnsmasq's After= dependency before asking systemd to start it.
-        # This is process readiness; state.json remains pending until apply.
+        # The DNS daemons have completed their startup jobs. Process readiness
+        # is separate from forwarding, which is reconciled on every pass.
         systemd-notify --ready
-        ready_sent=1
         while true; do
           # Settle journaled leases even after expiry or coordinator restart.
           if ! budget view; then
@@ -551,8 +565,8 @@ in
           dot_result='{"status":"not-probed","rcode":null,"ede":[],"detail":"not-probed"}'
           host_dns=(dns)
           if [ "$mode" != proxy ]; then host_dns+=(direct-dns); fi
-          if ! ${config.my.proxy.listenerCheck} "''${host_dns[@]}" >/dev/null 2>&1; then
-            new_status=resolver-error; state_reason='local DNS listener identity mismatch'
+          if ! listener_detail=$(${config.my.proxy.listenerCheck} "''${host_dns[@]}" 2>&1); then
+            new_status=resolver-error; state_reason="local DNS listener check failed: $listener_detail"
           elif [ "$mode" = proxy ] && { ! $MIHOMO_ON || ! dns_listener_up; }; then
             new_status=resolver-error; state_reason='mihomo DNS listener identity mismatch'
             hits=0; misses=0
@@ -586,7 +600,13 @@ in
               dot_stalls=0; dot_recovery_attempted=0
               load_budget || exit 1
             fi
-            if dot_ok; then
+            if [ "$allow_plaintext" = 0 ] && dot_routes_unreachable; then
+              # Keep the local resolver and its cache available while offline.
+              # Probe again when a route returns, including over IPv6 or Wi-Fi.
+              window_until=0
+              new_status=degraded-dot-only
+              state_reason='mode-a: no route to configured encrypted DNS'
+            elif dot_ok; then
               dot_grace_rounds=0; dot_fails=0; no_resolver_logged=0; ever_secure=1
               new_status=dot
               state_reason='mode-a: encrypted upstream and DNSSEC validation healthy'
@@ -674,7 +694,6 @@ in
             degraded_rounds=$((degraded_rounds + 1))
             if [ "$interval" -lt 15 ]; then interval=$((interval * 2 > 15 ? 15 : interval * 2)); fi
           fi
-          if [ "$ready_sent" = 0 ]; then systemd-notify --ready; ready_sent=1; fi
           systemd-notify WATCHDOG=1
           [ "$woken" = 0 ] || continue
           nap "$interval"
@@ -686,19 +705,42 @@ in
     };
   };
 
-  # dnsmasq must not start before dns-upstream's initial write, but dns-upstream's stop
-  # must not take it down: keep the ordering, use wants instead of requires.
-  systemd.services.dnsmasq.wants = [ "dns-upstream.service" ];
-  systemd.services.dnsmasq.after = [ "dns-upstream.service" "unbound.service" ];
+  systemd.services.dnsmasq.after = [ "nftables.service" "unbound.service" ];
 
-  # Pre-seed servers.conf with the DoT default so dnsmasq can start even if
-  # dns-upstream has not run yet; the script rewrites it at startup and on a switch.
+  # dns-upstream runs without CAP_DAC_OVERRIDE, so it cannot read dhcpcd's
+  # 0600 control socket. The exit hook mirrors the current DHCPv4 DNS servers
+  # before the uplink wake tells link discovery to read them.
+  networking.dhcpcd.runHook = lib.mkBefore ''
+    if [ -n "''${interface:-}" ]; then
+      dns_mirror_file="/run/dhcpcd/dns-$interface"
+      case "$reason" in
+        BOUND|RENEW|REBIND|REBOOT|INFORM|TIMEOUT|STATIC)
+          dns_mirror_tmp=
+          if [ -n "''${new_domain_name_servers:-}" ] \
+            && dns_mirror_tmp=$(${pkgs.coreutils}/bin/mktemp "$dns_mirror_file.XXXXXX") \
+            && printf "domain_name_servers='%s'\n" "$new_domain_name_servers" > "$dns_mirror_tmp" \
+            && ${pkgs.coreutils}/bin/chmod 0644 "$dns_mirror_tmp" \
+            && ${pkgs.coreutils}/bin/mv -fT -- "$dns_mirror_tmp" "$dns_mirror_file"; then
+            :
+          else
+            [ -z "$dns_mirror_tmp" ] || ${pkgs.coreutils}/bin/rm -f -- "$dns_mirror_tmp"
+            ${pkgs.coreutils}/bin/rm -f -- "$dns_mirror_file"
+          fi
+          ;;
+        PREINIT|EXPIRE|FAIL|NAK|NOCARRIER|STOP|RELEASE|DEPARTED)
+          ${pkgs.coreutils}/bin/rm -f -- "$dns_mirror_file"
+          ;;
+      esac
+    fi
+  '';
+
+  # dnsmasq can bind with an empty servers-file. The coordinator selects a
+  # default upstream after authenticating the listeners and reading policy.
   systemd.tmpfiles.rules = [
     "d /run/dns-policy 0755 root root -"
     "f /run/dns-policy/split-epoch 0644 root root - 0"
     "d /run/dns-upstream 0755 root root -"
-    "f /run/dns-upstream/servers.conf 0644 root root - server=127.0.0.1#${toString port.unbound}"
-    "f /run/dns-upstream/base-servers.conf 0644 root root - server=127.0.0.1#${toString port.unbound}"
+    "f /run/dns-upstream/servers.conf 0644 root root -"
+    "f /run/dns-upstream/base-servers.conf 0644 root root -"
   ];
 }
-

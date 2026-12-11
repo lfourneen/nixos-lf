@@ -199,7 +199,9 @@ pkgs.testers.runNixOSTest {
 
     services.avahi.enable = lib.mkForce false;
     networking.networkmanager.unmanaged = [ "interface-name:eth*" "interface-name:ens1" "interface-name:wlo1" ];
-    networking.interfaces.ens1.useDHCP = lib.mkForce false;
+
+    # Preserve wired ownership for DNS discovery in the strict DNS test.
+    networking.interfaces.ens1.useDHCP = lib.mkForce strictDns;
 
     # No external network is used by this test. Keep daemon startup independent
     # of a real DHCP lease and use one local peer for every DNS/HTTP/SOCKS flow.
@@ -315,6 +317,20 @@ pkgs.testers.runNixOSTest {
     ${if routing then "machine.start(allow_reboot=True)" else "start_all()"}
     machine.wait_for_unit("nftables.service")
     machine.wait_for_unit("proxy-mode.service")
+    ${pkgs.lib.optionalString strictDns ''
+    with subtest("cold boot without an uplink authenticates both local DNS listeners"):
+        machine.succeed("test ! -e /sys/class/net/ens1 && test -z \"$(ip -4 route show default)$(ip -6 route show default)\"")
+        machine.wait_until_succeeds("jq -e '.session == \"offline\" and .mode == \"degraded-dot-only\" and .dnssec_status == \"not-probed\" and .window_until == 0' /run/dns-upstream/state.json", timeout=60)
+
+        def activation_time(unit):
+            return int(machine.succeed(f"systemctl show -p ActiveEnterTimestampMonotonic --value {unit}.service"))
+
+        dns_ready = activation_time("dns-upstream")
+        for unit in ("dnsmasq", "unbound"):
+            assert 0 < activation_time(unit) <= dns_ready, unit
+        boot_log = machine.succeed("journalctl -b -u dns-upstream.service --no-pager")
+        assert " -> resolver-error " not in boot_log, boot_log
+    ''}
     ${pkgs.lib.optionalString (ech != null || egressBrowser != null) ''
     machine.wait_until_succeeds("test -S ${desktopRuntime}/wayland-0 && test -S ${desktopRuntime}/pulse/native", timeout=40)
     ''}
@@ -403,7 +419,7 @@ pkgs.testers.runNixOSTest {
             raise
     ''}
     ${pkgs.lib.optionalString strictDns ''
-    machine.wait_until_succeeds("jq -e '.mode == \"degraded-dot-only\" and .encryption_policy == \"strict\" and .window_until == 0' /run/dns-upstream/state.json", timeout=90)
+    machine.wait_until_succeeds("jq -e '.session != \"offline\" and .mode == \"degraded-dot-only\" and .dnssec_status == \"unavailable\" and .window_until == 0' /run/dns-upstream/state.json", timeout=90)
     # A root override and a forged, long-lived request cannot mint public DNS
     # permission. Even direct insertion into the old set has no accept rule.
     machine.succeed("touch /run/dns-upstream/force-plaintext; systemctl restart dns-upstream.service")
@@ -420,11 +436,14 @@ pkgs.testers.runNixOSTest {
     machine.fail("python3 /etc/netsec-dns.py query 2001:db8:dead::1 --mark 6666")
     assert int(machine.succeed("nft -j list chain inet lf_filter lf_dns_guard | jq '[.nftables[].rule.expr[]? | .counter.packets // 0] | add'")) > drops
     machine.succeed("ip link add tailscale0 type veth peer name tail-peer; ip link set tail-peer netns outside; ip addr add 100.100.100.99/24 dev tailscale0; ip link set tailscale0 up; ip -n outside addr add 100.100.100.100/24 dev tail-peer; ip -n outside link set tail-peer up")
-    machine.succeed("python3 /etc/netsec-dns.py query 100.100.100.100 --mark 6666")
+    magic_query = "python3 /etc/netsec-dns.py query 100.100.100.100 --mark 6666"
+    machine.fail(magic_query)
+    machine.succeed("index=$(cat /sys/class/net/tailscale0/ifindex); nft add element inet lf_filter magic_dns_link \"{ $index timeout 30s }\"")
+    machine.succeed(magic_query)
     # The MagicDNS address alone cannot exempt a physical-uplink query.
     machine.succeed("ip route add 100.100.100.100/32 via 100.67.0.1 dev ens1")
-    machine.fail("python3 /etc/netsec-dns.py query 100.100.100.100 --mark 6666")
-    machine.succeed("ip route del 100.100.100.100/32; ip link del tailscale0")
+    machine.fail(magic_query)
+    machine.succeed("ip route del 100.100.100.100/32; nft flush set inet lf_filter magic_dns_link; ip link del tailscale0")
     # Explicit split permission remains usable in strict mode.
     machine.succeed("nft add element inet lf_filter dns_split4 '{ ens1 . 100.67.0.1 timeout 120s }'; python3 /etc/netsec-dns.py query 100.67.0.1 --uid 985")
     machine.succeed("nft flush set inet lf_filter dns_split4; nft flush set inet lf_filter dns_plaintext4; rm /run/dns-upstream/force-plaintext; systemctl start dns-upstream.service")

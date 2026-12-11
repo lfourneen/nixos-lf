@@ -533,7 +533,7 @@ in
       '';
       runHook = ''
         case "$reason" in
-          BOUND|RENEW|REBIND|REBOOT|EXPIRE|FAIL|NAK|NOCARRIER|CARRIER|STOP|BOUND6|RENEW6|REBIND6|EXPIRE6|ROUTERADVERT)
+          BOUND|RENEW|REBIND|REBOOT|INFORM|TIMEOUT|STATIC|EXPIRE|FAIL|NAK|NOCARRIER|CARRIER|STOP|RELEASE|DEPARTED|BOUND6|RENEW6|REBIND6|EXPIRE6|ROUTERADVERT)
             ${lib.optionalString config.my.proxy.runtimeRouting ''
             if [ -e /run/proxy-mode/source-recovery ]; then
               ${pkgs.systemd}/bin/systemctl --no-ask-password start --no-block mihomo-source-recovery-revoke.service

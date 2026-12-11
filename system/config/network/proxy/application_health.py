@@ -98,6 +98,21 @@ def selections(settings):
     return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
 
+def has_uplink(ip):
+    # Proxy and guest policy tables can retain defaults after the uplink drops.
+    for family in ('-4', '-6'):
+        try:
+            result = subprocess.run([ip, '-j', family, 'route', 'show', 'table', 'main', 'type', 'unicast', 'default'],
+                                    capture_output=True, timeout=1, check=True)
+            routes = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        if isinstance(routes, list) and any(isinstance(route, dict) and 'linkdown' not in route.get('flags', ())
+                                            for route in routes):
+            return True
+    return False
+
+
 def run(settings, settings_path, state, root=Path('/run')):
     def authority():
         view = state.readiness(root=root, target='proxy', path='core', maximum=settings['max_age'],
@@ -106,7 +121,7 @@ def run(settings, settings_path, state, root=Path('/run')):
 
     report = root / 'proxy-application-health/status.json'
     binding = authority()
-    if binding is None:
+    if binding is None or not has_uplink(settings['ip']):
         return
     try:
         selected = selections(settings)

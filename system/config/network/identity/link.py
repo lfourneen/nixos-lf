@@ -34,6 +34,22 @@ def resolvers(text):
     return sorted(result)
 
 
+def lease_text(settings, interface):
+    """Read the DHCPv4 DNS mirror without opening dhcpcd's privileged socket.
+
+    The daemon's control socket is 0600, so the DNS service would need
+    CAP_DAC_OVERRIDE to query it. Its exit hook writes the current DHCPv4
+    variables to a world-readable runtime file instead.
+    """
+    directory = settings.get("lease_directory")
+    if directory:
+        try:
+            return (Path(directory) / f"dns-{interface}").read_text()
+        except OSError:
+            return ""
+    return command([settings["dhcpcd"], "--config", settings["dhcpcd_config"], "-U", "-4", interface])
+
+
 def kernel_value(path):
     try:
         return Path(path).read_text().strip()
@@ -67,12 +83,15 @@ def main(settings):
     interface = route["dev"]
     lease = ""
     if interface in settings["dhcp_interfaces"]:
-        lease = command([settings["dhcpcd"], "--config", settings["dhcpcd_config"], "-U", "-4", interface])
+        lease = lease_text(settings, interface)
     servers = resolvers(lease)
     if not servers:
         # IP4.DNS is the applied resolver list, which is deliberately empty once
-        # ignore-auto-dns is enabled. DHCP4.OPTION preserves the original lease.
-        servers = resolvers(command([settings["nmcli"], "-g", "DHCP4.OPTION", "device", "show", interface]))
+        # ignore-auto-dns is enabled. Request one labeled line per DHCP option
+        # so the DNS option cannot be hidden in nmcli's pipe-delimited array.
+        options = command([settings["nmcli"], "-m", "multiline", "-f", "DHCP4.OPTION", "device", "show", interface])
+        servers = resolvers("\n".join(line.partition(":")[2] for line in options.splitlines()
+                                      if line.startswith("DHCP4.OPTION[")))
     addresses = command([settings["ip"], "-j", "-4", "addr", "show", "dev", interface])
     addresses = json.loads(addresses or "[]")
     local = sorted(a["local"] for link in addresses for a in link.get("addr_info", []) if a.get("scope") == "global")

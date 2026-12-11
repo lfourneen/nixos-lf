@@ -101,18 +101,21 @@ class ApplicationHealthTests(unittest.TestCase):
 
     def test_application_samples_require_ready_b_and_current_selections(self):
         settings = dict(max_age=120, verification_max_age=420, setpriv='setpriv', uid=1000, gid=100,
-                        python='python3')
+                        python='python3', ip='ip')
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'proxy-application-health').mkdir()
             report = root / 'proxy-application-health/status.json'
             with patch.object(state, 'readiness', return_value={'ready': False}), \
+                    patch.object(app_health, 'has_uplink') as uplink, \
                     patch.object(app_health, 'selections') as select:
                 app_health.run(settings, 'settings', state, root)
+                uplink.assert_not_called()
                 select.assert_not_called()
             for selected in ('different', 'same'):
                 with patch.object(state, 'readiness', return_value={'ready': True}), \
                         patch.object(state, 'application_probe_binding', return_value={'policy_version': 1}), \
+                        patch.object(app_health, 'has_uplink', return_value=True), \
                         patch.object(app_health, 'selections', side_effect=['same', selected]), \
                         patch.object(app_health.subprocess, 'run', return_value=subprocess.CompletedProcess(
                             [], 0, b'{"system-dns":"passed","rules-https":"failed"}')) as worker, \
@@ -122,6 +125,27 @@ class ApplicationHealthTests(unittest.TestCase):
                 self.assertIn('--clear-groups', args)
                 self.assertEqual(args[args.index('--reuid') + 1], '1000')
                 self.assertEqual(report.exists(), selected == 'same')
+
+    def test_scheduled_probe_skips_when_only_defaults_are_down(self):
+        settings = dict(max_age=120, verification_max_age=420, ip='ip')
+        routes = [subprocess.CompletedProcess([], 0, b'[{"dev":"ens1","flags":["linkdown"]}]'),
+                  subprocess.CompletedProcess([], 0, b'[]')]
+        with patch.object(state, 'readiness', return_value={'ready': True}), \
+                patch.object(state, 'application_probe_binding', return_value={'policy_version': 1}), \
+                patch.object(app_health.subprocess, 'run', side_effect=routes), \
+                patch.object(app_health, 'selections') as select:
+            app_health.run(settings, 'settings', state)
+        select.assert_not_called()
+
+    def test_route_lookup_timeout_allows_an_ipv6_uplink(self):
+        routes = [subprocess.TimeoutExpired(['ip'], 1),
+                  subprocess.CompletedProcess([], 0, b'[{"dev":"wlo1","flags":[]}]')]
+        with patch.object(app_health.subprocess, 'run', side_effect=routes) as run:
+            self.assertTrue(app_health.has_uplink('ip'))
+        self.assertEqual([call.args[0][2] for call in run.call_args_list], ['-4', '-6'])
+        for call in run.call_args_list:
+            self.assertEqual(call.args[0][5:], ['table', 'main', 'type', 'unicast', 'default'])
+            self.assertEqual(call.kwargs['timeout'], 1)
 
 
 class ClientDNSProbeTests(unittest.TestCase):
@@ -1936,6 +1960,55 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(link.resolvers("domain_name_servers = 192.0.2.53 127.0.0.1\nlease_time = 10"), ["192.0.2.53"])
         self.assertEqual(link.resolvers("domain_name_servers='192.0.2.53,192.0.2.54'"), ["192.0.2.53", "192.0.2.54"])
 
+    def test_reads_runtime_lease_mirror_without_daemon_socket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "dns-ens1").write_text("domain_name_servers='192.0.2.53'\n")
+            settings = {"ip": "ip", "nmcli": "nmcli", "interfaces": ["ens1"],
+                        "dhcp_interfaces": ["ens1"], "lease_directory": directory}
+            calls = []
+
+            def run(argv):
+                calls.append(argv)
+                if "route" in argv: return '[{"dev":"ens1","gateway":"100.67.0.1"}]'
+                if "addr" in argv: return '[]'
+                return ""
+
+            with patch.object(link, "command", side_effect=run), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                link.main(settings)
+        self.assertEqual(json.loads(output.getvalue())["servers"], ["192.0.2.53"])
+        self.assertFalse(any(Path(argv[0]).name == "dhcpcd" for argv in calls))
+
+    def test_missing_lease_file_does_not_query_dhcpcd_socket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = {"ip": "ip", "nmcli": "nmcli", "interfaces": ["ens1"],
+                        "dhcp_interfaces": ["ens1"], "lease_directory": directory}
+            calls = []
+
+            def run(argv):
+                calls.append(argv)
+                if "route" in argv: return '[{"dev":"ens1","gateway":"100.67.0.1"}]'
+                if "addr" in argv: return '[]'
+                if "DHCP4.OPTION" in argv: return "DHCP4.OPTION[1]: domain_name_servers = 192.0.2.54"
+                return ""
+
+            with patch.object(link, "command", side_effect=run), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                link.main(settings)
+        self.assertEqual(json.loads(output.getvalue())["servers"], ["192.0.2.54"])
+        self.assertFalse(any(Path(argv[0]).name == "dhcpcd" for argv in calls))
+
+    def test_no_uplink_does_not_read_dhcp_resolvers(self):
+        settings = {"ip": "ip", "interfaces": ["eth1", "wlo1"],
+                    "dhcp_interfaces": ["eth1"], "lease_directory": "/run/dhcpcd"}
+        for routes in ([], [{"dev": "eth1", "flags": ["linkdown"]}]):
+            with self.subTest(routes=routes), \
+                    patch.object(link, "command", return_value=json.dumps(routes)) as command, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                link.main(settings)
+                command.assert_called_once_with(["ip", "-j", "-4", "route", "show", "table", "main", "default"])
+                self.assertEqual(json.loads(output.getvalue()), {"identity": "offline", "interface": "", "servers": []})
+
     def test_dhcp_changes_keep_budget_but_reconnect_does_not(self):
         settings = {"ip": "ip", "nmcli": "nmcli", "dhcpcd": "dhcpcd", "dhcpcd_config": "unused",
                     "interfaces": ["ens1"], "dhcp_interfaces": ["ens1"]}
@@ -1976,12 +2049,16 @@ class LinkTests(unittest.TestCase):
             calls.append(argv)
             if "route" in argv: return '[{"dev":"wlo1"}]'
             if "addr" in argv: return '[]'
-            if "DHCP4.OPTION" in argv: return "domain_name_servers = 192.0.2.53"
+            if "DHCP4.OPTION" in argv:
+                return ("DHCP4.OPTION[1]: broadcast_address = 192.0.2.255\n"
+                        "DHCP4.OPTION[2]: domain_name_servers = 192.0.2.53\n"
+                        "DHCP4.OPTION[3]: routers = 192.0.2.1\n")
             return "/org/freedesktop/NetworkManager/ActiveConnection/1"
 
-        with patch.object(link, "command", side_effect=command), contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(link, "command", side_effect=command), contextlib.redirect_stdout(io.StringIO()) as output:
             link.main(settings)
-        self.assertTrue(any("DHCP4.OPTION" in argv for argv in calls))
+        self.assertEqual(json.loads(output.getvalue())["servers"], ["192.0.2.53"])
+        self.assertIn(["nmcli", "-m", "multiline", "-f", "DHCP4.OPTION", "device", "show", "wlo1"], calls)
         self.assertFalse(any("IP4.DNS" in argv for argv in calls))
 
 

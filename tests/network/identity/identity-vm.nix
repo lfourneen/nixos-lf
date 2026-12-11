@@ -75,6 +75,14 @@ pkgs.testers.runNixOSTest {
     environment.etc."identity-capture.py".source = ./identity_fixture.py;
     environment.etc."identity-settings.json".source = config.my.hardening.linkIdentitySettings;
     environment.etc."identity-tool.py".source = ../../../system/config/network/identity/link_identity.py;
+    environment.etc."dns-link.py".source = ../../../system/config/network/identity/link.py;
+    environment.etc."dns-link.json".text = builtins.toJSON {
+      ip = "${pkgs.iproute2}/bin/ip";
+      nmcli = "${pkgs.networkmanager}/bin/nmcli";
+      interfaces = [ config.my.machine.wired.name config.my.machine.wireless.name ];
+      dhcp_interfaces = [ config.my.machine.wired.name ];
+      lease_directory = "/run/dhcpcd";
+    };
     environment.etc."identity-hostapd.conf".text = ''
       interface=ap0
       driver=nl80211
@@ -91,6 +99,7 @@ pkgs.testers.runNixOSTest {
       port=0
       enable-ra
       dhcp-range=10.44.0.10,10.44.0.40,255.255.255.0,1h
+      dhcp-option=option:dns-server,10.44.0.53
       dhcp-range=fd42:44::10,fd42:44::40,64,1h
       ra-param=ap0,5,15
       dhcp-leasefile=/tmp/identity-ap.leases
@@ -312,5 +321,12 @@ pkgs.testers.runNixOSTest {
     client.fail("ip neigh show to 10.44.0.1 dev wlo1 | grep -q PERMANENT")
     client.fail("ip neigh show to 192.168.9.10 dev ens1 | grep -q PERMANENT")
     client.fail("nft list table arp lf_arp")
+
+    with subtest("Wi-Fi supplies raw DHCP DNS with wired disconnected"):
+        client.succeed("systemctl stop dhcpcd && ip link set ens1 down")
+        client.succeed(f"nmcli connection down uuid {uuids[0]} && nmcli connection modify uuid {uuids[0]} ipv4.ignore-auto-dns yes && nmcli --wait 30 connection up uuid {uuids[0]}")
+        client.succeed("test -z \"$(nmcli -g IP4.DNS device show wlo1)\"")
+        observation = json.loads(client.succeed("python3 /etc/dns-link.py /etc/dns-link.json"))
+        assert observation["interface"] == "wlo1" and observation["servers"] == ["10.44.0.53"], observation
   '';
 }

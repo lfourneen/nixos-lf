@@ -215,6 +215,55 @@ let
         touch "$out"
       '';
 
+      proxy-dns-startup-config = let
+        host = self.nixosConfigurations.lfour.config;
+        upstream = host.systemd.services.dns-upstream;
+        dhcpcdHook = pkgs.writeText "dhcpcd.exit-hook" host.environment.etc."dhcpcd.exit-hook".text;
+      in assert builtins.elem "dnsmasq.service" upstream.wants;
+      assert builtins.elem "dnsmasq.service" upstream.after;
+      assert builtins.elem "unbound.service" upstream.after;
+      assert !(builtins.elem "dns-upstream.service" host.systemd.services.dnsmasq.after);
+      assert builtins.elem "nftables.service" host.systemd.services.dnsmasq.after;
+      assert builtins.elem "f /run/dns-upstream/servers.conf 0644 root root -" host.systemd.tmpfiles.rules;
+      assert builtins.elem "f /run/dns-upstream/base-servers.conf 0644 root root -" host.systemd.tmpfiles.rules;
+      pkgs.runCommand "dns-startup-config" { } ''
+        ${pkgs.bash}/bin/bash -n ${upstream.serviceConfig.ExecStart}
+        ${pkgs.bash}/bin/bash -n ${dhcpcdHook}
+        export mirror="$TMPDIR/dhcpcd"
+        mkdir "$mirror"
+        cat > "$TMPDIR/systemctl" <<'EOF'
+        #!${pkgs.runtimeShell}
+        if [ "$*" = '--no-ask-password start --no-block proxy-net-wake.service' ]; then
+          cat "$mirror/dns-$interface" > "$mirror/at-wake" 2>/dev/null || true
+        fi
+        EOF
+        chmod +x "$TMPDIR/systemctl"
+        sed -e "s|/run/dhcpcd/|$mirror/|g" \
+          -e "s|${pkgs.systemd}/bin/systemctl|$TMPDIR/systemctl|g" ${dhcpcdHook} > hook
+        event() {
+          interface=ens1 reason="$1" new_domain_name_servers="$2" ${pkgs.bash}/bin/bash hook
+        }
+        for bind in BOUND RENEW REBIND REBOOT INFORM TIMEOUT STATIC; do
+          event "$bind" '192.0.2.53 192.0.2.54'
+          test "$(stat -c %a "$mirror/dns-ens1")" = 644
+          test "$(cat "$mirror/at-wake")" = "domain_name_servers='192.0.2.53 192.0.2.54'"
+        done
+        event BOUND6 '2001:db8::53'
+        event CARRIER ""
+        test "$(cat "$mirror/dns-ens1")" = "domain_name_servers='192.0.2.53 192.0.2.54'"
+        event RENEW '198.51.100.53'
+        test "$(cat "$mirror/at-wake")" = "domain_name_servers='198.51.100.53'"
+        event RENEW ""
+        test ! -e "$mirror/dns-ens1"
+        test ! -s "$mirror/at-wake"
+        for drop in EXPIRE FAIL NAK NOCARRIER STOP RELEASE DEPARTED PREINIT; do
+          event BOUND '192.0.2.53'
+          event "$drop" ""
+          test ! -e "$mirror/dns-ens1"
+        done
+        touch "$out"
+      '';
+
       proxy-egress-config = self.nixosConfigurations.lfour.config.my.hardening.directEgress.configCheck;
       proxy-guest-config = let
         c = self.nixosConfigurations.lfour.config;
