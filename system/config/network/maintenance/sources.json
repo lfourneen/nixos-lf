@@ -68,10 +68,10 @@
       "recipe": "edde35a704d080e1e67c0084aff0b057589222fc6302cc2c4d37af84322c5d4f"
     },
     "tailscale": {
-      "version": "1.106.3",
-      "source": "sha256-xdNOzdp+ZI4y2zL4nYnvccFxq/cchQ+S3AG3Qwyf2/w=",
-      "dependencies": "sha256-OtxkMh/cpH2wN0+yThIRCVgtTwzK7rCqDl0LDgrVEYg=",
-      "recipe": "00468f4a95c4482e9bbdb578d3433b0526a71802840fa6c675ca84fde08612a9"
+      "version": "1.106.4",
+      "source": "sha256-Mgi9NeM+U/Abkz1HCHg0vTrEOS4FJpASmJBGIvIVnPE=",
+      "dependencies": "sha256-NCb6McDN52eo4QAeLyMTg7U7pNPeX91yy85LGv9sNJA=",
+      "recipe": "4d084fe48133c30d7c7fd37fed7b474a103b8fee90257e26e9777e16b8b19f67"
     },
     "unbound": {
       "version": "1.26.2",

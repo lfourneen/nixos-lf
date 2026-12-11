@@ -46,7 +46,7 @@
       "pins": [],
       "flake": {
         "input": "nixpkgs-unstable",
-        "rev": "f13cc2263db2091fb4650f8029eb334455cbde33"
+        "rev": "a349d4b3ce421fa2a68b233bf13609665ebf0884"
       }
     },
     {
@@ -84,7 +84,7 @@
       "pins": [],
       "flake": {
         "input": "llm-agents",
-        "rev": "f46e5c53ed027aa52192272dc151e9666922f3ff"
+        "rev": "2bc8d3a15ef31587a65e7e3804a087eac103b169"
       }
     },
     {
@@ -103,7 +103,7 @@
       "pins": [],
       "flake": {
         "input": "noctalia",
-        "rev": "3de8094d7c4f661f37e621e64280766887f91d39"
+        "rev": "5e06dde3a3f668f6861e33b83139c16500642879"
       }
     },
     {
@@ -122,7 +122,7 @@
       "pins": [],
       "flake": {
         "input": "umbriel",
-        "rev": "211c436f25cc64b1fd2201e0e9c1118e39f9bb21"
+        "rev": "6d7fedda447450b7bb8e17fa14e301fdf29ff8a7"
       }
     },
     {
@@ -179,7 +179,7 @@
       "pins": [],
       "flake": {
         "input": "luciole",
-        "rev": "fec4265c3a3fc55834972b47eed1b527b6afa2c6"
+        "rev": "f340211d9660e7f456b5d427e2ae3c5f4ef3e91d"
       }
     },
     {
@@ -217,7 +217,7 @@
       "pins": [],
       "flake": {
         "input": "disko",
-        "rev": "4c5311618475463ea759d4a6f8db95e135e665e4"
+        "rev": "e1bafa5eb173b5449fd61e5cb39ec175418fb15e"
       }
     },
     {
@@ -255,7 +255,7 @@
       "pins": [],
       "flake": {
         "input": "hermes-agent",
-        "rev": "2e0157dd930767521e3f9ed1a7f61a7b59a0576d"
+        "rev": "750c82d8c6ea29fe0d431cd71d4baef86692eb64"
       }
     },
     {
@@ -293,7 +293,7 @@
       "pins": [],
       "flake": {
         "input": "mcp-nixos",
-        "rev": "2b0b86ceda72ec5c5d0d78ac3130ccf024f6a7ff"
+        "rev": "f69640d452cde97a41cc2377962412a71004f2c5"
       }
     },
     {
@@ -747,5 +747,5 @@
       "network_ref": "browser-isolation"
     }
   ],
-  "lock_graph_sha256": "fe6bc7a9985937a07db0d479d410df91e25b96bfadff7dbfd745c8d855201609"
+  "lock_graph_sha256": "d89f1e2b9adcd56197533c0b1e19aea663406d51d62419ba80d471fdfb232a36"
 }
