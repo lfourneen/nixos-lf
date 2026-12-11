@@ -131,6 +131,12 @@ lib.mkIf h.hotspot.managed {
     };
   };
 
+  # A sysfs rename can escape the path watcher. Trigger provisioning when udev
+  # sees the final radio name, including after an interface rename.
+  services.udev.extraRules = ''
+    SUBSYSTEM=="net", ACTION=="add|move", KERNEL=="${radio}", ENV{DEVTYPE}=="wlan", TAG+="systemd", ENV{SYSTEMD_WANTS}+="${interfaceUnit}.service"
+  '';
+
   systemd.paths.${interfaceUnit} = {
     description = "Watch for the hotspot radio";
     wantedBy = [ "multi-user.target" ];
