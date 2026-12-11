@@ -9,6 +9,7 @@
 
     # Files
     ./host.nix
+    ./hotspot.nix
     ./network.nix
     ./options.nix
   ];

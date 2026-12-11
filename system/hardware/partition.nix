@@ -49,6 +49,12 @@
         group = "unbound-infrastructure";
         mode = "0700";
       }
+      ++ lib.optional config.my.hardening.hotspot.managed {
+        directory = "/var/lib/hotspot-client-control";
+        user = "hotspot-client-control";
+        group = "hotspot-client-control";
+        mode = "0700";
+      }
       ++ lib.optional config.my.hardening.wired.persistDhcpIdentity "/var/lib/dhcpcd";
 
     files = [

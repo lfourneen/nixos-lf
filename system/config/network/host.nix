@@ -35,6 +35,9 @@ in
   my.proxy.subscriptionTrust = "fixed";
   my.proxy.dnsEncryption = "strict";
 
+  # The desktop session starts a saved hotspot explicitly through NetworkManager.
+  my.hardening.hotspot.managed = lib.mkDefault true;
+
   # B validates DNSSEC through the core validators and keeps a domestic split:
   # `geosite:cn` uses 360 DoH over a direct connection, everything else the
   # remote-proxied Cloudflare/Google DoH. A validates through Unbound and the

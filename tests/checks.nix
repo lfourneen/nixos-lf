@@ -139,6 +139,13 @@ let
         touch "$out"
       '';
 
+      hotspot-regressions = pkgs.runCommand "hotspot-regressions" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+        python3 ${./network/unit/test_hotspot.py} \
+          ${../system/config/network/hotspotctl.py} ${../system/config/network/hotspot-dhcp.py} \
+          ${../system/config/network/hotspot-clients.py}
+        touch "$out"
+      '';
+
       proxy-upgrade-review = let
         review = builtins.fromJSON (builtins.readFile ../system/config/network/maintenance/sources.json);
         required = pkgs.lib.unique (pkgs.lib.concatMap (entry: entry.checks) (builtins.attrValues review.components));

@@ -179,6 +179,23 @@ Avahi advertises only on loopback, tailnet, and an explicitly enabled AP—never
 
 Private forwarding defaults to restricted for every role, including hotspots. `guestPrivateExceptions` grants exact ingress interface, private destination CIDR, and TCP/UDP ports, while `trust="trusted"` opens private routing for a development network without exposing arbitrary host services or granting public B/C forwarding (legacy `guestPrivateEgress=true` trusts only libvirt/Waydroid roles without an explicit `trust`, and per-interface settings win).
 
+The desktop host enables `my.hardening.hotspot.managed` to provision a dedicated virtual AP and restricted IPv4 guest gateway. Open, WPA2 Personal, WPA2/WPA3 Personal and WPA3 Personal profiles all use client isolation. WPA2-only mode uses compatibility settings for older clients. Enterprise AP authentication requires a separate RADIUS-capable deployment. **A** forwards through the wired uplink, healthy **B** uses the guest TPROXY inlet, and **C** blocks public forwarding. Profiles and passwords are saved by NetworkManager under its normal session permissions.
+
+Create and run a hotspot from a terminal:
+
+```sh
+hotspotctl create "Guest Wi-Fi"
+hotspotctl start "Guest Wi-Fi"
+hotspotctl edit "Guest Wi-Fi" --ssid "New guest Wi-Fi"
+hotspotctl stop
+```
+
+`hotspotctl status` lists the saved names and NetworkManager UUIDs. Native NetworkManager clients can activate those profiles. For example, run `nmcli connection up uuid UUID ifname ap0` and `nmcli connection down uuid UUID`. A saved channel works while the physical radio can use it. `hotspotctl start` checks the current client channel before activation and selects a permitted, non-DFS 2.4 or 5 GHz channel.
+
+Use `hotspotctl clients` for current Wi-Fi associations with observed IP addresses and their MAC addresses. `hotspotctl disconnect MAC` ends a current association. Clients can reconnect unless a network access rule blocks them.
+
+`hotspotctl client-policy` shows the saved AP access policy. To edit it, use `hotspotctl client-policy FILE` with JSON fields `allow_only`, `allowed`, `denied`, `max_clients`, `upload_mbps` and `download_mbps`. MAC rules restrict data access and apply to every hotspot on the dedicated interface. The device limit governs active record slots with a 90-second idle timeout. A station can associate while it waits for a slot. Upload and download limits apply to aggregate AP traffic. Zero means unlimited. The controller widens no guest routing grant.
+
 Gateway DHCP/DNS stays separate from the host loopback resolver, and `hostTcpPorts`/`hostUdpPorts` expose services only on that role's declared gateway addresses (legacy `guestHostServices` and port lists merge into the same policy). Source checks run before redirection, host access is checked before established input accepts, and current grants constrain both directions of established routed connections and host-service replies—so revoking a grant cuts unsolicited server pushes too. Trusted and restricted peers need separate bridges, since this policy identifies networks rather than isolating same-bridge layer-2 traffic or authenticating individual peers.
 
 `transparentGuestInterfaces` is empty by default and only enables explicit IPv4 TPROXY inlets in healthy **B** (valid fake-IP mappings require that inlet; synthetic pools, selected metadata endpoints, and known translation/transition ranges stay denied, and **C** cuts already-proxied guest replies while keeping core recovery). Private bridge grants remain independent of the public mode guard.

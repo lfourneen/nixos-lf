@@ -542,6 +542,10 @@ def setup(s, policy):
         f'net.ipv4.conf.{s["peer"]}.route_localnet=1', 'net.ipv4.ip_forward=1',
         'net.ipv4.ip_unprivileged_port_start=0',
         'net.ipv4.conf.all.rp_filter=0', 'net.ipv4.conf.default.rp_filter=0',
+        # The guest TPROXY mark routes destinations to lo only. A reverse
+        # lookup with the same mark misclassifies the guest source as local.
+        'net.ipv4.conf.all.src_valid_mark=0', 'net.ipv4.conf.default.src_valid_mark=0',
+        f'net.ipv4.conf.{s["peer"]}.src_valid_mark=0',
         'net.ipv6.conf.all.forwarding=1')
     run(s, 'ip', '-n', namespace, 'link', 'set', 'lo', 'up')
     for family, gateway in [(4, s['host4'])] + ([(6, s['host6'])] if s['ipv6'] else []):

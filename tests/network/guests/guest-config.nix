@@ -34,6 +34,9 @@ let
 
 in
 {
+  # Exercise the same inherited reverse-path mark validation as the host
+  # while the isolated core performs asymmetric guest TPROXY routing.
+  boot.kernel.sysctl."net.ipv4.conf.all.src_valid_mark" = 1;
   my.hardening = {
     hotspot.enable = true;
     guestNetworks = {

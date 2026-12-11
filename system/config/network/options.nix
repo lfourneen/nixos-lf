@@ -201,6 +201,8 @@
       '';
     };
 
+    hotspot.managed = lib.mkEnableOption "a dedicated NetworkManager AP interface and IPv4 DHCP/DNS gateway";
+
     hostIngress = lib.mkOption {
       type = lib.types.attrs;
       internal = true;

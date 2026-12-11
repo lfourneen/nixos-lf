@@ -507,6 +507,9 @@ in
           source = pkgs.writeShellScript "nm-proxy-net-wake" ''
             case "$2" in
               up|down|connectivity-change|dhcp4-change|dhcp6-change)
+                ${lib.optionalString config.my.hardening.hotspot.managed ''
+                [ "$1" != "${hotspotIface}" ] || exit 0
+                ''}
                 ${lib.optionalString config.my.proxy.runtimeRouting ''
                 if [ "$1" = "${wireless}" ] && [ -e /run/proxy-mode/source-recovery ]; then
                   ${pkgs.systemd}/bin/systemctl start --no-block mihomo-source-recovery-revoke.service
@@ -612,15 +615,13 @@ in
       "--advertise-routes=" "--advertise-exit-node=false" "--exit-node=" "--ssh=false" ];
   };
 
-  # Avahi / mDNS. Skip the untrusted physical LAN (${wired}); hotspot + tailnet only.
+  # Avahi / mDNS on loopback, tailnet and explicitly administered APs.
   services.avahi = {
     enable = true;
     nssmdns4 = true;
     nssmdns6 = true;
-    # The wireless interface is trusted only while it *is* the AP: as a client of a
-    # foreign network it must not announce, so it is wired to the hotspot opt-in.
     settings.server."allow-interfaces" = [ "lo" ] ++ lib.optional tailnetEnabled tailnetIface
-      ++ lib.optional hotspotEnable hotspotIface;
+      ++ lib.optional (hotspotEnable && !config.my.hardening.hotspot.managed) hotspotIface;
   };
 
   # dns-upstream.service selects the application DNS route for the enforced mode.
@@ -1234,7 +1235,7 @@ in
           oifname { "${wired}", "${wireless}" } ip saddr ${m.vmSubnet} masquerade
 
           # Hotspot clients -> wired uplink (opt-in with the AP itself)
-          ${lib.optionalString hotspotEnable ''oifname "${wired}" ip saddr ${m.hotspot.subnet} masquerade''}
+          ${lib.optionalString hotspotEnable ''iifname "${hotspotIface}" oifname "${wired}" ip saddr ${m.hotspot.subnet} masquerade''}
         }
       }
 
