@@ -4,7 +4,7 @@
   "network_defaults": {
     "owner": "lfour",
     "kind": "nix-flake-pin",
-    "update_mode": "update the package or flake input, review the sources.json entrypoints and invariants, run the upgrades.py plan checks, then update the baseline",
+    "update_mode": "update the package or flake input, sync fingerprints with scripts/maintainer.py, and use the reported checks for upgrade verification",
     "signature": "SHA-256 source, dependency and recipe fingerprints in sources.json plus the configured Nix cache signature policy",
     "fallback": "revert the package or input change, rerun the upgrades.py plan checks, and switch to the recorded generation",
     "review_command": "nix build --no-link .#checks.x86_64-linux.proxy-upgrade-review",

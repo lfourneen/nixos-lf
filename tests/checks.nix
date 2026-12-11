@@ -734,7 +734,7 @@ let
         nativeBuildInputs = [ pkgs.python3 ];
       } ''
         export PYTHONDONTWRITEBYTECODE=1
-        python3 ${repoSource}/scripts/check-maintenance.py --json
+        python3 ${repoSource}/scripts/maintainer.py --check --json
         touch "$out"
       '';
 

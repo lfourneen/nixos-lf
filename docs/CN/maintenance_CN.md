@@ -103,15 +103,15 @@ Firefox 定制在打包层加不可变 policy、AutoConfig、字体、preflight 
 
 ### 源码兼容性检查
 
-[sources.json](../../system/config/network/maintenance/sources.json) 按组件记维护入口、不变量和回归检查，[fingerprints.nix](../../system/config/network/maintenance/fingerprints.nix) 对选定包源码、vendored 依赖摘要和主要 Nixpkgs 配方算指纹。正常系统构建要求匹配基线——就算版本号没变，源码或配方变了也得查兼容性（Mihomo 变动会连带选中 vendored `sing-tun` 和 `socks`）。
+正常系统构建会比较所选网络包的源码、vendored 依赖和主要 Nixpkgs 配方指纹。`sources.json` 记录这些指纹以及各组件的入口、不变量和回归检查。Mihomo 的指纹变动也会选中 vendored `sing-tun` 和 `socks` 的检查。[指纹清单](../../system/config/network/maintenance/sources.json) · [求值表达式](../../system/config/network/maintenance/fingerprints.nix)
 
 先预览锁定输入和网络基线变动（单升一个应用用 `nix flake update <input>`，提前看下载和本地编译路径用 `nix build --dry-run .#nixosConfigurations.lfour.config.system.build.toplevel`）：
 
 ```sh
-python3 scripts/check-maintenance.py --plan-pins
+python3 scripts/maintainer.py --plan-pins
 ```
 
-生成详细网络组件计划（命令末尾可加 `mihomo sing-tun socks`、`gost`、`mihomo-service`、`dns`、`firefox`、`tailscale`、`firewall` 或 `link-identity` 手动选组件）：
+生成详细的网络组件检查计划。已同步指纹时，把 `maintainer.py` 输出的组件名追加到 `upgrades.py plan` 命令末尾。
 
 ```sh
 nix eval --json .#nixosConfigurations.lfour.config.my.proxy.upgradeSources \
@@ -128,17 +128,16 @@ jq -r '.checks[] | ".#checks.x86_64-linux." + .' /tmp/network-upgrade-plan.json 
   | xargs -r nix build --no-link
 ```
 
-复核完上游源码和打包配置后跑 `python3 scripts/check-maintenance.py --sync-pins`（核对版本和哈希差异后输 `y`；网络指纹没变时只更新根台账），再跑受影响组件检查、`proxy-upgrade-review` 和候选系统构建。注意配方指纹只覆盖主包表达式不包全传递闭包，lock 差异里的内核和图形栈变化照样得看，增删补丁/依赖/入口时同步更新清单。
+验证升级时，复核上游源码和打包配方，运行受影响的检查和 `proxy-upgrade-review`。配方指纹覆盖主包表达式，内核、图形栈等传递依赖的变化可从锁文件差异核对。补丁或配置约定有变时，同步调整受影响的入口、构建阶段、组件清单和回归检查。
 
 ### 升级步骤
 
-1. 先留一个可用的系统 generation，再更新目标 flake input。
-2. 比对 lock、Nixpkgs 打包表达式、上游源码和 vendored 依赖变化。
-3. 调整受影响的补丁入口，文件挪动了就同步改 fileset 和构建阶段，上游已修的补丁可在保留回归检查的前提下撤掉。
-4. 配置约定有变时，同步调整 root policy、managed profile renderer、健康检查、控制 API 和监听身份。
-5. 按下表跑受影响组件检查（涉及刷新、内容审计或启动默认值的加上对应控制/刷新 VM），再构建候选系统。
-6. 部署后重启旧浏览器，跑 `mihomo-off` 和 `mihomo-on` 检查就绪状态和实际流量（`auto` 模式下顺便验一下接受和坏候选回退）。
-7. 把源码基线、自定义清单和相关手册同步更新到最终状态。
+1. 保留一个可用的系统 generation，运行 `upgrade` 刷新 `/etc/nixos/flake.lock`。
+2. 用 `./scripts/sync-to-git.sh` 导出 `/etc/nixos`，把导出的 `flake.lock` 拷回项目根目录。如果输入声明也有改动，一并拷回对应的 `flake.nix`。
+3. 运行 `python3 scripts/maintainer.py`，将变动写入 `maintenance/inventory.json` 和 `system/config/network/maintenance/sources.json`。用 `--check` 只校验台账，用 `--plan-pins` 预览同步内容。
+4. 运行 `./scripts/push-to-dir.sh` 把配置同步回 `/etc/nixos`，再运行 `update`。
+
+部署后验证网络升级时，重启浏览器，运行 `mihomo-off` 和 `mihomo-on` 检查就绪状态和实际流量。`auto` 模式还需覆盖接受和坏候选回退。
 
 ## 验证
 

@@ -141,7 +141,7 @@ Saving as root changes file ownership, so restore it with `sudo chown "$USER": .
 | [assets/](assets) | README logo and its attribution |
 | [docs/](docs/README.md) | Architecture, configuration, operations, and maintenance |
 
-Run `python3 scripts/check-maintenance.py` to validate the update inventory. When modifying the network stack or bumping dependencies, consult the [maintenance guide](docs/maintenance.md) to pick the relevant checks and review local patches.
+After copying the updated `flake.lock` into the checkout, run `python3 scripts/maintainer.py` to sync the maintenance inventory and network fingerprints. Run `python3 scripts/maintainer.py --check` for read-only validation. [Upgrade workflow](docs/maintenance.md#upgrade-workflow)
 
 ## License
 

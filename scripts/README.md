@@ -14,7 +14,7 @@ Run them from the repository root. They rely on Bash, coreutils, findutils, `rsy
 | `refresh-dns-blocklist.py` | Fetch, validate, and publish the DNS blocklist snapshot and manifest |
 | `verify-network.py` | Run component checks and archive exact inputs and outputs |
 | `network-benchmark.py` | Measure controlled HTTP throughput and network latency by layer |
-| `check-maintenance.py` | Validate the maintenance ledger against files, `flake.lock`, and network sources |
+| `maintainer.py` | Sync pins from `flake.lock` and validate the maintenance inventory |
 | `libvirt-qemu-migrate.sh` | Hand ownership of VM images and state to the unprivileged QEMU user |
 | `system-age-key.py` | Create or adopt the root-only Age identity for system secrets |
 | `tpm2-enroll.sh` | Rebind the root and swap LUKS2 TPM2 keyslots (no PCR binding by default) |
@@ -205,23 +205,24 @@ Measures controlled network workloads under the active policy:
 
 `layers` requires `dig`, `ping`, and a controlled HTTPS origin (swap in the origin's real DNS name and IPv4/IPv6 address, and pass `--ca-file` for a private CA or `--proxy` if authorized to use a controlled HTTP `CONNECT` listener). It queries DNS for the matching family (recording rcode, records, and TTL) and independently runs ICMP echo and HTTPS against the supplied address using the name for TLS/HTTP identity, outputting per-sample data plus P50/P95/max by phase and outcome (TCP times the client socket handshake, which may terminate in TUN or a relay; HTTPS requires verified TLS and an HTTP 200 body byte, with `--timeout` bounding the full HTTPS sample as well as DNS and echo). `snapshot` benchmarks full and fast verification on a synthetic 32 MiB snapshot, while `blocklist` benchmarks decompressing and building the Python set for the committed domain list.
 
-## check-maintenance.py
+## maintainer.py
 
-Validates `maintenance/inventory.json`—checking schema, unique IDs, literal pins against repo files, root flake input revisions against `flake.lock`, and `network_ref` entries against `system/config/network/maintenance/sources.json` (which inherit shared review instructions from `network_defaults`), plus reading versions and expected SHA-256 hash counts from Nix files for `nix_release` entries (exposed under `nix_releases` with `--json`; default runs make no network requests):
+The default invocation reads the project root's `flake.lock`, evaluates the selected network package fingerprints, and updates `maintenance/inventory.json` and `system/config/network/maintenance/sources.json` where values differ. It prints the diff and affected network checks. `--sync-pins` explicitly selects the same update mode. `--plan-pins` previews the diff and checks.
 
 ```sh
-python3 scripts/check-maintenance.py
-python3 scripts/check-maintenance.py --json
-python3 scripts/check-maintenance.py --online --json
+python3 scripts/maintainer.py
+python3 scripts/maintainer.py --check
+python3 scripts/maintainer.py --plan-pins
 ```
 
-`--plan-pins` shows version/hash diffs and affected network checks, while `--sync-pins` shows the same diffs and prompts `[y/N]` before updating changed JSON files (both read `flake.lock` and evaluate fingerprints for selected network packages).
+`--check` validates the inventory schema, unique IDs, literal pins, flake revisions, lock graph digest, and network component references using local files. `--json` prints machine-readable results, including versions and SHA-256 hashes for `nix_release` entries. `--json` on its own selects check mode.
 
 `--online` queries the official Mozilla addon API for current version, permissions, and file digest without installing updates or verifying XPI signatures. `--snapshot FILE` saves private installed metadata for Firefox, Flatpak, Docker, and plugins (recording unavailable runtimes explicitly and Docker digests without verifying publisher signatures), while `--baseline FILE` fails if those observations drift; the ledger also verifies the full flake lock graph against `lock_graph_sha256`:
 
 ```sh
-python3 scripts/check-maintenance.py --snapshot /private/path/runtime.json
-python3 scripts/check-maintenance.py --baseline /private/path/runtime.json --json
+python3 scripts/maintainer.py --online --json
+python3 scripts/maintainer.py --snapshot /private/path/runtime.json
+python3 scripts/maintainer.py --baseline /private/path/runtime.json --json
 ```
 
 ## libvirt-qemu-migrate.sh

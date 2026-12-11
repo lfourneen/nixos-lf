@@ -141,7 +141,7 @@ sudo SOPS_AGE_KEY_FILE=/persist/secrets/age/system.key \
 | [assets/](assets) | README 图标和署名 |
 | [docs/](docs/CN/README_CN.md) | 架构、配置、日常操作和维护手册 |
 
-可以用 `python3 scripts/check-maintenance.py` 校验更新台账。动网络栈或升级相关依赖前，建议先按[维护手册](docs/CN/maintenance_CN.md)挑好要跑的检查，并核对本地补丁。
+把更新后的 `flake.lock` 拷回仓库后，运行 `python3 scripts/maintainer.py` 同步维护台账和网络包指纹。只需核对时，运行 `python3 scripts/maintainer.py --check`。[升级流程](docs/CN/maintenance_CN.md#升级流程)
 
 ## 许可证
 

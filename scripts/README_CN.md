@@ -14,7 +14,7 @@
 | `refresh-dns-blocklist.py` | 获取、校验并发布 DNS 黑名单快照与 manifest |
 | `verify-network.py` | 运行组件检查并记录准确的输入与输出 |
 | `network-benchmark.py` | 测量受控 HTTP 吞吐与网络各层时延 |
-| `check-maintenance.py` | 用文件、`flake.lock` 和网络来源校验维护台账 |
+| `maintainer.py` | 按 `flake.lock` 同步维护指纹并校验台账 |
 | `libvirt-qemu-migrate.sh` | 把 VM 镜像和状态的属主交给非特权 QEMU 用户 |
 | `system-age-key.py` | 创建或接管用于系统秘密的 root 专属 Age 身份 |
 | `tpm2-enroll.sh` | 重新绑定 root 与 swap 的 LUKS2 TPM2 keyslot，默认不绑定 PCR |
@@ -205,23 +205,24 @@ sudo ./scripts/tpm2-enroll.sh
 
 `layers` 需要 `dig`、`ping` 和一个受控 HTTPS 源站（把示例名称和地址换成真实源站的域名和 IPv4/IPv6 地址，私有 CA 加 `--ca-file`，有权走受控 HTTP `CONNECT` 入口时加 `--proxy`）。它会按对应地址族查 DNS（记下 rcode、地址记录和 TTL），并独立拿指定地址跑 ICMP echo 和 HTTPS（TLS/HTTP 身份用指定名称），在 JSON 里给出每次观测及分阶段、分结果的 P50/P95/最大值（TCP 测客户端 socket 握手，可能停在 TUN 或 relay；HTTPS 要求 TLS 通过且 HTTP 200 收到正文首字节，`--timeout` 同时约束整个 HTTPS 样本、DNS 查询和 echo 截止）。`snapshot` 在合成的 32 MiB 快照上测完整与快速校验耗时，`blocklist` 则测已提交域名快照的解压和 Python 集合构建。
 
-## check-maintenance.py
+## maintainer.py
 
-校验 `maintenance/inventory.json`：核对 schema、条目 ID 唯一性、仓库文件里的字面 pin、`flake.lock` 里的根输入版本，以及指向 `system/config/network/maintenance/sources.json` 的 `network_ref`（网络条目从 `network_defaults` 继承共享核查说明），同时为 `nix_release` 条目从对应 Nix 文件读取版本和 SHA-256 哈希数量（`--json` 会放在 `nix_releases` 下，默认不联网）：
+直接运行会读取项目根目录的 `flake.lock`，求值所选网络包的指纹，并将变动写入 `maintenance/inventory.json` 和 `system/config/network/maintenance/sources.json`。脚本会输出差异和受影响的网络检查。`--sync-pins` 显式选择同一更新模式，`--plan-pins` 预览差异和检查清单。
 
 ```sh
-python3 scripts/check-maintenance.py
-python3 scripts/check-maintenance.py --json
-python3 scripts/check-maintenance.py --online --json
+python3 scripts/maintainer.py
+python3 scripts/maintainer.py --check
+python3 scripts/maintainer.py --plan-pins
 ```
 
-`--plan-pins` 展示版本和哈希 diff 及受影响的网络检查，`--sync-pins` 展示同样 diff 并在你确认 `[y/N]` 后才写入有变化的 JSON（两者都会读当前 `flake.lock` 并求值所选网络包指纹）。
+`--check` 根据本地文件校验台账 schema、条目 ID、字面 pin、flake 输入 revision、锁图摘要和网络组件引用。`--json` 输出机器可读的结果，包括 `nix_release` 条目的版本和 SHA-256 哈希。单独传 `--json` 时使用校验模式。
 
 `--online` 会查 Mozilla 官方扩展 API 获取当前版本、权限和文件摘要，但不会装更新也不会验 XPI 签名。`--snapshot FILE` 以私有权限记下 Firefox、Flatpak、Docker 和插件的已安装元数据（不可访问的运行时会明写，Docker 只记 digest 不验发布者签名），`--baseline FILE` 在观测结果变化时报错，同时台账还会拿 `lock_graph_sha256` 校验整张 flake 锁图：
 
 ```sh
-python3 scripts/check-maintenance.py --snapshot /private/path/runtime.json
-python3 scripts/check-maintenance.py --baseline /private/path/runtime.json --json
+python3 scripts/maintainer.py --online --json
+python3 scripts/maintainer.py --snapshot /private/path/runtime.json
+python3 scripts/maintainer.py --baseline /private/path/runtime.json --json
 ```
 
 ## libvirt-qemu-migrate.sh

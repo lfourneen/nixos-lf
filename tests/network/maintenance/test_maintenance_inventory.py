@@ -1,5 +1,5 @@
-"""Offline tests for scripts/check-maintenance.py and maintenance/inventory.json."""
-from contextlib import redirect_stderr
+"""Offline tests for scripts/maintainer.py and maintenance/inventory.json."""
+from contextlib import redirect_stdout
 import copy
 import importlib.util
 import io
@@ -14,7 +14,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[3]
-CHECKER = ROOT / 'scripts/check-maintenance.py'
+CHECKER = ROOT / 'scripts/maintainer.py'
 REAL_INVENTORY = ROOT / 'maintenance/inventory.json'
 REAL_SOURCES = ROOT / 'system/config/network/maintenance/sources.json'
 FIXTURE_REV = 'a' * 40
@@ -95,7 +95,7 @@ class MaintenanceInventoryTests(unittest.TestCase):
         (self.root / 'scripts').mkdir(parents=True)
         (self.root / 'maintenance').mkdir()
         (self.root / 'system/config/network/maintenance').mkdir(parents=True)
-        shutil.copy2(CHECKER, self.root / 'scripts/check-maintenance.py')
+        shutil.copy2(CHECKER, self.root / 'scripts/maintainer.py')
         self.write_json('maintenance/inventory.json', FIXTURE_INVENTORY)
         self.write_json('system/config/network/maintenance/sources.json', FIXTURE_SOURCES)
         self.write_json('flake.lock', FIXTURE_LOCK)
@@ -117,7 +117,7 @@ class MaintenanceInventoryTests(unittest.TestCase):
 
     def run_checker(self, *arguments):
         result = subprocess.run(
-            [sys.executable, str(self.root / 'scripts/check-maintenance.py'), '--json', *arguments],
+            [sys.executable, str(self.root / 'scripts/maintainer.py'), '--json', *arguments],
             capture_output=True, text=True, timeout=30,
         )
         return result, json.loads(result.stdout) if result.stdout.strip() else None
@@ -202,12 +202,15 @@ class MaintenanceInventoryTests(unittest.TestCase):
             changed = review['sources'] != selected
             return {'changed': ['alpha'] if changed else [], 'checks': ['alpha-check'] if changed else []}
 
-        with patch.object(checker.subprocess, 'check_output', return_value=json.dumps(sources)), \
+        with patch.object(checker, '__file__', str(self.root / 'scripts/maintainer.py')), \
+                patch.object(checker.subprocess, 'check_output', return_value=json.dumps(sources)), \
                 patch.object(checker.runpy, 'run_path', return_value={'plan': plan}):
-            preview = checker.update_pins(self.root, checker.check(self.root))
-            self.assertEqual(preview['pin_update']['flake_inputs'], ['nixpkgs'])
-            self.assertEqual(preview['pin_update']['network_checks'], ['alpha-check'])
-            diff = preview['pin_update']['diff']
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(checker.main(['--plan-pins', '--json']), 0)
+            preview = json.loads(output.getvalue())['pin_update']
+            self.assertEqual(preview['flake_inputs'], ['nixpkgs'])
+            self.assertEqual(preview['network_checks'], ['alpha-check'])
+            diff = preview['diff']
             self.assertIn(f'-        "rev": "{FIXTURE_REV}"', diff)
             self.assertIn(f'+        "rev": "{new_revision}"', diff)
             self.assertIn('-      "source": "sha256-fixture"', diff)
@@ -215,26 +218,20 @@ class MaintenanceInventoryTests(unittest.TestCase):
             self.assertEqual(self.inventory(), inventory)
             self.assertEqual(json.loads(sources_path.read_text()), FIXTURE_SOURCES)
 
-            for response in ('\n', 'n\n', ''):
-                with self.subTest(response=response):
-                    with patch.object(checker.sys, 'stdin', io.StringIO(response)), redirect_stderr(io.StringIO()) as stderr:
-                        declined = checker.update_pins(self.root, checker.check(self.root), checker.confirm_pin_update)
-                    self.assertIn(diff + 'Update these JSON files? [y/N]', stderr.getvalue())
-                    self.assertTrue(declined['pin_update']['declined'])
-                    self.assertEqual(self.inventory(), inventory)
-                    self.assertEqual(json.loads(sources_path.read_text()), FIXTURE_SOURCES)
-
-            with patch.object(checker.sys, 'stdin', io.StringIO('y\n')), redirect_stderr(io.StringIO()):
-                updated = checker.update_pins(self.root, checker.check(self.root), checker.confirm_pin_update)
-            self.assertTrue(updated['ok'], updated['errors'])
-            self.assertTrue(updated['pin_update']['written'])
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(checker.main([]), 0)
+            self.assertIn(diff, output.getvalue())
+            self.assertIn('Updated: ', output.getvalue())
             self.assertEqual(self.inventory()['items'][0]['flake']['rev'], new_revision)
             self.assertEqual(self.inventory()['items'][1:], inventory['items'][1:])
             self.assertEqual(self.inventory()['lock_graph_sha256'], checker.lock_graph_digest(lock))
             self.assertEqual(json.loads(sources_path.read_text()), {**FIXTURE_SOURCES, 'sources': sources})
 
-            repeat = checker.update_pins(self.root, checker.check(self.root), confirm=lambda _: self.fail('unexpected prompt'))
-            self.assertEqual(repeat['pin_update']['files'], [])
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(checker.main(['--sync-pins', '--json']), 0)
+            repeat = json.loads(output.getvalue())['pin_update']
+            self.assertEqual(repeat['files'], [])
+            self.assertFalse(repeat['written'])
 
     def test_nix_release_tracks_overlay_upgrades(self):
         inventory = self.inventory()

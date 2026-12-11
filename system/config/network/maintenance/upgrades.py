@@ -1,9 +1,4 @@
-"""Compare reviewed upstream inputs and select the required upgrade regressions.
-
-This is a review gate, not proof of upstream semantics. Updating the baseline
-requires source/packaging review and the listed behavioral checks. No command
-silently accepts changed inputs or rewrites the review file.
-"""
+"""Compare selected upstream fingerprints and list their upgrade checks."""
 import argparse
 import json
 from pathlib import Path
@@ -106,8 +101,8 @@ def main():
             print(json.dumps(result, indent=2, ensure_ascii=False))
             return 0
         if result['changed']:
-            print('Network upstream inputs need source/packaging review: ' + ', '.join(result['changed']), file=sys.stderr)
-            print('Inspect the entrypoints/invariants and run the plan checks before updating system/config/network/maintenance/sources.json.', file=sys.stderr)
+            print('Network upstream fingerprints changed: ' + ', '.join(result['changed']), file=sys.stderr)
+            print('Run python3 scripts/maintainer.py in the checkout with the updated flake.lock to sync the baseline.', file=sys.stderr)
             print(json.dumps(result, indent=2, ensure_ascii=False), file=sys.stderr)
             return 1
         print('Network upstream source, dependency and recipe baselines match')

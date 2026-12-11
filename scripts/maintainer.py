@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check source pins and compare installed or official update metadata."""
+"""Sync flake and network pins and inspect maintenance metadata."""
 import argparse
 import difflib
 import fcntl
@@ -358,7 +358,7 @@ def check(root):
         lock = read_json(root / FLAKE_LOCK, errors, 'flake-lock', 'flake.lock')
         if isinstance(lock, dict):
             if lock_graph_digest(lock) != inventory['lock_graph_sha256']:
-                add_error(errors, 'flake-graph', 'flake input graph changed; review all transitive inputs and update lock_graph_sha256')
+                add_error(errors, 'flake-graph', 'flake input graph changed. Run python3 scripts/maintainer.py to sync the inventory.')
     sources_path = repository_file(root, inventory.get('network_sources'), errors, 'network-sources',
                                    'network_sources', item=None)
     components = None
@@ -420,7 +420,7 @@ def write_pin_updates(root, original, updates):
         os.close(descriptor)
 
 
-def update_pins(root, outcome, confirm=None):
+def update_pins(root, outcome, *, write=False):
     if any(error['code'] not in {'flake-graph', 'flake-mismatch'} for error in outcome['errors']):
         return outcome
 
@@ -437,8 +437,11 @@ def update_pins(root, outcome, confirm=None):
     original[sources_path] = sources_path.read_text(encoding='utf-8')
     review = json.loads(original[sources_path])
 
-    args = ['nix', 'eval', '--no-update-lock-file', '--json', '.#nixosConfigurations.lfour.config.my.proxy.upgradeSources']
-    selected = json.loads(subprocess.check_output(args, cwd=root, text=True))
+    args = [
+        'nix', 'eval', '--no-update-lock-file', '--json',
+        '.#nixosConfigurations.lfour.config.my.proxy.upgradeSources',
+    ]
+    selected = json.loads(subprocess.check_output(args, cwd=root, stdin=subprocess.DEVNULL, text=True))
     plan = runpy.run_path(str(sources_path.with_name('upgrades.py')))['plan'](review, selected)
 
     changed_inputs = []
@@ -487,26 +490,16 @@ def update_pins(root, outcome, confirm=None):
         'files': [str(path.relative_to(root)) for path in updates],
         'diff': diff,
         'written': False,
-        'declined': False,
     }
-    if updates and confirm is not None:
-        if confirm(diff):
-            write_pin_updates(root, original, updates)
-            outcome = check(root)
-            update['written'] = True
-        else:
-            update['declined'] = True
-    if not update['written']:
+    if updates and write:
+        write_pin_updates(root, original, updates)
+        outcome = check(root)
+        update['written'] = True
+    else:
         outcome['errors'] = []
         outcome['ok'] = True
     outcome['pin_update'] = update
     return outcome
-
-
-def confirm_pin_update(diff):
-    print(diff, end='', file=sys.stderr)
-    print('Update these JSON files? [y/N] ', end='', file=sys.stderr, flush=True)
-    return sys.stdin.readline().strip().lower() in ('y', 'yes')
 
 
 def command(args):
@@ -572,26 +565,29 @@ def online_observations():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Validate the offline maintenance ledger.')
+    parser = argparse.ArgumentParser(description='Sync maintenance pins from the checkout flake.lock.')
     parser.add_argument('--json', action='store_true', help='print machine-readable JSON')
     parser.add_argument('--online', action='store_true', help='observe official AMO metadata')
     parser.add_argument('--snapshot', type=Path, help='write private runtime observation JSON')
     parser.add_argument('--baseline', type=Path, help='compare observations with a reviewed snapshot')
     pin_modes = parser.add_mutually_exclusive_group()
+    pin_modes.add_argument('--check', action='store_true', help='validate the inventory without updating pins')
     pin_modes.add_argument('--plan-pins', action='store_true', help='show pin diffs and affected network checks')
-    pin_modes.add_argument('--sync-pins', action='store_true', help='show pin diffs and ask before writing')
+    pin_modes.add_argument('--sync-pins', action='store_true', help='update pins and show the diff (default with no options)')
     args = parser.parse_args(argv)
-    if (args.plan_pins or args.sync_pins) and (args.online or args.snapshot or args.baseline):
+    observe_runtime = args.online or args.snapshot is not None or args.baseline is not None
+    if (args.plan_pins or args.sync_pins) and observe_runtime:
         parser.error('pin updates and runtime observations are separate operations')
+    sync_pins = args.sync_pins or not (args.check or args.plan_pins or args.json or observe_runtime)
     root = Path(__file__).resolve().parent.parent
     outcome = check(root)
-    if args.plan_pins or args.sync_pins:
+    if args.plan_pins or sync_pins:
         try:
-            outcome = update_pins(root, outcome, confirm=confirm_pin_update if args.sync_pins else None)
+            outcome = update_pins(root, outcome, write=sync_pins)
         except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
             add_error(outcome['errors'], 'pin-update', str(error))
             outcome['ok'] = False
-    if args.snapshot or args.baseline or args.online:
+    if observe_runtime:
         try:
             observed = observe(Path.home()) if args.snapshot or args.baseline else {}
             if args.online:
@@ -614,11 +610,8 @@ def main(argv=None):
         print(json.dumps(outcome, indent=2, sort_keys=True))
     elif outcome['ok'] and 'pin_update' in outcome:
         update = outcome['pin_update']
-        if update['declined']:
-            print('Pin update cancelled')
-        elif update['files']:
-            if args.plan_pins:
-                print(update['diff'], end='')
+        if update['files']:
+            print(update['diff'], end='')
             print(f'{"Updated" if update["written"] else "Would update"}: ' + ', '.join(update['files']))
             print('Flake inputs: ' + (', '.join(update['flake_inputs']) or 'unchanged'))
             print('Network components: ' + (', '.join(update['network_components']) or 'unchanged'))
@@ -633,8 +626,8 @@ def main(argv=None):
               f'{stats["flake_inputs"]} flake inputs')
     else:
         for error in outcome['errors']:
-            print(f'check-maintenance: {error["message"]}', file=sys.stderr)
-        print(f'check-maintenance: {len(outcome["errors"])} error(s)', file=sys.stderr)
+            print(f'maintainer: {error["message"]}', file=sys.stderr)
+        print(f'maintainer: {len(outcome["errors"])} error(s)', file=sys.stderr)
     return 0 if outcome['ok'] else 1
 
 

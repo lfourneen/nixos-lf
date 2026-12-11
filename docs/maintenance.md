@@ -103,15 +103,15 @@ The [drop summary](operations.md#drop-counters) in [inspect.py](../system/config
 
 ### Source compatibility checks
 
-[sources.json](../system/config/network/maintenance/sources.json) tracks maintained entrypoints, invariants, and regression checks per component, while [fingerprints.nix](../system/config/network/maintenance/fingerprints.nix) hashes selected package sources, vendored dependency hashes, and primary Nixpkgs recipes. Normal system builds enforce these baselines—even same-version source or recipe changes require compatibility checks (and a Mihomo bump pulls in vendored `sing-tun` and `socks`).
+`sources.json` records the source, vendored dependency, and primary Nixpkgs recipe fingerprints that normal system builds compare with the selected packages. It also lists entrypoints, invariants, and regression checks per component. A Mihomo fingerprint change selects checks for its vendored `sing-tun` and `socks` dependencies. [Fingerprint inventory](../system/config/network/maintenance/sources.json) · [Fingerprint expressions](../system/config/network/maintenance/fingerprints.nix)
 
 Preview lock and baseline changes (use `nix flake update <input>` to bump a single input, and `nix build --dry-run .#nixosConfigurations.lfour.config.system.build.toplevel` to preview downloads/builds):
 
 ```sh
-python3 scripts/check-maintenance.py --plan-pins
+python3 scripts/maintainer.py --plan-pins
 ```
 
-Generate a detailed component plan (append component names like `mihomo sing-tun socks`, `gost`, `mihomo-service`, `dns`, `firefox`, `tailscale`, `firewall`, or `link-identity` for local edits or unchanged inputs):
+Generate a detailed component plan. After syncing the fingerprints, append the component names reported by `maintainer.py` to the `upgrades.py plan` command.
 
 ```sh
 nix eval --json .#nixosConfigurations.lfour.config.my.proxy.upgradeSources \
@@ -128,17 +128,16 @@ jq -r '.checks[] | ".#checks.x86_64-linux." + .' /tmp/network-upgrade-plan.json 
   | xargs -r nix build --no-link
 ```
 
-After reviewing upstream sources and recipes, run `python3 scripts/check-maintenance.py --sync-pins` (confirm the version/hash diffs and enter `y`—if network fingerprints didn't change, only the root inventory updates), then run the affected component checks, `proxy-upgrade-review`, and a candidate system build. Remember that recipe fingerprints only cover the primary package expression rather than the full transitive closure, so still scan lock diffs for kernel or graphics-stack changes, and keep the component inventory updated when adding patches or entrypoints.
+For upgrade verification, review upstream sources and recipes and run `proxy-upgrade-review` with the affected checks. The recipe fingerprint covers the primary package expression. Review the lock diff for transitive changes to the kernel, graphics stack, and other dependencies. When a patch or configuration contract changes, update the affected entrypoints, build phases, component records, and regression checks together.
 
 ### Upgrade steps
 
-1. Keep a known-good system generation, then update the target flake input.
-2. Compare lock diffs, Nixpkgs recipes, upstream sources, and vendored dependencies.
-3. Update affected patch insertion points, filesets, and build phases (retiring upstreamed fixes while keeping their regression tests).
-4. If a configuration contract changed, update root policy, managed profile renderer, health checks, controller behavior, and listener identities together.
-5. Run the affected component checks below (plus control and refresh VMs for refresh/audit/startup-default changes), then build the candidate system.
-6. After deploying, restart the old browser, run `mihomo-off` and `mihomo-on`, and verify readiness and application traffic (under `auto`, check acceptance and rejected-candidate fallback too).
-7. Update source baselines, the customization inventory, and affected guides to match.
+1. Keep a known-good generation and run `upgrade` to refresh `/etc/nixos/flake.lock`.
+2. Export `/etc/nixos` with `./scripts/sync-to-git.sh` and copy the exported `flake.lock` into the project root. If input declarations changed, copy the matching `flake.nix` as well.
+3. Run `python3 scripts/maintainer.py` to write the changed entries in `maintenance/inventory.json` and `system/config/network/maintenance/sources.json`. Use `--check` for read-only inventory validation or `--plan-pins` to preview the sync.
+4. Copy the checkout back with `./scripts/push-to-dir.sh`, then run `update`.
+
+When verifying a network upgrade after deployment, restart the browser, run `mihomo-off` and `mihomo-on`, and check readiness and application traffic. For `auto` mode, also verify acceptance and rejected-candidate fallback.
 
 ## Validation
 
