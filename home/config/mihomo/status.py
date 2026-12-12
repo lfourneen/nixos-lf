@@ -196,6 +196,8 @@ def rows(state):
                  'failed': 'failed', 'deferred': 'deferred', 'discarded': 'request changed'}[fetch['result']]
         if fetch.get('application') == 'pending':
             label = 'downloaded · waiting to apply'
+        elif fetch.get('application') == 'names-deferred':
+            label = 'checked · node name changes deferred'
         elif fetch.get('application') == 'discarded':
             label = 'downloaded · application discarded'
         detail = fetch.get('reason') or fetch.get('phase') or ''

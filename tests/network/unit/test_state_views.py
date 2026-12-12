@@ -171,6 +171,9 @@ class StateTests(unittest.TestCase):
                                      ('discarded', 1000, 'discarded'), ('pending', 999, None)):
             status.write_text(json.dumps(dict(at=at, boot_id=BOOT, result=result)))
             self.assertEqual(state.source_fetch(self.root, now=1100).get('application'), expected)
+        for boot, at, expected in ((BOOT, 1000, 'names-deferred'), (BOOT, 999, None), ('other', 1000, None)):
+            status.write_text(json.dumps(dict(at=at, boot_id=boot, result='submitted', decision='names-deferred')))
+            self.assertEqual(state.source_fetch(self.root, now=1100).get('application'), expected)
 
     def test_profile_vs_runtime_digest_reconciliation(self):
         (self.root / 'mihomo.yaml').write_text(

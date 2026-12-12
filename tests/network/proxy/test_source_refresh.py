@@ -847,6 +847,152 @@ class SourceMigrationTests(unittest.TestCase):
         self.settle()
         return identity
 
+    def serving_source(self):
+        self.document['proxies'].append(dict(self.document['proxies'][0], name='other', server='8.8.8.8'))
+        self.document['proxy-groups'][0]['proxies'].insert(1, 'other')
+        self.document['proxy-groups'].append(dict(name='Auto', type='url-test', proxies=['remote', 'other']))
+        self.old = self.seed()
+        self.settings['readiness_tool'] = readiness
+        view = module('ready_fixture', readiness)
+        view.readiness = Mock(return_value=dict(ready=True, policy_version=7))
+        self.catalog = {'proxies': {
+            'Choice': dict(type='Selector', all=['remote', 'other', 'DIRECT'], now='remote'),
+            'Auto': dict(type='URLTest', all=['remote', 'other'], now='other'),
+            'lf-remote': dict(type='Selector', all=['remote', 'other'], now='other')}}
+        for target, name, replacement in (
+                (refresh, 'module', Mock(return_value=view)),
+                (stage, 'core_pid', Mock(return_value=1234)),
+                (refresh, 'serving_catalog', Mock(side_effect=lambda *_: json.dumps(self.catalog).encode()))):
+            context = patch.object(target, name, replacement)
+            context.start()
+            self.addCleanup(context.stop)
+        stage.atomic_record(self.state / 'health.json', dict(stage.routing_binding(self.settings),
+            ok=True, boot_id=self.boot, policy_version=7, digest=self.old, scope={'requests': ['mixed-tcp']},
+            monotonic_seconds=time.clock_gettime(time.CLOCK_BOOTTIME)))
+        self.validate, self.activate = Mock(), Mock()
+
+    def rename_download(self, name='updated'):
+        self.document['proxies'][0]['name'] = name
+        for group in self.document['proxy-groups']:
+            group['proxies'][0] = name
+        self.download()
+        return stage.snapshot_digest(self.source / 'current')
+
+    def apply_download(self, digest):
+        refresh.queue_application(self.settings, stage, digest, time.time())
+        refresh.apply_queued(self.settings, stage, validate=self.validate, activate=self.activate,
+                             wait=lambda _: self.fail('unexpected retry'))
+        return stage.read_record(self.state / 'source-apply-status.json')['decision']
+
+    def test_queued_renames_keep_the_original_authority_and_selection_until_real_activation(self):
+        self.serving_source()
+        stage.pin_candidate(self.state, 'a' * 64, health=True)
+        records = [self.state / name for name in ('profile-refresh.json', 'health.json',
+                   'authorized-config', 'config-digest', 'source.json', 'profile-refresh-pin.json')]
+        records.append(self.source / 'approved/rules/settled.json')
+        original = [path.read_bytes() for path in records]
+        for name in ('updated', '第二次改名'):
+            digest = self.rename_download(name)
+            self.assertNotEqual(digest, self.old)
+            self.assertEqual(self.apply_download(digest), 'names-deferred')
+            self.assertEqual([path.read_bytes() for path in records], original)
+            self.assertEqual(stage.snapshot_digest(self.runtime / 'effective'), self.old)
+            self.assertNotIn(name, (self.state / 'source-apply-status.json').read_text())
+            self.assertFalse((self.state / 'profile-refresh-verifying.json').exists())
+            self.assertFalse((self.source / 'approval.json').exists())
+        self.assertEqual(self.validate.call_count, 2)
+        self.activate.assert_not_called()
+        self.document['rules'].insert(0, 'DOMAIN,changed.example,DIRECT')
+        changed = self.rename_download('third')
+        self.assertEqual(self.apply_download(changed), 'verifying')
+        self.activate.assert_called_once()
+        self.assertEqual(self.launch(), changed)
+        self.settle(healthy=False)
+        self.assertEqual(stage.read_record(self.state / 'profile-refresh.json')['result'], 'rolled_back')
+        self.assertEqual(stage.snapshot_digest(self.runtime / 'effective'), self.old)
+
+    def test_rename_does_not_override_approval_health_or_operator_intent(self):
+        self.serving_source()
+        digest = self.rename_download()
+        self.settings['refresh_policy'] = 'strict'
+        self.assertEqual(self.apply_download(digest), 'decided')
+        self.assertEqual(stage.read_record(self.state / 'profile-refresh.json')['reason'],
+                         'operator authorization required')
+        self.settings['refresh_policy'] = 'auto'
+        self.assertEqual(refresh.restart_source(self.settings, stage, self.validate, self.activate,
+                                               expected=digest), 'verifying')
+        self.activate.assert_called_once()
+        self.activate.reset_mock()
+        stage.pin_candidate(self.state, digest, health=True)
+        pin = self.state / 'profile-refresh-pin.json'
+        previous = pin.read_bytes()
+        self.assertEqual(self.apply_download(digest), 'decided')
+        self.assertEqual(pin.read_bytes(), previous)
+        self.assertEqual(stage.read_record(self.state / 'profile-refresh.json')['reason'], 'recent health failure')
+        self.activate.assert_not_called()
+        self.validate.side_effect = lambda _: (self.state / 'health.json').write_text('{}')
+        self.assertEqual(self.apply_download(self.rename_download('newer')), 'verifying')
+        self.activate.assert_called_once()
+
+    def test_invalid_or_rejected_rename_cannot_be_deferred(self):
+        self.serving_source()
+        self.validate.side_effect = stage.RefreshError('configuration invalid')
+        self.assertEqual(self.apply_download(self.rename_download()), 'decided')
+        self.assertEqual(stage.read_record(self.state / 'profile-refresh.json')['reason'], 'configuration invalid')
+        self.validate.side_effect = None
+        self.document['proxies'][0]['port'] = 8443
+        self.assertEqual(self.apply_download(self.rename_download('next')), 'decided')
+        self.assertEqual(stage.read_record(self.state / 'profile-refresh.json')['reason'], 'blocked by audit')
+        self.activate.assert_not_called()
+
+    def test_rename_rechecks_queued_authority_source_and_generation_after_validation(self):
+        self.serving_source()
+        digest = self.rename_download()
+        for change in ('epoch', 'selected', 'revocation', 'candidate'):
+            with self.subTest(change=change):
+                def change_request(_):
+                    if change == 'epoch':
+                        (self.state / 'authorization-epoch').write_text('revoked')
+                    elif change == 'selected':
+                        (self.store / 'selected').unlink()
+                        (self.store / 'selected').symlink_to(self.source)
+                    elif change == 'revocation':
+                        stage.atomic_record(self.store / 'revoking.json', dict(source_id='fixture', protect=True))
+                    else:
+                        self.rename_download('replacement')
+                self.validate.side_effect = change_request
+                self.assertEqual(self.apply_download(digest), 'discarded')
+                (self.store / 'revoking.json').unlink(missing_ok=True)
+                self.assertEqual(stage.snapshot_digest(self.runtime / 'effective'), self.old)
+        self.assertEqual(self.validate.call_count, 4)
+        self.activate.assert_not_called()
+
+    def test_unknown_choice_or_changed_group_order_require_normal_application(self):
+        self.serving_source()
+        digest = self.rename_download()
+        self.catalog['proxies']['Choice']['now'] = 'missing'
+        self.assertEqual(self.apply_download(digest), 'verifying')
+        self.catalog['proxies']['Choice']['now'] = 'remote'
+        with patch.object(refresh, 'serving_catalog', return_value=None):
+            self.assertEqual(self.apply_download(digest), 'verifying')
+        self.document['proxy-groups'].reverse()
+        self.assertEqual(self.apply_download(self.rename_download()), 'verifying')
+        self.assertEqual(self.activate.call_count, 3)
+
+    def test_rename_requires_matching_controlled_inputs_and_rules_routing(self):
+        self.serving_source()
+        self.rename_download()
+        baseline = self.runtime / 'effective'
+        candidate = self.source / 'current'
+        manifest = candidate / 'source-manifest.json'
+        original = stage.read_record(manifest)
+        for change in (dict(assets={'Country.mmdb': '2' * 64}), dict(revision='3' * 64),
+                       dict(policy='4' * 64), dict(renderer_settings='5' * 64), dict(worker='6' * 64),
+                       dict(routing='proxy-only'), dict(egress_id='7' * 64), dict(source_data=None)):
+            with self.subTest(change=change):
+                manifest.write_text(json.dumps(dict(original, **change)))
+                self.assertIsNone(stage.forwarding_comparison(self.settings, baseline, candidate, compare_names=True))
+
     def test_probe_migration_from_original_rules_is_idempotent(self):
         old = self.seed()
         before = self.audit.load(self.runtime / 'effective/mihomo.yaml')

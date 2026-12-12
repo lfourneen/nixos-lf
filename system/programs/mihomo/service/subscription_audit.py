@@ -155,6 +155,73 @@ def graph(document):
     return {n['name']: n for n in nodes}, {g['name']: g for g in groups}, providers
 
 
+def references_name(value, names):
+    """Reject name-bound grants, dialers and other references outside member lists."""
+    if isinstance(value, dict):
+        return any(key in names or references_name(item, names) for key, item in value.items())
+    if isinstance(value, list):
+        return any(references_name(item, names) for item in value)
+    return isinstance(value, str) and (value.strip() in names or value.partition('#')[2] in names)
+
+
+def rename_projection(before, after, catalog=None):
+    """Reconstruct the only allowed candidate from the settled document in order."""
+    old, groups, providers = graph(before)
+    new, _, _ = graph(after)
+    renames = {a: b for a, b in zip(old, new, strict=True) if a != b}
+    changed = set(renames) | set(renames.values())
+    reserved = {'DIRECT', 'COMPATIBLE', 'REJECT', 'REJECT-DROP', 'PASS', 'GLOBAL', 'DNS', 'lf-remote', 'lf-dns'}
+    if (not renames or providers or set(renames) & new.keys() or old.keys() & set(renames.values())
+            or changed & reserved or any(name != name.strip() for name in changed)):
+        raise ValueError('ambiguous rename')
+    other = {k: v for k, v in before.items() if k not in ('proxies', 'proxy-groups')}
+    if (references_name(other, changed)
+            or any(token.strip() in changed for rule in before['rules'] for token in rule.split(','))):
+        raise ValueError('name-bound policy')
+    leaves = []
+    for name, node in old.items():
+        if references_name({k: v for k, v in node.items() if k != 'name'}, changed):
+            raise ValueError('name-bound node')
+        leaves.append(dict(node, name=renames.get(name, name)))
+    projected = []
+    kinds = {'select': 'Selector', 'url-test': 'URLTest', 'fallback': 'Fallback'}
+    for name, group in groups.items():
+        members = group['proxies']
+        if (not isinstance(members, list) or not members or group['type'] not in kinds
+                or any(k in group for k in ('use', 'filter', 'exclude-filter', 'include-all'))
+                or references_name({k: v for k, v in group.items() if k != 'proxies'}, changed)):
+            raise ValueError('ambiguous group')
+        if catalog is not None:
+            live = catalog[name]
+            if (live['type'] != kinds[group['type']] or live['all'] != members
+                    or live['now'] not in members):
+                raise ValueError('unconfirmed selection')
+        projected.append(dict(group, proxies=[renames.get(item, item) for item in members]))
+    return renames, {**other, 'proxies': leaves, 'proxy-groups': projected}
+
+
+def only_node_names(baseline, candidate, before, after, catalog):
+    """Check both canonical worker outputs. A failed proof never changes the audit verdict."""
+    targets = before['lf-private-targets']
+    if (before.get('mode') != 'rule' or targets.get('proxy-only') is not False
+            or targets.get('single-egress', False) is not False or not isinstance(catalog, dict)):
+        return False
+    old_data, new_data = (Path(path).with_name('source-data.json').read_bytes()
+                          for path in (baseline, candidate))
+    source = json.loads(old_data)
+    changes, expected_source = rename_projection(source, json.loads(new_data))
+    rendered_changes, expected = rename_projection(before, after, catalog)
+    if changes != rendered_changes:
+        return False
+    # Exact serialization also distinguishes booleans from integers and rejects
+    # duplicate JSON keys, extra YAML directives and unaccounted-for edits.
+    for document, data in ((source, old_data), (expected_source, new_data)):
+        if json.dumps(document, sort_keys=True, ensure_ascii=False, allow_nan=False).encode() != data:
+            return False
+    return all(yaml.safe_dump(document, allow_unicode=True, sort_keys=True).encode() == Path(path).read_bytes()
+               for document, path in ((before, baseline), (expected, candidate)))
+
+
 def route(document, host, suffix=False):
     """Conservative proof for one exact domain, not a general Mihomo evaluator."""
     nodes, groups, providers = graph(document)
@@ -372,12 +439,20 @@ def main():
     parser.add_argument('settings')
     parser.add_argument('candidate')
     parser.add_argument('--baseline')
+    parser.add_argument('--compare-names', action='store_true')
     args = parser.parse_args()
     resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
     resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
     try:
-        result = audit(load(args.candidate), load(args.baseline) if args.baseline else None,
-                       json.loads(Path(args.settings).read_text()))
+        candidate = load(args.candidate)
+        baseline = load(args.baseline) if args.baseline else None
+        result = audit(candidate, baseline, json.loads(Path(args.settings).read_text()))
+        if args.compare_names and baseline is not None and result['verdict'] in ('pass', 'warn'):
+            try:
+                result['names_only'] = only_node_names(args.baseline, args.candidate, baseline, candidate,
+                                                      json.load(sys.stdin)['proxies'])
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError, RecursionError):
+                result['names_only'] = False
     except (OSError, ValueError, yaml.YAMLError, RecursionError, MemoryError):
         result = dict(verdict='deny', deny={'yaml_structure': 1}, warn={}, unknown={})
     print(json.dumps(result, separators=(',', ':')))

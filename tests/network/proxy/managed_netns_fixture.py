@@ -128,6 +128,11 @@ def source():
                 while Path('/run/managed-source-hold').exists() and time.monotonic() < deadline:
                     time.sleep(.1)
             candidate = json.loads(json.dumps(data))
+            rename = Path('/run/managed-source-rename')
+            if self.path == '/one' and rename.exists():
+                name = rename.read_text()
+                candidate['proxies'][0]['name'] = name
+                candidate['proxy-groups'][0]['proxies'] = [name]
             if not SETTINGS.get('routing') and self.path in ('/two', '/provider-two'):
                 if self.path == '/two':
                     candidate['proxy-providers'] = {
@@ -374,6 +379,37 @@ def recover():
         assert stage.read_record(state / 'state.json')['policy_version'] == before_version
     finally:
         formatting.unlink()
+    rename = Path('/run/managed-source-rename')
+    try:
+        for name in ('Fixture-second', 'Fixture-third'):
+            rename.write_text(name)
+            original_generation = (source / 'current').resolve()
+            first_proof = stage.read_record(state / 'authorization.json')['proof_id']
+            started = time.time()
+            run('systemctl', 'start', 'mihomo-source-refresh.service')
+            advance_refresh_window(state, stage)
+
+            def renamed_without_restart():
+                stream.request('GET', '/echo?rename')
+                assert stream.getresponse().read() == b'rename' and stream.sock is held_socket
+                current = stage.read_record(state / 'state.json')
+                assert current['mode'] == 'proxy' and current['policy_version'] == before_version
+                result = stage.read_record(state / 'source-apply-status.json')
+                if result.get('at', 0) < started or result.get('result') == 'pending':
+                    return False
+                assert result.get('decision') == 'names-deferred', result
+                return stage.read_record(state / 'authorization.json')['proof_id'] != first_proof
+
+            wait(renamed_without_restart, 90)
+            assert (source / 'current').resolve() != original_generation
+            assert stage.read_record(source / 'current/source-data.json')['proxies'][0]['name'] == name
+            assert stage.read_record(settled)['digest'] == baseline
+            assert (state / 'authorized-config').read_bytes() == before_authority
+            assert stage.core_pid(stage_settings) == before_pid
+            assert not (state / 'profile-refresh-verifying.json').exists()
+        print('Two renamed downloads kept B, the same core and TLS stream across fresh lease proofs')
+    finally:
+        rename.unlink(missing_ok=True)
     marker.touch()
     blocked = Path('/run/managed-source-block')
     blocked.touch()

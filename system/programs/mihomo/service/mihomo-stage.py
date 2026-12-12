@@ -472,7 +472,7 @@ def audit(state, result, policy, digest='', previous_digest='', reason=None, sna
     return record
 
 
-def run_audit(settings, directory, baseline):
+def run_audit(settings, directory, baseline, *, catalog=None):
     """Run the offline content audit as the unprivileged core identity.
 
     A worker failure is never a pass: it is reported as audit_error so the
@@ -495,11 +495,13 @@ def run_audit(settings, directory, baseline):
         return error
     if baseline is not None:
         argv += ['--baseline', str(Path(baseline) / 'mihomo.yaml')]
+    if catalog is not None:
+        argv.append('--compare-names')
     timeout = min(10, settings.get('_prepare_deadline', time.monotonic() + 10) - time.monotonic())
     if timeout <= 0:
         return error
     try:
-        result = subprocess.run(argv, capture_output=True, timeout=timeout)
+        result = subprocess.run(argv, input=catalog, capture_output=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return error
     if result.returncode != 0 or len(result.stdout) > 65536:
@@ -1070,20 +1072,33 @@ def source_snapshot_current(settings, directory, selected=False):
         return False
 
 
-def same_forwarding_inputs(settings, baseline, candidate):
-    """Compare two integrity-checked controlled snapshots without changing their identities."""
+def forwarding_comparison(settings, baseline, candidate, *, compare_names=False):
+    """Only the unprivileged audit can complete a potential rename comparison."""
     if not all(source_snapshot_current(settings, path, selected=True) for path in (baseline, candidate)):
-        return False
+        return None
     manifests = [read_record(path / 'source-manifest.json') for path in (baseline, candidate)]
     for manifest in manifests:
         if manifest.get('schema') not in (1, 2) or not isinstance(manifest.get('assets'), dict) \
                 or not re.fullmatch('[0-9a-f]{64}', manifest.get('yaml', '')):
-            return False
+            return None
     # Both accepted snapshots and the staged candidate have been checked against
     # their complete asset manifest. Source-data also binds future local renders.
     informational = {'responses', 'dropped', 'drop_counts', 'worker', 'local_routing', 'schema', 'routing'}
     left, right = ({k: v for k, v in manifest.items() if k not in informational} for manifest in manifests)
-    return left == right and (baseline / 'mihomo.yaml').read_bytes() == (candidate / 'mihomo.yaml').read_bytes()
+    if left == right and (baseline / 'mihomo.yaml').read_bytes() == (candidate / 'mihomo.yaml').read_bytes():
+        return 'identical'
+    if not compare_names:
+        return None
+    for manifest in manifests:
+        if (manifest.get('routing', 'rules') != 'rules' or manifest.get('egress_id') is not None
+                or not all(re.fullmatch('[0-9a-f]{64}', manifest.get(key) or '')
+                           for key in ('worker', 'renderer_settings', 'source_data'))):
+            return None
+    if (manifests[0]['worker'] != manifests[1]['worker']
+            or {k: v for k, v in left.items() if k not in ('yaml', 'source_data')} !=
+               {k: v for k, v in right.items() if k not in ('yaml', 'source_data')}):
+        return None
+    return 'compare-names'
 
 
 def audit_context(settings):
@@ -1527,7 +1542,8 @@ def verify_pending_refresh(settings, record):
         commit_snapshot(runtime, state, current, transaction, kind='refuse', settings=settings)
 
 
-def confirm_core_controller(settings, pid):
+@contextmanager
+def core_controller(settings, pid):
     if type(pid) is not int or pid <= 0:
         raise ValueError('managed core is not running')
     with socket.socket(socket.AF_UNIX) as probe:
@@ -1537,6 +1553,12 @@ def confirm_core_controller(settings, pid):
             probe.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i')))
         if peer_pid != pid or peer_uid != settings['core_uid']:
             raise ValueError('managed core controller identity differs')
+        yield probe
+
+
+def confirm_core_controller(settings, pid):
+    with core_controller(settings, pid):
+        pass
 
 
 def core_pid(settings):

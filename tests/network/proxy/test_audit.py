@@ -1,5 +1,6 @@
 """Offline subscription audit regressions using in-memory documents."""
 
+import copy
 import importlib.util
 import json
 from pathlib import Path
@@ -33,6 +34,47 @@ class AuditTests(unittest.TestCase):
     def test_clean_rotation_passes(self):
         result = self.check(document())
         self.assertEqual((result['verdict'], result['deny'], result['warn']), ('pass', {}, {}))
+
+    def test_renames_must_explain_every_byte_of_both_worker_outputs(self):
+        original = document(**{'lf-private-targets': {'proxy-only': False}, 'mode': 'rule'})
+        original['proxies'][0].update({'lf-source-server': 'fixture.example',
+                                       'lf-node-alternates': ['8.8.8.8'], 'udp': True})
+        renamed = copy.deepcopy(original)
+        renamed['proxies'][0]['name'] = 'updated'
+        renamed['proxy-groups'][0]['proxies'] = ['updated']
+        live = {'Proxy': dict(type='Selector', all=['node'], now='node')}
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / folder / 'mihomo.yaml' for folder in ('old', 'new')]
+            for path, value in zip(paths, (original, renamed)):
+                path.parent.mkdir()
+                path.write_text(audit.yaml.safe_dump(value, allow_unicode=True, sort_keys=True))
+                path.with_name('source-data.json').write_text(json.dumps(value, sort_keys=True, ensure_ascii=False))
+            self.assertTrue(audit.only_node_names(*paths, original, renamed, live))
+            for field, replacement in (('server', '9.9.9.9'), ('lf-node-alternates', ['8.8.4.4']),
+                    ('lf-source-server', 'changed.example'), ('sni', 'other.example'), ('udp', 1),
+                    ('cipher', 'aes-256-gcm'), ('password', 'changed'), ('port', 443)):
+                different = copy.deepcopy(renamed)
+                different['proxies'][0][field] = replacement
+                for path, data in ((paths[1], audit.yaml.safe_dump(different, sort_keys=True)),
+                        (paths[1].with_name('source-data.json'), json.dumps(different, sort_keys=True))):
+                    with self.subTest(field=field, file=path.name):
+                        saved = path.read_text()
+                        path.write_text(data)
+                        self.assertFalse(audit.only_node_names(*paths, original, audit.load(paths[1]), live))
+                        path.write_text(saved)
+
+    def test_renames_refuse_reused_names_and_name_bound_permissions(self):
+        before = document(nodes=[dict(NODE), dict(NODE, name='other')])
+        for names in (('other', 'node'), ('other', 'new'), ('new', 'new'), ('DIRECT', 'other'),
+                      ('Proxy', 'other')):
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                audit.rename_projection(before, document(nodes=[dict(NODE, name=n) for n in names]))
+        after = document(nodes=[dict(NODE, name='new'), dict(NODE, name='other')])
+        for name in ('node', 'new'):
+            for policy in ({'rules': ['MATCH,' + name]},
+                    {'lf-private-targets': {'remote-target-grants': [{'proxy': name}]}}):
+                with self.subTest(name=name, policy=policy), self.assertRaises(ValueError):
+                    audit.rename_projection({**before, **policy}, after)
 
     def test_strict_semantic_changes_and_both_route_directions(self):
         original = document()

@@ -658,7 +658,7 @@ pkgs.testers.runNixOSTest {
         wait_proxy()
     with subtest("registered source, actual strict inlet and kernel C revocation share the production namespace"):
         try:
-            print(machine.succeed("python3 -u /etc/netsec-managed.py recover", timeout=480))
+            print(machine.succeed("python3 -u /etc/netsec-managed.py recover", timeout=660))
             wait_proxy()
             print(machine.succeed("python3 -u /etc/netsec-managed.py strict", timeout=120))
             wait_proxy()

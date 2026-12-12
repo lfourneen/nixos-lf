@@ -221,6 +221,8 @@ def source_fetch(root=Path('/run'), boot=None, now=None):
         if application.get('boot_id') == boot and application.get('at') == result['at']:
             if application.get('result') in ('pending', 'discarded'):
                 result['application'] = application['result']
+            elif application.get('result') == 'submitted' and application.get('decision') == 'names-deferred':
+                result['application'] = 'names-deferred'
     return result
 
 
