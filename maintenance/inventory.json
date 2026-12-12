@@ -72,8 +72,8 @@
       "id": "flake-llm-agents",
       "owner": "lfour",
       "kind": "nix-flake-pin",
-      "upstream": "numtide/llm-agents.nix DSH packages",
-      "update_mode": "nix flake update llm-agents, review the DSH packages it supplies, then rebuild",
+      "upstream": "numtide/llm-agents.nix Codex and DSH packages",
+      "update_mode": "nix flake update llm-agents, review the Codex and DSH package changes, then rebuild",
       "current": {
         "summary": "root flake input llm-agents; checker compares its locked revision with flake.lock"
       },
@@ -84,7 +84,7 @@
       "pins": [],
       "flake": {
         "input": "llm-agents",
-        "rev": "2bc8d3a15ef31587a65e7e3804a087eac103b169"
+        "rev": "78a992339d037294fb0c1672d34cd4c67dd3db77"
       }
     },
     {
@@ -747,5 +747,5 @@
       "network_ref": "browser-isolation"
     }
   ],
-  "lock_graph_sha256": "d89f1e2b9adcd56197533c0b1e19aea663406d51d62419ba80d471fdfb232a36"
+  "lock_graph_sha256": "ef50cdc5cab71c29f34a32f7e84d519cb4b09457aa94fe58d2fbbf069269be67"
 }

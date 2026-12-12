@@ -1,13 +1,12 @@
-{ config, pkgs, lib, ... }:
+{ config, inputs, lib, pkgs, ... }:
 
 let
   codexConfig = config.home.file.".codex/config.toml".source;
-
 in
 {
   programs.codex = {
     enable = true;
-    package = pkgs.unstable.codex;
+    package = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.codex;
     enableMcpIntegration = true;
     settings = {
       mcp_servers = {
