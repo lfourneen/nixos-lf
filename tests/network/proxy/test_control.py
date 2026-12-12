@@ -888,17 +888,118 @@ class HealthLeafTests(unittest.TestCase):
         self.assertEqual(self.trials(probe), [])
         probe.target.assert_not_called()
 
-    def test_successful_alternate_dns_does_not_hide_a_dead_selected_leaf(self):
+    def dns_observer(self, runtime, session):
+        (runtime / 'boot-id').write_text('boot')
+        probe = self.probe(runtime=str(runtime), budget_seconds=18,
+                           session_urls=['https://203.0.113.53/dns-query'])
+        probe.routing = {'routing_requested': 'rules', 'routing_epoch': 1}
+        probe.snapshot = 'a' * 64
+        api = probe.api.side_effect
+        def reply(path, *args, **kwargs):
+            if '/session?' in path:
+                return {'session': session(path.split('/')[2])}
+            return api(path, *args, **kwargs)
+        probe.api.side_effect = reply
+        return probe
+
+    def test_healthy_dns_observation_keeps_the_cursor_and_minute_interval(self):
         with tempfile.TemporaryDirectory() as directory:
-            probe = self.probe(runtime=directory, session_urls=['https://203.0.113.53/dns-query'])
-            probe.sessions = {'b': 'session-unavailable', 'a': 'ok'}
-            probe.dns_answer = Mock(return_value=True)
+            runtime = Path(directory)
+            cursor = runtime / 'dns-leaf-cursor.json'
+            cursor.write_text('{}')
+            for _ in range(2):
+                probe = self.dns_observer(runtime, lambda name: 'ok')
+                probe.observe_dns_leaf('b', ['a', 'c', 'd'])
+                probe.observe_dns_leaf('b', ['a', 'c', 'd'])
+                self.assertEqual(probe.api.call_count, 1)
+                self.assertEqual(probe.sessions, {'b': 'ok'})
+                self.assertEqual(probe.diagnostics['leaf_sessions']['ok'], 1)
+                self.assertEqual(cursor.read_text(), '{}')
+                os.utime(runtime / 'dns-leaf-observed', (1, 1))
+
+    def test_successful_alternate_dns_does_not_hide_a_dead_selected_leaf(self):
+        for failure, resolved in (('node-auth', True), ('session-unavailable', False)):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                candidates = threading.Barrier(3, timeout=2)
+                def session(name):
+                    if name == 'b':
+                        return failure
+                    candidates.wait()
+                    return 'ok' if name == 'a' else 'session-unavailable'
+                probe = self.dns_observer(Path(directory), session)
+                probe.dns_answer = Mock(return_value=resolved)
+                probe.observe_dns_leaf('b', ['a', 'c', 'd'])
+                self.assertEqual(self.trials(probe), [('lf-dns', 'a')])
+                probe.dns_answer.assert_called_once_with(self.host)
+                self.assertEqual(probe.selection_requests[-1][1]['action'], 'commit' if resolved else 'rollback')
+                self.assertEqual(probe.diagnostics.get('dns_leaf_rotated', False), resolved)
+                self.assertEqual(probe.diagnostics['dns_leaf_session'], 'ok' if resolved else failure)
+                probe.observe_dns_leaf('a', ['b'])
+                self.assertEqual(len(self.trials(probe)), 1)
+
+    def test_failed_background_batch_advances_to_unmeasured_candidates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            for expected in (['a', 'c', 'e'], ['d', 'f', 'g']):
+                probe = self.dns_observer(runtime, lambda name: 'session-unavailable')
+                probe.observe_dns_leaf('b', ['a', 'd', 'c', 'f', 'e', 'g'])
+                self.assertEqual(set(probe.sessions), {'b', *expected})
+                self.assertEqual(probe.selection_requests, [])
+                os.utime(runtime / 'dns-leaf-observed', (1, 1))
+
+    def test_slow_current_dns_still_tries_its_second_target_while_candidates_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            started = threading.Event()
+            targets = iter(('session-unavailable', 'ok'))
+            def session(name):
+                if name == 'b':
+                    self.assertTrue(started.wait(2))
+                    return next(targets)
+                started.set()
+                return 'ok'
+            probe = self.dns_observer(runtime, session)
+            probe.settings['session_urls'].append('https://203.0.113.54/dns-query')
+            with patch.object(health_probe, 'DNS_SAMPLE_HEAD_START', 0.01):
+                probe.observe_dns_leaf('b', ['a', 'c', 'd'])
+            self.assertEqual(probe.api.call_count, 5)
+            self.assertEqual(probe.diagnostics['leaf_sessions']['ok'], 4)
+            self.assertEqual(probe.selection_requests, [])
+            self.assertFalse((runtime / 'dns-leaf-cursor.json').exists())
+
+    def test_dns_observation_reserves_trial_budget_and_excludes_fixed_egress(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            probe = self.dns_observer(runtime, lambda name: 'node-auth')
+            for mode, fixed, remaining in (('proxy-only', None, 18), ('rules', 'fixed', 18), ('rules', None, 9)):
+                probe.routing.update(routing_requested=mode, egress_requested=fixed)
+                probe.deadline = remaining
+                probe.observe_dns_leaf('b', ['a'])
+            probe.api.assert_not_called()
+            self.assertFalse((runtime / 'dns-leaf-observed').exists())
+
+            def session(name):
+                probe.clock = lambda: 9
+                return 'session-unavailable'
+            probe = self.dns_observer(runtime, session)
+            probe.settings['session_urls'].append('https://203.0.113.54/dns-query')
             probe.observe_dns_leaf('b', ['a'])
+            self.assertEqual(probe.api.call_count, 1)
+            self.assertEqual(probe.diagnostics['dns_leaf_session'], 'unmeasured')
+            self.assertEqual(probe.selection_requests, [])
+
+    def test_real_dns_failure_starts_all_sessions_together(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sessions = threading.Barrier(4, timeout=2)
+            def session(name):
+                sessions.wait()
+                return 'ok' if name == 'a' else 'node-auth'
+            probe = self.dns_observer(Path(directory), session)
+            probe.selector = Mock(return_value=('b', ['a', 'c', 'd']))
+            probe.dns_answer = Mock(side_effect=[False, True])
+            with patch.object(health_probe, 'wait', side_effect=AssertionError('recovery must start immediately')):
+                self.assertEqual(probe.recover_dns(self.host), self.host)
             self.assertEqual(self.trials(probe), [('lf-dns', 'a')])
-            probe.dns_answer.assert_called_once_with(self.host)
-            self.assertTrue(probe.diagnostics['dns_leaf_rotated'])
-            probe.observe_dns_leaf('a', ['b'])
-            self.assertEqual(len(self.trials(probe)), 1)
 
     def test_unreachable_doh_samples_preserve_validator_failure(self):
         probe = self.probe()
@@ -937,10 +1038,10 @@ class HealthLeafTests(unittest.TestCase):
                 probe = self.probe(runtime=directory, session_urls=['https://203.0.113.53/dns-query'])
                 probe.routing = {'routing_epoch': epoch, 'routing_policy_digest': 'b' * 64}
                 probe.snapshot = 'a' * 64
-                probe.sample_sessions = Mock(side_effect=lambda names: probe.sessions.update(
+                probe.sample_sessions = Mock(side_effect=lambda names, **kwargs: probe.sessions.update(
                     {name: 'ok' if name == 'good' else 'session-unavailable' for name in names}))
                 self.assertEqual(probe.sample_leaf_batch('dns', 'bad0', alternatives), expected)
-                probe.sample_sessions.assert_called_once_with(['bad0', *expected])
+                probe.sample_sessions.assert_called_once_with(['bad0', *expected], current_first=False)
 
     def test_mixed_and_dns_failures_survive_a_later_controller_disconnect(self):
         probe = self.probe()

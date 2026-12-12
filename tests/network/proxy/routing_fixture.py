@@ -305,6 +305,18 @@ def cached_recovery():
     assert (runtime / 'source-refresh-pending').exists() and not (runtime / 'source-refresh-ready').exists()
     print('Cached recovery stayed in C until the new snapshot proved DNS and HTTP through the usable leaf.', flush=True)
 
+    def healthy_dns_sample():
+        for item in json.loads((runtime / 'health-observations.json').read_text()):
+            # A successful trial reports the new leaf's session in the same round.
+            if (item.get('digest') == downloaded and item.get('ok') and not item.get('dns_leaf_rotated')
+                    and item.get('dns_leaf') == recovered[:12] and item.get('dns_leaf_session') == 'ok'
+                    and item['layers'].get('session_sample', 1000) < 1000):
+                assert item['leaf_sessions'] == {'ok': 1, 'node-auth': 0, 'session-unavailable': 0}, item
+                return True
+        return False
+
+    wait(healthy_dns_sample, timeout=90)
+    print('The healthy DNS check sampled only the recovered leaf.', flush=True)
     wait(lambda: json.loads(settled.read_text())['digest'] == downloaded, timeout=90)
     run('systemctl', 'stop', 'control-recovered-node.service')
     wait(lambda: status()['mode'] == 'blocked', timeout=100)

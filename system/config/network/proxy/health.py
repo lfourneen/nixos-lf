@@ -23,6 +23,11 @@ from urllib.parse import quote, urlencode, urlsplit
 
 SNAPSHOT_TOOLS = {}
 FAILED_DOH_SAMPLES = {'node-auth', 'session-unavailable'}
+# Leave time for the selection trial, DNS answer and final config proof.
+DNS_TRIAL_RESERVE = 8
+SESSION_MIN_REMAINING = 2
+# The controller gives each DoH session 1.2 seconds.
+DNS_SAMPLE_HEAD_START = 1.0
 # A hedged candidate proves only its own HTTP route. Results for these layers
 # replace the parent's values when the winning trial is merged back.
 TARGET_DIAGNOSTICS = frozenset(('data_plane_ok', 'route_ok', 'delay_primary_ok', 'delay_fallback'))
@@ -1110,17 +1115,24 @@ class Probe:
                 continue
         return False
 
-    def sample_sessions(self, names):
+    def sample_sessions(self, names, *, current_first=False):
         targets = self.settings.get('session_urls', [])
         pending = [name for name in names if name not in self.sessions]
-        if not targets or not pending or self.deadline - self.clock() < 2:
+        until = self.deadline - (DNS_TRIAL_RESERVE if current_first else 0)
+        if not targets or not pending or until - self.clock() < SESSION_MIN_REMAINING:
             return
+        working_session = threading.Event() if current_first else None
 
         def sample(name):
             outcome = None
-            for target in targets:
-                if self.deadline - self.clock() < 2:
-                    break
+            for index, target in enumerate(targets):
+                # A background trial needs only one working alternative. Always
+                # let the current node try its other endpoints before retiring it.
+                if index and working_session is not None and name != names[0] and working_session.is_set():
+                    return None
+                if until - self.clock() < SESSION_MIN_REMAINING:
+                    # An incomplete background check cannot justify a switch.
+                    return None if current_first else outcome
                 path = '/proxies/' + quote(name, safe='') + '/session?' + urlencode(dict(url=target))
                 try:
                     result = self.api(path, 1.5).get('session')
@@ -1128,6 +1140,8 @@ class Probe:
                     if error.layer != 'obs':
                         raise
                     continue
+                if result == 'ok' and working_session is not None:
+                    working_session.set()
                 if result in ('ok', 'node-auth'):
                     return result
                 if result == 'session-unavailable':
@@ -1135,15 +1149,30 @@ class Probe:
             return outcome
 
         with ThreadPoolExecutor(max_workers=4) as workers:
-            self.sessions.update((name, value) for name, value in zip(pending, workers.map(sample, pending)) if value)
+            probes = {}
+            if current_first:
+                current = names[0]
+                if current in pending:
+                    pending.remove(current)
+                    probes[current] = workers.submit(sample, current)
+                    done, _ = wait([probes[current]], timeout=DNS_SAMPLE_HEAD_START)
+                    if done and probes[current].result() not in FAILED_DOH_SAMPLES:
+                        pending.clear()
+                elif self.sessions[current] not in FAILED_DOH_SAMPLES:
+                    return
+            probes.update((name, workers.submit(sample, name)) for name in pending)
+            for name, future in probes.items():
+                outcome = future.result()
+                if outcome:
+                    self.sessions[name] = outcome
         measured = list(self.sessions.values())
         self.diagnostics['leaf_sessions'] = {result: measured.count(result)
                                             for result in ('ok', 'node-auth', 'session-unavailable')}
 
-    def sample_leaf_batch(self, group, current, leaves):
+    def sample_leaf_batch(self, group, current, leaves, *, current_first=False):
         """Advance past previously sampled alternatives within the same routing transaction."""
         if not (self.snapshot and self.routing and self.settings.get('session_urls')):
-            self.sample_sessions([current, *leaves[:3]])
+            self.sample_sessions([current, *leaves[:3]], current_first=current_first)
             return leaves[:3]
         runtime = Path(self.settings['runtime'])
         path = runtime / f'{group}-leaf-cursor.json'
@@ -1159,7 +1188,9 @@ class Probe:
         except (OSError, ValueError, KeyError, TypeError):
             offset = 0
         alternatives = (ordered[offset:] + ordered[:offset])[:3]
-        self.sample_sessions([current, *alternatives])
+        self.sample_sessions([current, *alternatives], current_first=current_first)
+        if current_first and self.sessions.get(current) not in FAILED_DOH_SAMPLES:
+            return []
         measured = [leaf for leaf in alternatives if leaf in self.sessions]
         if measured:
             record = dict(binding=binding, last=hashlib.sha256(measured[-1].encode()).hexdigest())
@@ -1237,7 +1268,9 @@ class Probe:
     def observe_dns_leaf(self, current, leaves):
         """Retire a failed DNS selection even if the alternate resolver kept B healthy."""
         self.dns_leaf(current)
-        if not self.settings.get('session_urls') or self.deadline - self.clock() < 8:
+        if (self.routing.get('routing_requested', 'rules') != 'rules' or self.routing.get('egress_requested')
+                or not self.settings.get('session_urls')
+                or self.deadline - self.clock() < DNS_TRIAL_RESERVE + SESSION_MIN_REMAINING):
             return
         runtime = Path(self.settings['runtime'])
         checked = runtime / 'dns-leaf-observed'
@@ -1247,13 +1280,12 @@ class Probe:
             checked.touch(mode=0o600)
         except OSError:
             return
-        sampled = self.sample_leaf_batch('dns', current, leaves)
+        sampled = self.sample_leaf_batch('dns', current, leaves, current_first=True)
         self.dns_leaf(current)
         if self.sessions.get(current) not in FAILED_DOH_SAMPLES:
             return
         candidate = next((leaf for leaf in sampled if self.sessions.get(leaf) == 'ok'), None)
-        # Leave time for selector RPCs, the DNS trial and the final config proof.
-        if candidate and self.deadline - self.clock() >= 8:
+        if candidate and self.deadline - self.clock() >= DNS_TRIAL_RESERVE:
             name = urlsplit(self.settings['urls'][0]).hostname
             binding = self.selection_binding('lf-dns', current)
             if self.try_leaf(binding, candidate, lambda: self.dns_answer(name)):
