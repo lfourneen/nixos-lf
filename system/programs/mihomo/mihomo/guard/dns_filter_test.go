@@ -51,6 +51,9 @@ func TestLFManagedPrivateSplitPrecedesAllResolverPaths(t *testing.T) {
 		func() (*D.Msg, error) { return reply, err },
 		func() (*D.Msg, error) { return resolver.ExchangeContext(ctx, request) },
 		func() (*D.Msg, error) { return raw.ServeMsg(ctx, request) },
+		func() (*D.Msg, error) {
+			return raw.ServeMsg(ctx, new(D.Msg).SetQuestion("Service.CORP.example.", D.TypeDS))
+		},
 		func() (*D.Msg, error) { return lfguard.ValidateDNS(ctx, request) },
 	} {
 		result, err := check()

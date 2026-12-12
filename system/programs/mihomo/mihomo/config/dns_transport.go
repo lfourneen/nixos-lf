@@ -14,9 +14,8 @@ import (
 // The root policy owns both stages; the Mode-A forwarder is never substituted.
 type LFDNSTransport struct {
 	DNS *DNS
-	// Material queries used by the local DNSSEC validator must stay independent
-	// from the selected proxy leaf. The root policy pins these to literal
-	// validating DoH endpoints reached through DIRECT.
+	// Optional literal DoH endpoints for DNSSEC material when the default
+	// proxy paths fail. A fixed exit has no DIRECT fallback.
 	Validation      []dns.NameServer
 	BootstrapListen string
 }
