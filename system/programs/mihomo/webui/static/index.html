@@ -93,6 +93,7 @@
             <h1 id="page-title">网络概览</h1>
           </div>
           <div class="session-area">
+            <button id="space-open" class="button small outline" type="button" aria-haspopup="dialog">宇宙预览</button>
             <span class="session-pill"><span class="session-light" aria-hidden="true"></span><span id="session-label">待配对</span></span>
             <button id="reload" class="button small outline" type="button" hidden>刷新状态</button>
           </div>
@@ -374,6 +375,20 @@
         <button id="submit-source" class="button primary" type="submit">登记订阅</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="space-viewer" aria-labelledby="space-name">
+    <div class="space-controls">
+      <button type="button" id="space-prev" aria-label="上一场景" data-i18n-aria="上一场景">‹</button>
+      <span id="space-name" aria-live="polite"></span>
+      <button type="button" id="space-next" aria-label="下一场景" data-i18n-aria="下一场景">›</button>
+      <label class="space-elevation" for="space-angle">
+        仰角
+        <input id="space-angle" type="range" min="2" max="65" step="1" value="4">
+        <output id="space-degrees" for="space-angle">4°</output>
+      </label>
+      <button type="button" id="space-close" aria-label="关闭预览" data-i18n-aria="关闭预览" autofocus>×</button>
+    </div>
   </dialog>
 
   <dialog id="confirmation" aria-labelledby="confirmation-title" aria-describedby="confirmation-copy">

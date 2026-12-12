@@ -1,3 +1,4 @@
+import {spaceGL} from "./space-gl.js";
 import {cloudScenes} from "./space-clouds.js";
 import {planetScenes} from "./space-planets.js";
 import {remnantScenes} from "./space-remnants.js";
@@ -5,17 +6,23 @@ import {fractal, glow, noiseFrom, randomFrom} from "./space-render.js";
 
 const factories = {...remnantScenes, ...planetScenes, ...cloudScenes};
 const compositions = {
-  "black-hole": {x: .74, y: .59, tint: [63, 29, 24]},
-  "neutron-star": {x: .74, y: .58, tint: [22, 38, 78]},
-  "red-giant": {x: .79, y: .66, tint: [70, 24, 23]},
-  saturn: {x: .74, y: .59, tint: [36, 34, 55]},
-  "solar-system": {x: .59, y: .62, tint: [42, 34, 65]},
-  nebula: {x: .73, y: .57, tint: [24, 39, 65]},
-  "milky-way": {x: .73, y: .59, tint: [35, 40, 77]},
+  "black-hole": {x: .62, y: .59, tint: [63, 29, 24]},
+  "neutron-star": {x: .675, y: .61, tint: [22, 38, 78]},
+  "red-giant": {x: .659, y: .589, tint: [70, 24, 23]},
+  saturn: {x: .573, y: .614, tint: [36, 34, 55]},
+  "solar-system": {x: .50, y: .557, tint: [42, 34, 65]},
+  nebula: {x: .605, y: .602, tint: [24, 39, 65]},
+  "milky-way": {x: .585, y: .60, tint: [35, 40, 77]},
+};
+const labels = {
+  "black-hole": ["黑洞", "Black hole"], "neutron-star": ["中子星", "Neutron star"],
+  "red-giant": ["红巨星", "Red giant"], saturn: ["土星", "Saturn"],
+  "solar-system": ["太阳系", "Solar system"], nebula: ["星云", "Nebula"],
+  "milky-way": ["银河系", "Milky Way"],
 };
 const STORAGE_KEY = "mihomo-space-scenes";
 const FRAME_INTERVAL = 1000 / 24;
-const MOTION_RATE = .6;
+const MOTION_RATE = .3;
 
 function nextScene() {
   const names = Object.keys(factories);
@@ -29,7 +36,22 @@ function nextScene() {
   return id;
 }
 
-function sky(width, height, seed, tint) {
+// Canvas fallback keeps stars out of the silhouettes, including the gaps
+// in Saturn's rings. Moving planets add a soft mask at their own positions.
+function clearOfBody(id, x, y, roll) {
+  const radius = Math.hypot(x, y);
+  if (id === "black-hole") return Math.min(radius - .89, Math.abs(y + x * .108) * 2.3 - .55);
+  if (id === "neutron-star") return radius - .65;
+  if (id === "red-giant") return radius - .89;
+  if (id === "solar-system") return radius - .34;
+  if (id === "saturn") {
+    const c = Math.cos(.42 + roll), s = Math.sin(.42 + roll);
+    return Math.min(radius - .57, Math.hypot(x * c - y * s, (x * s + y * c) / .43) - 1.25);
+  }
+  return .4;
+}
+
+function sky(width, height, {seed, tint, id}, view) {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
@@ -60,28 +82,51 @@ function sky(width, height, seed, tint) {
   context.drawImage(gas, 0, 0, width, height);
 
   const random = randomFrom(seed ^ 0x9584F353);
+  const twinkles = [];
   const starColors = ["153 179 212", "177 206 246", "224 214 202", "229 189 150"];
   const count = Math.min(1900, Math.round(width * height / 820));
   const skyScale = Math.min(1.4, Math.sqrt(width * height / 670000));
   for (let i = 0; i < count; i += 1) {
     const x = random() * width;
     const y = random() * height;
-    const strength = random() ** 3;
+    const clearance = clearOfBody(id, (x / view.ratio - view.x) / view.unit, (y / view.ratio - view.y) / view.unit, view.roll);
+    if (clearance < .02) continue;
+    const strength = random() ** 3 * Math.min(1, clearance * 5);
     const radius = Math.max(.3, skyScale * (.34 + strength * 1.02));
     const color = starColors[Math.floor(random() * starColors.length)];
-    if (strength > .82 && i % 3 === 0) glow(context, x, y, radius * 4.4, color, strength * .27);
+    if (strength > .32) {
+      twinkles.push({x, y, radius, color, strength, phase: random() * Math.PI * 2, rate: 2.8 + random() * 4});
+      continue;
+    }
     context.fillStyle = `rgb(${color} / ${.095 + strength * .65})`;
     context.beginPath();
     context.arc(x, y, radius, 0, Math.PI * 2);
     context.fill();
   }
-  return canvas;
+  return (ctx, time) => {
+    ctx.drawImage(canvas, 0, 0);
+    for (const star of twinkles) {
+      const {x, y, radius, color, strength, phase, rate} = star;
+      const light = strength * (.59 + .31 * Math.sin(time * rate + phase));
+      if (strength > .88) glow(ctx, x, y, radius * 5.2, color, light * .36);
+      ctx.fillStyle = "rgb(" + color + " / " + light + ")";
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
 }
 
 function mountSpace(stage) {
-  const canvas = stage.querySelector(".space-scene");
-  const context = canvas.getContext("2d", {alpha: false});
-  if (!context) return;
+  let canvas = stage.querySelector(".space-scene");
+  let gpu, context;
+  const origin = stage.parentElement;
+  const viewer = document.querySelector("#space-viewer");
+  const title = document.querySelector("#space-name");
+  const angle = document.querySelector("#space-angle");
+  const degrees = document.querySelector("#space-degrees");
+  const sinPitch = () => Math.sin(angle.valueAsNumber * Math.PI / 180);
+  let lost = false;
   const preview = document.querySelector(".space-preview");
   const previewContext = preview?.getContext("2d");
   const settings = document.querySelector("#view-settings");
@@ -107,14 +152,20 @@ function mountSpace(stage) {
   }
 
   function draw(includePreview = false) {
-    context.resetTransform();
-    context.drawImage(backdrop, 0, 0);
-    context.save();
-    const scale = view.unit * view.ratio;
-    context.setTransform(scale, 0, 0, scale, view.x * view.ratio, view.y * view.ratio);
-    context.lineCap = "round";
-    scene.paint(context, time, view);
-    context.restore();
+    if (gpu) {
+      gpu.draw(time, view);
+    } else {
+      context.resetTransform();
+      backdrop(context, time);
+      context.save();
+      const scale = view.unit * view.ratio * (scene.id === "black-hole" ? 1.86 : scene.id === "neutron-star" ? 3.45 : 1);
+      context.setTransform(scale, 0, 0, scale, view.x * view.ratio, view.y * view.ratio);
+      context.lineCap = "round";
+      context.rotate(-view.roll);
+      scene.paint(context, time, view);
+      context.restore();
+    }
+    if (!stage.dataset.ready) stage.dataset.ready = "true";
     if (includePreview || (!settings?.hidden && time - lastPreview >= .12)) {
       drawPreview();
       lastPreview = time;
@@ -138,47 +189,149 @@ function mountSpace(stage) {
     nextFrame = 0;
   }
 
+  function fallback() {
+    // A canvas which already owns a GL context cannot switch to 2D.
+    if (!context) {
+      const replacement = canvas.cloneNode(false);
+      canvas.replaceWith(replacement);
+      canvas = replacement;
+      context = canvas.getContext("2d", {alpha: false});
+    }
+    scene.paint = factories[scene.id](scene.seed);
+    stage.dataset.renderer = "canvas";
+  }
+
+  function prepare(id, seed = Math.floor(Math.random() * 4294967296)) {
+    stop();
+    gpu?.dispose();
+    gpu = null;
+    view = null;
+    backdrop = null;
+    time = 0;
+    lastPreview = -Infinity;
+    scene = {id, seed, ...compositions[id]};
+    delete stage.dataset.ready;
+    stage.dataset.scene = id;
+    title.textContent = labels[id][root.lang === "en" ? 1 : 0];
+    if (!context) {
+      try {
+        gpu = spaceGL(canvas, scene);
+      } catch (error) {
+        console.warn("Space renderer unavailable", error.message);
+      }
+    }
+    if (gpu) stage.dataset.renderer = "webgl2";
+    else fallback();
+  }
+
   function update() {
-    if (root.dataset.background !== "space" || document.hidden) {
+    if (root.dataset.background !== "space") {
+      stop();
+      if (stage.dataset.ready) {
+        // Keep the selected scene and its seed across background changes.
+        // The ray table and full-size render targets can be rebuilt on demand.
+        gpu?.dispose();
+        gpu = view = backdrop = null;
+        scene.paint = null;
+        canvas.width = canvas.height = 1;
+        delete stage.dataset.ready;
+      }
+      return;
+    }
+    if (document.hidden || lost) {
       stop();
       return;
     }
-
     const {width, height} = stage.getBoundingClientRect();
     if (width < 1 || height < 1) return;
-    if (!scene) {
-      const id = nextScene();
-      const seed = Math.floor(Math.random() * 4294967296);
-      scene = {id, seed, ...compositions[id], paint: factories[id](seed)};
-      stage.dataset.scene = id;
-    }
+    if (!scene) prepare(nextScene());
+    else if (!gpu && !scene.paint) prepare(scene.id, scene.seed);
 
-    const ratio = Math.min(window.devicePixelRatio || 1, 1.4, Math.sqrt(1350000 / (width * height)));
-    const pixelWidth = Math.ceil(width * ratio);
-    const pixelHeight = Math.ceil(height * ratio);
-    if (!backdrop || canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    const ratio = Math.min(window.devicePixelRatio || 1, 2.5,
+      (gpu?.maxSize || 8192) / Math.max(width, height),
+      Math.sqrt((gpu ? 8388608 : 4194304) / (width * height)));
+    const pixelWidth = Math.round(width * ratio);
+    const pixelHeight = Math.round(height * ratio);
+    if (!view || view.ratio !== ratio || canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
       canvas.width = pixelWidth;
       canvas.height = pixelHeight;
-      backdrop = sky(pixelWidth, pixelHeight, scene.seed, scene.tint);
+      const narrow = width < height * .92;
+      const solar = scene.id === "solar-system";
+      const roll = narrow ? (solar ? 1.14 : scene.id === "saturn" ? .57 : 0) : 0;
+      const unit = solar ? (narrow ? Math.min(width * .465, height * .282) : Math.min(width * .30, height * .431))
+        : Math.min(width * (narrow ? .582 : .45), height * .542);
+      const active = document.body.dataset.session === "active";
+      const x = width * (narrow || viewer.open ? .5 : active ? .529 : scene.x);
+      const y = height * (viewer.open ? .482 : narrow ? .672 : active ? .517 : scene.y);
+      view = {x, y, unit, ratio, roll, sinPitch: sinPitch()};
+      if (!gpu) backdrop = sky(pixelWidth, pixelHeight, scene, view);
     }
 
-    const narrow = width < 560;
-    const unit = Math.min(width * (narrow ? .55 : .39), height * .49);
-    const x = width * (narrow ? Math.min(.66, scene.x) : scene.x);
-    const y = height * scene.y;
-    view = {
-      x, y, unit, ratio,
-      left: -x / unit, right: (width - x) / unit,
-      top: -y / unit, bottom: (height - y) / unit,
-    };
-
     if (reduced.matches) stop();
-    draw(true);
+    try {
+      draw(true);
+    } catch (error) {
+      if (!gpu) throw error;
+      console.warn("Space framebuffer unavailable", error.message);
+      gpu.dispose();
+      gpu = null;
+      fallback();
+      view = null;
+      update();
+      return;
+    }
     if (!reduced.matches && !frame) frame = requestAnimationFrame(animate);
   }
 
+  function cycle(step) {
+    if (!viewer.open || lost) return;
+    const names = Object.keys(compositions);
+    prepare(names[(names.indexOf(scene.id) + step + names.length) % names.length]);
+    update();
+  }
+
+  canvas.addEventListener("webglcontextlost", event => {
+    event.preventDefault();
+    lost = true;
+    stop();
+  });
+  canvas.addEventListener("webglcontextrestored", () => {
+    lost = false;
+    gpu = null;
+    update();
+  });
+  document.querySelector("#space-open").addEventListener("click", () => {
+    viewer.showModal();
+    viewer.prepend(stage);
+    view = null;
+    update();
+    if (scene) title.textContent = labels[scene.id][root.lang === "en" ? 1 : 0];
+  });
+  viewer.addEventListener("close", () => {
+    origin.prepend(stage);
+    view = null;
+    update();
+  });
+  viewer.addEventListener("keydown", event => {
+    if (event.repeat || event.target === angle) return;
+    if (event.key === "ArrowLeft") cycle(-1);
+    if (event.key === "ArrowRight") cycle(1);
+  });
+  angle.addEventListener("input", () => {
+    degrees.value = angle.value + "°";
+    if (!view || !gpu || scene.id !== "black-hole" || lost) return;
+    view.sinPitch = sinPitch();
+    if (reduced.matches) draw(true);
+  });
+  document.querySelector("#space-prev").addEventListener("click", () => cycle(-1));
+  document.querySelector("#space-next").addEventListener("click", () => cycle(1));
+  document.querySelector("#space-close").addEventListener("click", () => viewer.close());
   new ResizeObserver(update).observe(stage);
   new MutationObserver(update).observe(root, {attributes: true, attributeFilter: ["data-background"]});
+  new MutationObserver(() => {
+    view = null;
+    update();
+  }).observe(document.body, {attributes: true, attributeFilter: ["data-session"]});
   reduced.addEventListener("change", update);
   document.addEventListener("visibilitychange", update);
   window.addEventListener("pagehide", stop);

@@ -93,8 +93,8 @@ function drawChromosphere(ctx, radius, color) {
 function redGiant(seed) {
   const tilt = .18;
   const pitch = .12;
-  const radius = .59;
-  const drawSurface = createSphere({resolution: 236, tilt, pitch, emissive: true, sample: starSurface(noiseFrom(seed), giantColors)});
+  const radius = .645;
+  const drawSurface = createSphere({resolution: 420, tilt, pitch, emissive: true, sample: starSurface(noiseFrom(seed), giantColors)});
   const prominences = makeProminences(randomFrom(seed ^ 0x389E9275), tilt, pitch, "255 79 38", 13);
   const phase = randomFrom(seed)() * TAU;
   return (ctx, time) => {
@@ -195,7 +195,7 @@ function ringPaths(random) {
 
 function ringShadow() {
   const canvas = document.createElement("canvas");
-  const size = 160;
+  const size = 360;
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d");
@@ -225,7 +225,7 @@ function ringShadow() {
 
 function saturn(seed) {
   const random = randomFrom(seed);
-  const drawSurface = createSphere({resolution: 206, tilt: saturnAngle, pitch: -Math.asin(saturnOpening), sample: saturnSurface(noiseFrom(seed))});
+  const drawSurface = createSphere({resolution: 392, tilt: saturnAngle, pitch: -Math.asin(saturnOpening), sample: saturnSurface(noiseFrom(seed))});
   const bands = ringPaths(random);
   const shadow = ringShadow();
   const phase = random() * TAU;
@@ -267,14 +267,14 @@ function saturn(seed) {
 }
 
 const planets = [
-  {name: "mercury", orbit: .30, radius: .028, speed: .58, angle: 1.1, colors: [[79, 68, 63], [141, 125, 112], [187, 171, 153]]},
-  {name: "venus", orbit: .422, radius: .042, speed: .46, angle: 4.09, atmosphere: "252 211 150", colors: [[135, 95, 60], [211, 167, 104], [240, 218, 165]]},
-  {name: "earth", orbit: .545, radius: .053, speed: .365, angle: -.77, atmosphere: "84 175 255"},
-  {name: "mars", orbit: .665, radius: .039, speed: .275, angle: 1.98, atmosphere: "225 110 71", colors: [[91, 46, 35], [178, 78, 49], [221, 139, 93]]},
-  {name: "jupiter", orbit: .86, radius: .119, speed: .19, angle: 2.80},
-  {name: "saturn", orbit: 1.03, radius: .089, speed: .15, angle: -.40},
-  {name: "uranus", orbit: 1.19, radius: .056, speed: .12, angle: 1.60, atmosphere: "123 217 217", colors: [[60, 135, 143], [116, 190, 191], [178, 224, 219]]},
-  {name: "neptune", orbit: 1.34, radius: .049, speed: .095, angle: 3.55, atmosphere: "109 174 255", colors: [[30, 60, 154], [53, 109, 195], [117, 172, 225]]},
+  {name: "mercury", orbit: .385, radius: .028, speed: .58, angle: 3.39, colors: [[79, 68, 63], [141, 125, 112], [187, 171, 153]]},
+  {name: "venus", orbit: .50, radius: .042, speed: .46, angle: 5.62, atmosphere: "252 211 150", colors: [[135, 95, 60], [211, 167, 104], [240, 218, 165]]},
+  {name: "earth", orbit: .63, radius: .053, speed: .365, angle: 4.18, atmosphere: "84 175 255"},
+  {name: "mars", orbit: .77, radius: .039, speed: .275, angle: 2.32, atmosphere: "225 110 71", colors: [[91, 46, 35], [178, 78, 49], [221, 139, 93]]},
+  {name: "jupiter", orbit: .94, radius: .119, speed: .19, angle: -.28},
+  {name: "saturn", orbit: 1.16, radius: .089, speed: .15, angle: 3.13},
+  {name: "uranus", orbit: 1.33, radius: .056, speed: .12, angle: .996, atmosphere: "123 217 217", colors: [[60, 135, 143], [116, 190, 191], [178, 224, 219]]},
+  {name: "neptune", orbit: 1.50, radius: .049, speed: .095, angle: 4.59, atmosphere: "109 174 255", colors: [[30, 60, 154], [53, 109, 195], [117, 172, 225]]},
 ];
 
 function planetMaterial(planet, noise) {
@@ -308,12 +308,13 @@ function planetMaterial(planet, noise) {
 }
 
 const orbitAngle = -.21;
-const orbitOpening = .47;
-const orbitDepth = Math.sqrt(1 - orbitOpening ** 2);
+
 const orbitCos = Math.cos(orbitAngle);
 const orbitSin = Math.sin(orbitAngle);
 
-function orbitPosition(radius, angle) {
+function orbitPosition(radius, angle, tilt = 0) {
+  const orbitOpening = .53 + tilt;
+  const orbitDepth = Math.sqrt(1 - orbitOpening ** 2);
   const along = radius * Math.cos(angle);
   const across = radius * Math.sin(angle);
   return {x: along * orbitCos - across * orbitOpening * orbitSin, y: along * orbitSin + across * orbitOpening * orbitCos, z: across * orbitDepth};
@@ -357,15 +358,34 @@ function drawAtmosphere(ctx, {x, y, radius, light, atmosphere}) {
   ctx.stroke();
 }
 
-function solarSystem(seed) {
+// Keep the inner planets legible at the same time as the outer ones.
+// Compress distance, retaining orbital inclination, depth and angular order.
+export function solarPositions(seed) {
   const random = randomFrom(seed);
-  const sun = createSphere({resolution: 146, emissive: true, sample: starSurface(noiseFrom(seed ^ 0xB516E4BC), sunColors)});
+  const tracks = planets.map(body => ({
+    angle: body.angle + (random() - .5) * .15,
+    tilt: (random() - .5) * .095, body,
+  }));
+  const values = new Float32Array(4 * planets.length);
+  return time => {
+    tracks.forEach(({angle, tilt, body}, i) => {
+      const longitude = angle + time * body.speed;
+      const {x, y, z} = orbitPosition(body.orbit, longitude, tilt);
+      const perspective = 1 / (1 - .11 * z);
+      values.set([x * perspective, y * perspective, z, body.radius * 1.24 * perspective], 4 * i);
+    });
+    return values;
+  };
+}
+
+function solarSystem(seed) {
+  const orbits = solarPositions(seed);
+  const random = randomFrom(seed);
+  const sun = createSphere({resolution: 240, emissive: true, sample: starSurface(noiseFrom(seed ^ 0xB516E4BC), sunColors)});
   const prominences = makeProminences(random, 0, 0, "255 146 55", 9);
   const bodies = planets.map((planet, index) => ({
     ...planet,
-    longitude: planet.angle + (random() - .5) * .26,
     phase: random() * TAU,
-    eccentricity: .025 + random() * .07,
     draw: createSphere({
       resolution: planet.name === "jupiter" ? 113 : planet.name === "saturn" ? 85 : 60,
       tilt: planet.name === "saturn" ? saturnAngle : -.11 - random() * .16,
@@ -374,7 +394,7 @@ function solarSystem(seed) {
     }),
   }));
   const asteroids = Array.from({length: 145}, () => ({
-    radius: .716 + random() * .084,
+    radius: .795 + random() * .084,
     angle: random() * TAU,
     size: .0012 + random() ** 2 * .0034,
     alpha: .10 + random() * .26,
@@ -393,29 +413,31 @@ function solarSystem(seed) {
     if (body.atmosphere) drawAtmosphere(ctx, body);
     if (body.name === "saturn") miniatureRings(ctx, body, true);
   }
-  return (ctx, time, view) => {
-    const fit = Math.min(1, (view.right - view.left) / 2.48, (view.bottom - view.top) / 1.54);
-    ctx.save();
-    ctx.scale(fit, fit);
-    const positions = bodies.map(body => {
-      const longitude = body.longitude + time * body.speed;
-      const orbit = body.orbit * (1 - body.eccentricity ** 2) / (1 + body.eccentricity * Math.cos(longitude));
-      const p = orbitPosition(orbit, longitude);
-      const perspective = 1 + p.z * .14;
-      return {...body, x: p.x * perspective, y: p.y * perspective, z: p.z, radius: body.radius * perspective, light: normalized(-p.x, -p.y, -p.z)};
+  return (ctx, time) => {
+    const tracks = orbits(time);
+    const positions = bodies.map((body, i) => {
+      const [x, y, z, radius] = tracks.subarray(i * 4, i * 4 + 4);
+      return {...body, x, y, z, radius, light: normalized(-x, -y, -z)};
     }).sort((first, second) => first.z - second.z);
 
+    for (const {x, y, radius, name} of positions) {
+      const outer = radius * (name === "saturn" ? 3 : 1.8);
+      const mask = ctx.createRadialGradient(x, y, outer * .8, x, y, outer);
+      mask.addColorStop(0, "#03050b");
+      mask.addColorStop(1, "rgb(3 5 11 / 0)");
+      ctx.fillStyle = mask;
+      ctx.fillRect(x - outer, y - outer, 2 * outer, 2 * outer);
+    }
     glow(ctx, 0, 0, .58, "253 94 19", .27);
     drawBelt(ctx, time, false);
     for (const body of positions) if (body.z < 0) drawBody(ctx, body, time);
-    const radius = .208;
+    const radius = .267;
     const spin = time * .21;
     prominences(ctx, radius, spin, time);
     sun(ctx, {radius, spin});
     drawChromosphere(ctx, radius, "255 171 76");
     drawBelt(ctx, time, true);
     for (const body of positions) if (body.z >= 0) drawBody(ctx, body, time);
-    ctx.restore();
   };
 }
 

@@ -2,7 +2,7 @@ import {TAU, createSphere, fractal, glow, noiseFrom, randomFrom} from "./space-r
 
 const SHADOW_RADIUS = .234;
 const CRITICAL_IMPACT = Math.sqrt(27);
-const MIN_IMPACT = .48;
+const MIN_IMPACT = .04;
 const INNER_DISK = 6;
 const OUTER_DISK = 28;
 const DISK_ROWS = 154;
@@ -41,21 +41,23 @@ function gasDensity(seed) {
   return {density, omega};
 }
 
-function photonPaths() {
-  const impactStep = .016;
-  const angleStep = .014;
-  const impacts = Math.ceil(33 / impactStep);
+export function photonTable(observer = Infinity) {
+  const impactStep = .01;
+  const angleStep = .011;
+  const impacts = Math.ceil(36 / impactStep);
   const angles = Math.ceil(3 * Math.PI / angleStep) + 2;
   const table = new Float32Array(impacts * angles);
+  const escape = new Float32Array(impacts);
   const force = u => u * (3 * u - 1);
 
   // For a Schwarzschild ray, u = 1/r obeys u'' = 3u² - u with M = 1.
   // Fixing the camera lets us tabulate u independently of the disk material.
   // Reference: https://ebruneton.github.io/black_hole_shader/paper.pdf
   for (let row = Math.floor(MIN_IMPACT / impactStep); row < impacts; row += 1) {
-    let u = 0;
-    let v = 1 / (row * impactStep);
+    let u = 1 / observer;
+    let v = Math.sqrt(1 / (row * impactStep) ** 2 - u * u * (1 - 2 * u));
     const base = row * angles;
+    table[base] = u;
     for (let col = 1; col < angles; col += 1) {
       const a = force(u);
       const b = force(u + .5 * angleStep * v);
@@ -63,10 +65,24 @@ function photonPaths() {
       const d = force(u + angleStep * (v + .5 * angleStep * b));
       u += angleStep * v + angleStep ** 2 * (a + b + c) / 6;
       v += angleStep * (a + 2 * b + 2 * c + d) / 6;
-      if (u <= 0 || u >= .499) break;
+      if (u <= 0) {
+        const previous = table[base + col - 1];
+        escape[row] = (col - 1 + previous / (previous - u)) * angleStep;
+        break;
+      }
+      if (u >= .5) {
+        // A zero just beyond the horizon would interpolate to a false disk hit.
+        table.fill(.5, base + col, base + angles);
+        break;
+      }
       table[base + col] = u;
     }
   }
+  return {table, escape, impacts, angles, impactStep, angleStep};
+}
+
+function photonPaths() {
+  const {table, impacts, angles, impactStep, angleStep} = photonTable();
   return (impact, angle) => {
     const row = Math.floor(impact / impactStep);
     const sample = angle / angleStep;
@@ -132,8 +148,8 @@ function diskIntersections(path, sinPitch, cosPitch, x, y, weight, hits) {
 
 function diskImage(pitch) {
   const canvas = document.createElement("canvas");
-  const width = canvas.width = 784;
-  const height = canvas.height = 420;
+  const width = canvas.width = 1040;
+  const height = canvas.height = 568;
   const left = -1.43;
   const top = -.78;
   const span = -2 * left;
@@ -264,7 +280,7 @@ function neutronStar(seed) {
   plasma.width = plasma.height = 36;
   glow(plasma.getContext("2d"), 18, 18, 18, "110 170 255", .9);
   const star = createSphere({
-    resolution: 174,
+    resolution: 340,
     tilt: Math.atan2(-pole[0], pole[1]),
     pitch: Math.asin(pole[2]),
     emissive: true,

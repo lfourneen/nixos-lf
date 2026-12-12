@@ -26,7 +26,7 @@ const ARM_PITCH = 2.82;
 const armAt = radius => ARM_PITCH * Math.log((radius + .14) / .28);
 
 function spiralMaterial(noise) {
-  const size = 480;
+  const size = 768;
   const disk = raster(size);
   const half = size / 2;
   const pixels = disk.image.data;
@@ -76,7 +76,7 @@ const STAR_GROUPS = [
 
 function galacticStars(random) {
   const stars = Array.from({length: STAR_GROUPS.length}, () => []);
-  for (let i = 0; i < 4900; i += 1) {
+  for (let i = 0; i < 15000; i += 1) {
     const old = random() < .25;
     const radius = old ? .028 + Math.pow(random(), 2.35) * 1.02 : .083 + Math.pow(random(), .81) * 1.025;
     const side = random() < .27 ? .36 + radius * .17 : 0;
@@ -159,7 +159,18 @@ function milkyWay(seed) {
     ctx.fill();
     ctx.globalAlpha = 1;
     glow(ctx, 0, -.01, .27, "255 207 149", .25);
-    glow(ctx, 0, -.009, .082, "255 238 202", .53);
+    glow(ctx, 0, -.009, .082, "255 238 202", .78);
+    ctx.fillStyle = "#020309";
+    ctx.strokeStyle = "#fff4c9";
+    ctx.lineWidth = .006;
+    ctx.beginPath();
+    ctx.arc(0, 0, .036, 0, TAU);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(0, .003, .109, .004, .12, 0, TAU);
+    ctx.fillStyle = "#ffe1a2";
+    ctx.fill();
     ctx.restore();
   };
 }
@@ -193,7 +204,7 @@ function pillarDistance(pillars, x, y) {
 }
 
 function cloudMaterials(noise, pillars) {
-  const size = 436;
+  const size = 600;
   const gas = raster(size);
   const dust = raster(size);
   const half = size / 2;

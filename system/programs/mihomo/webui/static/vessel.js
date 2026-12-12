@@ -348,6 +348,12 @@
     let palette = readPalette();
 
     function measure() {
+      if (root.dataset.background === "space") {
+        width = height = 0;
+        canvas.width = canvas.height = 1;
+        stop();
+        return;
+      }
       const rect = stage.getBoundingClientRect();
       width = Math.max(0, rect.width);
       height = Math.max(0, rect.height);
@@ -470,7 +476,7 @@
     }
 
     function start() {
-      if (running || stopped) return;
+      if (running || stopped || root.dataset.background === "space") return;
       running = true;
       lastFrame = 0;
       scheduled = requestAnimationFrame(frame);
@@ -482,10 +488,12 @@
       scheduled = 0;
     }
 
-    new ResizeObserver(() => {
+    function resize() {
       measure();
       if (!reduced.matches) start();
-    }).observe(canvas);
+    }
+    new ResizeObserver(resize).observe(canvas);
+    new MutationObserver(resize).observe(root, {attributes: true, attributeFilter: ["data-background"]});
     if ("IntersectionObserver" in window) {
       new IntersectionObserver((entries) => {
         visible = entries.some((entry) => entry.isIntersecting);
@@ -523,6 +531,7 @@
     const context = canvas.getContext("2d", {alpha: true});
     if (!context) return;
     const stage = canvas.parentElement;
+    const viewer = document.querySelector("#space-viewer");
     let width = 0;
     let height = 0;
     let ratio = 1;
@@ -689,7 +698,7 @@
         return;
       }
       scheduled = requestAnimationFrame(frame);
-      if (!visible || document.hidden || reduced.matches) return;
+      if (!visible || document.hidden || reduced.matches || viewer?.open) return;
       if (now - lastFrame < interval) return;
       lastFrame = now;
       draw(now);
