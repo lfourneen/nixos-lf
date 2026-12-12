@@ -139,10 +139,19 @@ let
         touch "$out"
       '';
 
-      hotspot-regressions = pkgs.runCommand "hotspot-regressions" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      hotspot-regressions = let
+        c = self.nixosConfigurations.lfour.config;
+        clients = "${../system/config/network/hotspot-clients.py}";
+        # Running the Python tests alone would supply the missing script.
+        retainsClients = name: let
+          start = c.systemd.services.${name}.serviceConfig.ExecStart;
+        in builtins.elem clients (builtins.attrNames (builtins.getContext start));
+      in assert !c.my.hardening.hotspot.managed ||
+        pkgs.lib.all retainsClients [ "hotspot-client-policy" "hotspot-client-control" ];
+      pkgs.runCommand "hotspot-regressions" { nativeBuildInputs = [ pkgs.python3 ]; } ''
         python3 ${./network/unit/test_hotspot.py} \
           ${../system/config/network/hotspotctl.py} ${../system/config/network/hotspot-dhcp.py} \
-          ${../system/config/network/hotspot-clients.py}
+          ${clients}
         touch "$out"
       '';
 

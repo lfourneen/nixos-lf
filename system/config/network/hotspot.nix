@@ -29,7 +29,8 @@ let
 
   controlCommand = lib.escapeShellArgs [
     (lib.getExe pkgs.python3)
-    (toString ./hotspot-clients.py)
+    # Both services must retain the script independently of the flake checkout.
+    "${./hotspot-clients.py}"
     "--interface" interface
     "--ifindex-file" "/run/${interfaceUnit}/ifindex"
     "--nft" (lib.getExe' pkgs.nftables "nft")
