@@ -60,7 +60,8 @@ const errors = {
   "broker-unavailable": "系统代理管理服务暂时不可用。",
   "status-unavailable": "暂时无法读取网络状态。",
   "controller-unavailable": "核心控制接口当前不可用。检查代理是否已启动。",
-  "controller-busy": "测速请求过多，请稍后重试。",
+  "controller-busy": "有测试正在进行，请稍后重试。",
+  "speed-cancelled": "测速已停止。",
   "controller-denied": "核心拒绝了此请求。请检查路由模式和代理租约。",
   "authorization-denied": "系统未授权此操作，或授权窗口已被取消。",
   "authorization-cancelled": "系统授权已取消。",
@@ -87,7 +88,8 @@ const englishErrors = {
   "broker-unavailable": "The system proxy manager is temporarily unavailable.",
   "status-unavailable": "The network status is temporarily unavailable.",
   "controller-unavailable": "The core controller is unavailable. Check whether the proxy is running.",
-  "controller-busy": "Too many latency tests. Try again later.",
+  "controller-busy": "A test is already running. Try again later.",
+  "speed-cancelled": "Speed test stopped.",
   "controller-denied": "The core rejected the request. Check the routing mode and proxy lease.",
   "authorization-denied": "The system denied this operation or the authorization window was cancelled.",
   "authorization-cancelled": "System authorization was cancelled.",
@@ -155,7 +157,7 @@ const english = {
   "刷新当前订阅": "Refresh current source",
   "导入订阅": "Import source",
   "规则组": "Rule group",
-  "在规则组内切换节点或测试延迟。": "Switch nodes inside a rule group or test latency.",
+  "在规则组内切换节点、测速或测延迟。": "Select a node in a group or test speed and latency.",
   "重新读取": "Reload",
   "筛选节点": "Filter nodes",
   "搜索名称或协议": "Search name or protocol",
@@ -266,10 +268,29 @@ const english = {
   "暂无可选择的规则组。": "No selectable rule group.",
   "没有匹配的节点。": "No matching nodes.",
   "已选": "Selected",
-  "测速": "Test",
-  "全部测速": "Test all",
+  "测速": "Speed",
+  "全部测速": "Test all speeds",
+  "测延迟": "Latency",
+  "全部测延迟": "Test all latencies",
+  "取消测速": "Cancel test",
+  "全部可测节点": "All testable nodes",
+  "下载": "Download",
+  "上传": "Upload",
+  "未测": "Untested",
+  "排队中": "Queued",
+  "进行中": "Testing",
+  "超时": "Timed out",
+  "失败": "Failed",
+  "已取消": "Cancelled",
+  "建连 {ms} ms": "Setup {ms} ms",
+  "测量全部 {count} 个节点": "Test all {count} nodes",
+  "依次测下载和上传，最多传输 {mib} MiB 有效数据，另有协议开销。speed.cloudflare.com 可见各节点的出口 IP。短样本仅供估算。": "Each node downloads and then uploads. Up to {mib} MiB of payload, plus protocol overhead. speed.cloudflare.com can see each exit IP. Short samples give estimates.",
+  "{index}/{count} · {name} · {direction}": "{index}/{count} · {name} · {direction}",
+  "测速结束，{done}/{count} 个方向成功。": "Speed test complete. {done} of {count} transfers succeeded.",
+  "已取消测速，保留已完成的数据。": "Test cancelled. Completed results are preserved.",
+  "上下行速率为短样本估计值。单节点共 6 MiB，测速站可见出口 IP。": "Rates are short-sample estimates. A single test uses 6 MiB and exposes the exit IP to the test site.",
   "正在测量「{group}」的节点延迟。": "Measuring node latency in {group}.",
-  "「{group}」测速完成，{count}/{total} 个节点返回延迟。": "Latency tests in {group} finished. {count} of {total} nodes returned a result.",
+  "「{group}」延迟测试完成，{count}/{total} 个节点返回延迟。": "Latency tests in {group} finished. {count} of {total} nodes returned a result.",
   "使用出口": "Use egress",
   "选择": "Choose",
   "切换固定出口": "Switch fixed egress",
@@ -323,7 +344,7 @@ const english = {
   "未授权": "Not authorized",
   "订阅 {source} · ": "Source {source} · ",
   "仅显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请到“订阅”页切换。": "Only reviewed nodes from this subscription that are eligible for fixed egress are shown. To use another source, switch to it on the Sources page.",
-  "可先测速，再选择要应用的出口。": " Test latency before choosing an exit.",
+  "可先测速，再选择要应用的出口。": " Test speeds before choosing an exit.",
   "修改订阅": "Edit source",
   "保存修改": "Save changes",
   "更新界面": "Update interface",
@@ -437,7 +458,11 @@ function applyLanguage(next) {
   renderSessionControls();
   text("settings-message", "");
   if (state.token) {
-    if (previous !== language) renderEgress();
+    if (previous !== language) {
+      renderEgress();
+      const catalog = element("node-group").querySelector('option[value=""]');
+      if (catalog) catalog.textContent = tr("全部可测节点");
+    }
     renderStatus();
     renderSources();
     renderNodes();
@@ -454,7 +479,12 @@ const state = {
   sources: null,
   sourcesRead: 0,
   groups: [],
-  group: "",
+  group: null,
+  nodeRead: 0,
+  leaves: [],
+  speeds: new Map(),
+  speedRows: new Map(),
+  speedJob: null,
   nodeMode: "",
   egress: [],
   egressRead: 0,
@@ -669,6 +699,7 @@ function renderSessionControls() {
 }
 
 function setSession(token, expiresAt) {
+  if (token !== state.token) clearSpeeds();
   window.clearTimeout(state.sessionExpiry);
   if (!token && state.token && readSession()?.token === state.token) {
     try { window.localStorage.removeItem(SESSION_KEY); } catch {}
@@ -698,7 +729,7 @@ function setSession(token, expiresAt) {
   }
 }
 
-async function request(path, data, retries = data ? 0 : 2) {
+async function request(path, data, retries = data ? 0 : 2, signal) {
   const headers = {"Accept": "application/json"};
   const token = state.token;
   if (token) headers.Authorization = "Bearer " + token;
@@ -707,6 +738,7 @@ async function request(path, data, retries = data ? 0 : 2) {
   try {
     response = await fetch(path, {
       headers,
+      signal,
       method: data ? "POST" : "GET",
       body: data ? JSON.stringify(data) : undefined,
       cache: "no-store",
@@ -716,7 +748,7 @@ async function request(path, data, retries = data ? 0 : 2) {
   } catch {
     if (retries > 0) {
       await new Promise((resolve) => setTimeout(resolve, 400));
-      return request(path, data, retries - 1);
+      return request(path, data, retries - 1, signal);
     }
     throw new Error(tr(data
       ? "操作请求中断，正在确认系统状态…"
@@ -748,6 +780,8 @@ async function updateStatus() {
   const previous = state.status;
   const routeChanged = previous?.routing_epoch !== status.routing_epoch || previous?.routing_applied !== status.routing_applied
     || previous?.egress_requested !== status.egress_requested || previous?.mode !== status.mode || previous?.ready !== status.ready;
+  const generationChanged = previous?.speed_binding !== status.speed_binding;
+  if (generationChanged || routeChanged) clearSpeeds();
   if (routeChanged) {
     state.ruleEgress = null;
     state.ruleEgressRead += 1;
@@ -755,7 +789,10 @@ async function updateStatus() {
   }
   state.status = status;
   renderStatus();
-  if (routeChanged && state.view === "nodes") renderNodes();
+  if ((routeChanged || generationChanged) && state.view === "nodes") {
+    renderNodes();
+    if (generationChanged && status.speed_binding) void updateNodes();
+  }
 }
 
 async function updateSources() {
@@ -788,7 +825,10 @@ async function updateEgress() {
   }
   if (token !== state.token || read !== state.egressRead) return "";
   const binding = result?.binding ?? null;
-  if (state.egressBinding !== binding) state.exitDelays.clear();
+  if (state.egressBinding !== binding) {
+    state.exitDelays.clear();
+    if (state.status?.routing_applied === "proxy-only") clearSpeeds();
+  }
   state.egress = result?.nodes || [];
   state.egressBinding = binding;
   state.egressError = issue;
@@ -830,6 +870,7 @@ async function updateRuleEgress() {
 }
 
 async function updateNodes() {
+  const read = ++state.nodeRead;
   const fixed = state.status?.routing_applied === "proxy-only";
   const mode = fixed ? "fixed" : "rules";
   if (state.nodeMode !== mode) {
@@ -845,13 +886,18 @@ async function updateNodes() {
   state.delays.clear();
   try {
     const result = await request("/api/nodes");
+    if (read !== state.nodeRead) return "";
+    state.leaves = Array.isArray(result?.leaves) ? result.leaves : [];
     state.groups = Array.isArray(result?.groups) ? result.groups : [];
+    if (state.leaves.length) state.groups.push({name: "", members: state.leaves});
   } catch (error) {
+    if (read !== state.nodeRead) return "";
+    state.leaves = [];
     state.groups = [];
     state.nodeError = error.message;
   }
   const select = element("node-group");
-  select.replaceChildren(...state.groups.map((group) => option(group.name, group.name)));
+  select.replaceChildren(...state.groups.map((group) => option(group.name, group.name || tr("全部可测节点"))));
   state.group = state.groups.some((group) => group.name === state.group)
     ? state.group : (state.groups[0]?.name || "");
   select.value = state.group;
@@ -1030,11 +1076,16 @@ function renderNodes() {
   text("nodes-description", fixed
     ? (source ? tr("订阅 {source} · ", {source}) : "") + tr("仅显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请到“订阅”页切换。")
       + tr("可先测速，再选择要应用的出口。")
-    : tr("在规则组内切换节点或测试延迟。"));
+    : tr("在规则组内切换节点、测速或测延迟。"));
+  element("nodes-description").append(" " + tr("上下行速率为短样本估计值。单节点共 6 MiB，测速站可见出口 IP。"));
   hidden("node-group-wrapper", fixed);
   const group = selectedNodeGroup();
-  element("test-all-nodes").disabled = !state.token || state.pending
-    || (fixed ? !canTestExits || !state.egress.length : !group?.members.length);
+  const targets = speedTargets();
+  state.speedRows.clear();
+  renderSpeedProgress();
+  element("speed-all-nodes").disabled = !targets.size || !!state.speedJob || state.pending;
+  element("test-all-nodes").disabled = !state.token || state.pending || !!state.speedJob
+    || (fixed ? !canTestExits || !state.egress.length : !group?.name || !group.members.length);
   const nodes = fixed ? state.egress : (group?.members || []);
   const query = element("node-filter").value.trim().toLocaleLowerCase();
   const matches = nodes.filter((node) => ((node.name || node.id) + " " + (node.protocol || node.type || "")).toLocaleLowerCase().includes(query));
@@ -1051,23 +1102,26 @@ function renderNodes() {
     const description = node.protocol || node.type || "";
     const {item, label, actions} = row(name, description);
     if (fixed ? node.id === activeExit : selected) label.append(tag(fixed ? tr("当前出口") : tr("已选"), true));
-    if (fixed) {
-      const delay = state.exitDelays.has(node.id) ? state.exitDelays.get(node.id)
-        : (node.id === activeExit && state.ruleEgress?.node === name ? state.ruleEgress.delay : null);
-      actions.append(make("span", "data-latency", delay ? delay + " ms" : "—"));
-      actions.append(control(tr("测速"), () => measureExits(node.id), !canTestExits));
-    } else {
-      const delay = state.delays.has(name) ? state.delays.get(name) : node.delay;
-      actions.append(make("span", "data-latency", delay ? delay + " ms" : "—"));
-      actions.append(control(tr("测速"), () => measure(name)));
-    }
+    const key = fixed ? node.id : name;
+    const values = make("div", "speed-values");
+    label.parentElement.append(values);
+    state.speedRows.set(key, values);
+    renderRates(key);
+    const delay = fixed
+      ? (state.exitDelays.has(node.id) ? state.exitDelays.get(node.id)
+        : (node.id === activeExit && state.ruleEgress?.node === name ? state.ruleEgress.delay : null))
+      : (state.delays.has(name) ? state.delays.get(name) : node.delay);
+    actions.append(make("span", "data-latency", delay ? delay + " ms" : tr("延迟未测")));
+    actions.append(control(tr("测速"), () => measureSpeed(key), !!state.speedJob || !targets.has(key)));
+    actions.append(control(tr("测延迟"), () => fixed ? measureExits(node.id) : measure(name),
+      !!state.speedJob || (fixed && !canTestExits)));
     if (fixed) {
       actions.append(control(tr("使用出口"), () => change("egress.use",
         {id: node.id, binding: state.egressBinding}, tr("已提交固定出口切换。"), {
         title: tr("切换固定出口"),
         copy: tr("所有受管应用和 DNS 将只通过该节点出网，规则中的 DIRECT 不再生效。系统会先进入保护模式 C，验证失败会停在 C。"),
       }), selected));
-    } else {
+    } else if (group.name) {
       actions.append(control(tr("选择"), () => change("nodes.use", {group: group.name, name}, tr("已切换节点。")), selected));
     }
     list.append(item);
@@ -1225,6 +1279,7 @@ async function refreshStatus() {
 async function change(action, args, message, confirmation = null) {
   if (state.pending || !state.token) return;
   if (confirmation && !await ask(confirmation.title, confirmation.copy)) return;
+  stopSpeed();
   state.action = action;
   setPending(true);
   notice(tr("正在执行。若出现系统授权窗口，请在桌面中完成确认。"));
@@ -1275,6 +1330,126 @@ async function change(action, args, message, confirmation = null) {
   void refresh({foreground: false});
 }
 
+const directions = ["download", "upload"];
+const speedLabels = {queued: "排队中", running: "进行中", failed: "失败", timeout: "超时", cancelled: "已取消"};
+
+function speedTargets() {
+  const status = state.status;
+  if (!state.token || status?.mode !== "proxy" || !status.ready || !status.speed_binding) return new Map();
+  if (status.routing_applied === "rules") return new Map(state.leaves.map((node) => [node.name, node]));
+  if (!activeFixedExit() || !state.egressBinding) return new Map();
+  return new Map(state.egress.map((node) => [node.id, node]));
+}
+
+function renderRates(key) {
+  const row = state.speedRows.get(key);
+  if (!row) return;
+  row.replaceChildren();
+  for (const direction of directions) {
+    const result = state.speeds.get(key)?.[direction];
+    const label = direction === "download" ? "↓ " + tr("下载") : "↑ " + tr("上传");
+    const column = make("span", "", label + " ");
+    if (result?.status === "ok") {
+      const value = result.mbps < 0.01 ? "<0.01" : result.mbps.toFixed(2);
+      column.append(make("strong", "", value + " Mbps"), make("small", "", tr("建连 {ms} ms", {ms: result.setup_ms})));
+    } else {
+      column.append(tr(result ? speedLabels[result.status] : "未测"));
+    }
+    row.append(column);
+  }
+}
+
+function renderSpeedProgress() {
+  const job = state.speedJob;
+  hidden("speed-progress", !job);
+  if (!job) return;
+  const progress = element("speed-complete");
+  progress.max = job.count * 2;
+  progress.value = job.completed;
+  text("speed-current", tr("{index}/{count} · {name} · {direction}", {
+    index: Math.floor(job.completed / 2) + 1, count: job.count, name: job.name,
+    direction: tr(job.completed % 2 ? "上传" : "下载"),
+  }));
+}
+
+function stopSpeed() {
+  const job = state.speedJob;
+  if (!job) return;
+  state.speedJob = null;
+  job.controller.abort();
+  for (const entry of state.speeds.values()) {
+    for (const direction of directions) {
+      if (["running", "queued"].includes(entry[direction].status)) entry[direction] = {status: "cancelled"};
+    }
+  }
+}
+
+function clearSpeeds() {
+  stopSpeed();
+  state.speeds.clear();
+  state.leaves = [];
+  state.nodeRead++;
+}
+
+async function measureSpeed(key = null) {
+  if (state.pending || state.speedJob) return;
+  const targets = speedTargets();
+  if (!targets.size || (key !== null && !targets.has(key))) return;
+  const entries = key === null ? [...targets] : [[key, targets.get(key)]];
+  const count = entries.length;
+  const generation = state.status.speed_binding;
+  const fixed = state.status.routing_applied === "proxy-only";
+  const binding = fixed ? state.egressBinding : null;
+  const token = state.token;
+  if (key === null && !await ask(tr("测量全部 {count} 个节点", {count}),
+    tr("依次测下载和上传，最多传输 {mib} MiB 有效数据，另有协议开销。speed.cloudflare.com 可见各节点的出口 IP。短样本仅供估算。", {mib: count * 1.5}))) return;
+  if (state.pending || state.speedJob || state.token !== token || state.status?.speed_binding !== generation
+      || (fixed && state.egressBinding !== binding)) return;
+  const job = {controller: new AbortController(), count, completed: 0, name: ""};
+  state.speedJob = job;
+  for (const [id] of entries) state.speeds.set(id, {download: {status: "queued"}, upload: {status: "queued"}});
+  renderNodes();
+  let done = 0;
+  try {
+    for (const [id, node] of entries) {
+      job.name = node.name || id.slice(0, 12);
+      const args = fixed ? {id, binding} : {name: id};
+      const entry = state.speeds.get(id);
+      for (const direction of directions) {
+        entry[direction] = {status: "running"};
+        renderRates(id);
+        renderSpeedProgress();
+        let value;
+        try {
+          value = await request("/api/action", {
+            action: "speed.measure", direction, generation, sample: key === null ? "batch" : "single", ...args,
+          }, 0, job.controller.signal);
+        } catch (error) {
+          if (state.speedJob !== job) return;
+          if (["speed-cancelled", "egress-selection-changed", "controller-denied", "local-session-required",
+               "session-required", "controller-busy", "session-check-unavailable"].includes(error.code)) {
+            stopSpeed();
+            if (error.code !== "controller-busy") state.speeds.clear();
+            notice(error.message, "error");
+            void refresh({foreground: false});
+            return;
+          }
+          value = {status: error.code === "backend-timeout" ? "timeout" : "failed"};
+        }
+        if (state.speedJob !== job) return;
+        entry[direction] = value;
+        if (value.status === "ok") done++;
+        job.completed++;
+        renderRates(id);
+      }
+    }
+    notice("测速结束，{done}/{count} 个方向成功。", done ? "" : "error", {done, count: count * 2});
+  } finally {
+    if (state.speedJob === job) state.speedJob = null;
+    renderNodes();
+  }
+}
+
 async function measure(name) {
   const token = state.token;
   if (state.pending || !token) return;
@@ -1308,7 +1483,7 @@ async function measureExits(id = null) {
     for (const [identity, delay] of entries) state.exitDelays.set(identity, delay);
     const count = entries.filter(([, delay]) => delay).length;
     notice(id ? tr(count ? "已更新节点延迟。" : "该节点未返回有效延迟。")
-      : tr("「{group}」测速完成，{count}/{total} 个节点返回延迟。", {group, count, total: entries.length}), count ? "" : "error");
+      : tr("「{group}」延迟测试完成，{count}/{total} 个节点返回延迟。", {group, count, total: entries.length}), count ? "" : "error");
   } catch (error) {
     notice(error.message, "error");
   } finally {
@@ -1331,7 +1506,7 @@ async function measureGroup() {
       state.delays.set(name, delay);
       if (delay) count += 1;
     }
-    notice(tr("「{group}」测速完成，{count}/{total} 个节点返回延迟。",
+    notice(tr("「{group}」延迟测试完成，{count}/{total} 个节点返回延迟。",
       {group: group.name, count, total: results.length}), count ? "" : "error");
   } catch (error) {
     notice(error.message, "error");
@@ -1428,6 +1603,13 @@ element("node-group").addEventListener("change", (event) => {
   renderNodes();
 });
 element("node-filter").addEventListener("input", renderNodes);
+element("speed-all-nodes").addEventListener("click", () => measureSpeed());
+element("cancel-speed").addEventListener("click", () => {
+  stopSpeed();
+  renderNodes();
+  notice("已取消测速，保留已完成的数据。");
+});
+window.addEventListener("pagehide", () => { stopSpeed(); renderNodes(); });
 element("test-all-nodes").addEventListener("click", () => {
   if (state.status?.routing_applied === "proxy-only") void measureExits();
   else void measureGroup();

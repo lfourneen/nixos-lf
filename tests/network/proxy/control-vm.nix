@@ -12,6 +12,7 @@ let
   sourceTls = import ../../home/firefox/tls-fixture.nix {
     inherit pkgs;
     extraDnsNames = [ "source.fixture.example" "dot.fixture.test" "v4.egress.fixture.example" "v6.egress.fixture.example" ]
+      ++ pkgs.lib.optional (egressBrowser != null) "speed.cloudflare.com"
       ++ pkgs.lib.optional ipTunnel "tunnel.egress.fixture.example";
     extraIpAddresses = pkgs.lib.optional assurance "203.0.113.53";
   };
@@ -74,6 +75,7 @@ pkgs.testers.runNixOSTest {
     ] ++ lib.optional assurance (import ../dns/assurance-config.nix {
       inherit sourceTls;
       localProbeAnswers = !recoveryOnly;
+      speedFixture = egressBrowser != null;
     })
       ++ lib.optional guests ../guests/guest-config.nix
       ++ lib.optional hermesContainers ../guests/hermes-container-config.nix
@@ -239,6 +241,8 @@ pkgs.testers.runNixOSTest {
         tls = sourceTls;
         identity = evidenceIdentity;
       } // lib.optionalAttrs (egressBrowser != null) {
+        speedCommand = config.my.proxy.routingCommand;
+        authorization = ../../../system/config/network/proxy/authorization.py;
         browser = { package = egressBrowser; settings = egressBrowser.netsec.settings; };
       });
     };

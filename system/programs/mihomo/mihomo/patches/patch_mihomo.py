@@ -405,6 +405,7 @@ replace(root / "hub/route/proxies.go", '\n\t"strconv"\n\t"time"\n', '\n')
 replace(root / "hub/route/proxies.go", '\n\t"github.com/metacubex/mihomo/common/utils"', '')
 replace(root / "hub/route/proxies.go", '\t\tr.Get("/delay", getProxyDelay)',
         '\t\tr.Get("/delay", lfDesktopRequest(getProxyDelay, false))\n\t\tr.Get("/session", lfSessionCheck)\n'
+        '\t\tr.Get("/speed", lfSpeed)\n'
         '\t\tr.Get("/selection", lfSelection)\n\t\tr.Put("/selection", lfSelection)\n'
         '\t\tr.Get("/health-delay", lfHealthDelay)')
 replace(root / "hub/route/proxies.go", '\tif err := selector.Set(req.Name); err != nil {',
@@ -566,6 +567,8 @@ replace(root / "main.go", 'if len(os.Args) > 1 && os.Args[1] == "convert-ruleset
 (root / "component/lfguard/lf_target_grant_identity.go").write_text((source / "guard/target_grant_identity.go").read_text())
 (root / "config/lf_managed_grants.go").write_text((source / "config/managed_grants.go").read_text())
 (root / "component/lfguard/delay.go").write_text((source / "guard/delay.go").read_text())
+(root / "component/lfguard/speed.go").write_text((source / "guard/speed.go").read_text())
+(root / "component/lfguard/speed_test.go").write_text((source / "guard/speed_test.go").read_text())
 (root / "component/lfguard/validated_answers.go").write_text((source / "guard/validated_answers.go").read_text())
 (root / "component/lfguard/validated_answers_test.go").write_text((source / "guard/validated_answers_test.go").read_text())
 (root / "component/lfguard/guard_test.go").write_text((source / "guard/target_guard_test.go").read_text())
@@ -582,6 +585,7 @@ replace(root / "main.go", 'if len(os.Args) > 1 && os.Args[1] == "convert-ruleset
 (root / "hub/route/lf_managed_test.go").write_text((source / "controller/managed_route_test.go").read_text())
 (root / "hub/route/lf_policy.go").write_text((source / "controller/policy_middleware.go").read_text())
 (root / "hub/route/lf_delay.go").write_text((source / "controller/delay.go").read_text())
+(root / "hub/route/lf_speed.go").write_text((source / "controller/speed.go").read_text())
 (root / "hub/route/lf_selection.go").write_text((source / "controller/selection.go").read_text())
 (root / "hub/route/lf_desktop_lease.go").write_text((source / "controller/desktop_lease.go").read_text())
 (root / "hub/route/lf_desktop_lease_test.go").write_text((source / "controller/desktop_lease_test.go").read_text())

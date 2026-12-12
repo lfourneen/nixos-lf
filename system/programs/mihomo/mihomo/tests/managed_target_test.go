@@ -28,6 +28,38 @@ type lfTargetLeaf struct {
 	target *C.Metadata
 }
 
+func TestLFManagedSpeedPinsOnlyPublicAnswersOnRequestedLeaf(t *testing.T) {
+	if err := lfguard.Configure(map[string]any{
+		"prefixes": []string{"10.0.0.0/8"}, "delay-test-url": "https://probe.fixture/test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer lfguard.Configure(nil)
+	previous := resolver.DefaultHosts
+	defer func() { resolver.DefaultHosts = previous }()
+	for _, address := range []string{"1.1.1.1", "10.0.0.1"} {
+		hosts := trie.New[resolver.HostValue]()
+		if err := hosts.Insert("speed.cloudflare.com", resolver.HostValue{IPs: []netip.Addr{netip.MustParseAddr(address)}}); err != nil {
+			t.Fatal(err)
+		}
+		resolver.DefaultHosts = resolver.NewHosts(hosts)
+		for _, kind := range []C.AdapterType{C.Direct, C.Selector, C.Socks5} {
+			leaf := &lfTargetLeaf{kind: kind, name: "requested"}
+			result := lfguard.MeasureSpeed(context.Background(), NewProxy(leaf), "download", "batch")
+			if result.Status != "failed" {
+				t.Fatal("fixture never supplies a connection")
+			}
+			if kind == C.Socks5 && address == "1.1.1.1" {
+				if leaf.calls != 1 || leaf.target.Host != "" || leaf.target.DstIP.String() != address || leaf.target.DstPort != 443 {
+					t.Fatalf("unexpected speed test destination: %d %+v", leaf.calls, leaf.target)
+				}
+			} else if leaf.calls != 0 {
+				t.Fatal("dialed a non-leaf or private address")
+			}
+		}
+	}
+}
+
 type lfDelayTestLeaf struct{ *outbound.Base }
 
 func (p lfDelayTestLeaf) DialContext(ctx context.Context, _ *C.Metadata) (C.Conn, error) {

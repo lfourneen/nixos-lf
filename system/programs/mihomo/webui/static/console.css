@@ -947,6 +947,14 @@ body[data-session="active"] .session-light { background: var(--session-on); }
 .data-body p { margin: .24rem 0 0; font-size: .78rem; overflow-wrap: anywhere; }
 .data-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .38rem; }
 .data-latency { font: .78rem var(--mono); margin-right: .34rem; color: var(--muted); white-space: nowrap; }
+.speed-progress, .speed-values { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem 1.1rem; font-size: .79rem; font-variant-numeric: tabular-nums; }
+.speed-progress { margin-top: .85rem; overflow-wrap: anywhere; }
+.speed-progress progress { flex: 1 1 6rem; min-width: 4rem; height: .45rem; accent-color: var(--accent); }
+.speed-values { margin-top: .4rem; color: var(--muted); }
+.speed-values strong { font-weight: 600; color: var(--ink); }
+.speed-values small { display: block; margin-top: .12rem; font-size: .72rem; }
+#view-nodes .button-group { flex-shrink: 0; max-width: 100%; }
+#view-nodes .button { white-space: nowrap; }
 .node-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin: .9rem 0 0; }
 .node-filters label { margin: 0; }
 .node-filters label > input, .node-filters label > select { margin-top: .32rem; }

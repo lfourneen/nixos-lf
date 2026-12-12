@@ -1,4 +1,4 @@
-{ sourceTls, localProbeAnswers ? true }:
+{ sourceTls, localProbeAnswers ? true, speedFixture ? false }:
 { config, lib, pkgs, ... }:
 
 let
@@ -15,6 +15,10 @@ let
       domain-insecure: unsigned.fixture.example.
       domain-insecure: dns-path.fixture.example.
       max-reuse-tcp-queries: 1
+      ${lib.optionalString speedFixture ''
+      local-zone: "speed.cloudflare.com." static
+      local-data: "speed.cloudflare.com. 60 IN A 203.0.113.10"
+      ''}
       ${if localProbeAnswers then ''
       local-zone: "node.fixture.example." static
       local-data: "node.fixture.example. 60 IN A 203.0.113.10"

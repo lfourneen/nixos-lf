@@ -41,6 +41,37 @@ class AuthorizationTests(unittest.TestCase):
     def grant(self, now=110, run=None):
         authorization.grant(self.settings, 7, self.root, now=now, run=run or self.nft)
 
+    def test_speed_generation_tracks_source_and_authority_but_survives_renewals(self):
+        policy = dict(mode='proxy', policy_version=7, routing_epoch=2, routing_policy_digest='policy',
+                      routing_requested='rules', routing_applied='rules', routing_phase='ready',
+                      authorization_lease_seconds=60, boot_id='boot')
+        self.write('state.json', policy)
+        self.write('routing.json', policy)
+        (self.state / 'authorized-config').write_text('digest')
+        (self.root / 'netsec').mkdir()
+        self.write('../netsec/state.json', dict(version=7, boot_id='boot', result='ok'))
+        source = dict(source_id='a', revision=1, boot_id='boot', snapshot='digest')
+        self.write('source.json', source)
+        lease = dict(self.proof, routing_epoch=2, routing_policy_digest='policy', core_stamp='one', until=1e12)
+        self.write('authorization.json', lease)
+        def generation():
+            return authorization.speed_binding(self.root)
+        initial = generation()
+        self.assertTrue(initial)
+        self.assertEqual(initial, authorization.speed_binding(self.root, public_snapshot=True))
+        self.write('authorization.json', dict(lease, proof_id='two', until=2e12))
+        self.assertEqual(generation(), initial)
+        self.write('source.json', dict(source, revision=2))
+        self.assertNotEqual(generation(), initial)
+        self.write('source.json', source)
+        self.write('authorization.json', dict(lease, core_stamp='two'))
+        self.assertNotEqual(generation(), initial)
+        self.write('authorization.json', dict(lease, until=0))
+        self.assertIsNone(generation())
+        self.write('authorization.json', lease)
+        (self.state / 'authorization-epoch').write_text('1')
+        self.assertIsNone(generation())
+
     def test_once_only_remaining_lifetime_and_fresh_recovery(self):
         self.grant()
         self.assertIn('timeout 50000ms', self.transactions[0])

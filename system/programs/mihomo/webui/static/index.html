@@ -194,11 +194,17 @@
           <section id="view-nodes" class="view" aria-label="节点" hidden data-i18n-aria="节点">
             <div class="panel">
               <div class="section-toolbar">
-                <div><h2 id="nodes-title">规则组</h2><p id="nodes-description">在规则组内切换节点或测试延迟。</p></div>
+                <div><h2 id="nodes-title">规则组</h2><p id="nodes-description">在规则组内切换节点、测速或测延迟。</p></div>
                 <div class="button-group">
-                  <button id="test-all-nodes" type="button" class="button outline" disabled>全部测速</button>
+                  <button id="speed-all-nodes" type="button" class="button outline" disabled>全部测速</button>
+                  <button id="test-all-nodes" type="button" class="button outline" disabled>全部测延迟</button>
                   <button id="reload-nodes" type="button" class="button outline">重新读取</button>
                 </div>
+              </div>
+              <div class="speed-progress" id="speed-progress" hidden>
+                <span id="speed-current" role="status"></span>
+                <progress id="speed-complete" aria-labelledby="speed-current"></progress>
+                <button id="cancel-speed" type="button" class="button small outline">取消测速</button>
               </div>
               <div class="node-filters">
                 <label id="node-group-wrapper">规则组 <select id="node-group"></select></label>

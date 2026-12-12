@@ -21,6 +21,32 @@ import (
 	"github.com/metacubex/mihomo/transport/socks5"
 )
 
+func TestLFManagedSpeedControllerRejectsDesktopAndVariableTargets(t *testing.T) {
+	if err := lfguard.Configure(map[string]any{
+		"prefixes": []string{"10.0.0.0/8"}, "delay-test-url": "https://probe.fixture/delay",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lfguard.Configure(nil) })
+	for _, root := range []bool{false, true} {
+		req, err := http.NewRequest(http.MethodGet, "/proxies/node/speed?direction=upload&sample=batch&url=custom", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := http.StatusBadRequest
+		if !root {
+			req.URL.RawQuery = "direction=upload&sample=batch"
+			want = http.StatusForbidden
+		}
+		req.Header.Set("X-Forwarded-For", "127.0.0.1")
+		rec := &lfPolicyRecorder{}
+		lfSpeed(rec, req.WithContext(context.WithValue(req.Context(), lfControllerRoot{}, root)))
+		if rec.code != want {
+			t.Fatalf("root=%v response=%d", root, rec.code)
+		}
+	}
+}
+
 func TestLFManagedDelayControllerRequiresExactURLAndRootPeer(t *testing.T) {
 	target := "https://probe.fixture:8443/check?fixed=1"
 	health := "http://internal-probe.fixture/ready"

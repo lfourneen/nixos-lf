@@ -9,7 +9,9 @@ import getpass
 import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -123,7 +125,7 @@ def json_object(data):
     return value
 
 
-def socket_request(path, data, timeout):
+def socket_request(path, data, timeout, *, active=None):
     request = json_bytes(data) + b"\n"
     if len(request) > REQUEST_LIMIT:
         raise RequestError("invalid-request-length", 413)
@@ -131,6 +133,13 @@ def socket_request(path, data, timeout):
         sock.settimeout(timeout)
         sock.connect(path)
         sock.sendall(request)
+        if active is not None:
+            deadline = time.monotonic() + timeout
+            while not select.select([sock], [], [], .15)[0]:
+                if not active():
+                    raise RequestError("speed-cancelled", 409)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
         with sock.makefile("rb") as reader:
             reply = reader.readline(REPLY_LIMIT + 1)
         if not reply.endswith(b"\n") or len(reply) > REPLY_LIMIT:
@@ -138,11 +147,14 @@ def socket_request(path, data, timeout):
     return json_object(reply)
 
 
-def broker(action, args, session=None):
+def broker(action, args, session=None, *, active=None):
     if session is not None:
         args = {**args, "_session": session}
     try:
-        response = socket_request(BROKER, {"action": action, **args}, BROKER_SECONDS)
+        if active is None:
+            response = socket_request(BROKER, {"action": action, **args}, BROKER_SECONDS)
+        else:
+            response = socket_request(BROKER, {"action": action, **args}, 55, active=active)
     except TimeoutError as error:
         raise RequestError("backend-timeout", 504) from error
     except OSError as error:
@@ -229,7 +241,14 @@ def public_nodes(settings):
         result.append({"name": name, "selected": selected if node_name(selected) else None,
                        "members": members})
     result.sort(key=lambda group: (group["name"] != "lf-remote", group["name"].casefold()))
-    return {"groups": result}
+    leaves = [{"name": name, **node_summary(node)} for name, node in catalog.items()
+              if node_name(name) and speed_leaf(node)]
+    return {"groups": result, "leaves": leaves}
+
+
+def speed_leaf(node):
+    return (isinstance(node, dict) and str(node.get("type", "")).lower() in
+            ("shadowsocks", "socks5", "http", "vmess", "vless", "trojan", "hysteria2", "tuic", "anytls"))
 
 
 def node_name(value):
@@ -391,7 +410,33 @@ def public_status(settings):
             if code is not None:
                 item[field] = code
         public[key] = item
+    if public.get("ready") is True and settings.get("authorization"):
+        public["speed_binding"] = speed_binding(settings)
     return public
+
+
+def speed_binding(settings):
+    spec = importlib.util.spec_from_file_location("speed_authorization", settings["authorization"])
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.speed_binding(public_snapshot=True)
+
+
+def speed_result(value, args):
+    if isinstance(value, dict):
+        status = value.get("status")
+        if status in ("failed", "cancelled", "timeout"):
+            return {"status": status}
+        size = (4 if args["sample"] == "single" else 1) << 20
+        if args["direction"] == "upload":
+            size //= 2
+        elapsed, setup = value.get("elapsed_ms"), value.get("setup_ms")
+        if (status == "ok" and value.get("bytes") == size
+                and all(type(n) in (int, float) and 0 <= n <= 22000 and math.isfinite(n)
+                        for n in (elapsed, setup)) and elapsed > 0):
+            return {"status": "ok", "bytes": size, "setup_ms": round(setup, 1),
+                    "elapsed_ms": elapsed, "mbps": size * 8 / (elapsed * 1000)}
+    raise RequestError("invalid-backend-response", 502)
 
 
 def valid_identifier(value):
@@ -430,6 +475,11 @@ def validate_action(action, args):
         required, optional = {"name": node_name}, {}
     elif action == "nodes.delay-group":
         required, optional = {"group": node_name}, {}
+    elif action == "speed.measure":
+        required = {"generation": valid_digest, "sample": lambda s: s in ("single", "batch"),
+                    "direction": lambda d: d in ("download", "upload")}
+        required.update({"id": valid_digest, "binding": valid_digest} if "id" in args else {"name": node_name})
+        optional = {}
     else:
         raise RequestError("unknown-action", 404)
 
@@ -510,6 +560,7 @@ class Sessions:
         self.failures = collections.deque(maxlen=15)
         self.starting_until = session_time() + STARTUP_SECONDS
         self.stopped = False
+        self.speed = None
 
     def prune(self, now):
         self.pair_codes = {key: until for key, until in self.pair_codes.items() if until > now}
@@ -566,6 +617,33 @@ class Sessions:
             if not any(hmac.compare_digest(key, token) for key in self.tokens):
                 raise RequestError("session-required", 401)
 
+    @contextmanager
+    def transfer(self, token):
+        ticket = secrets.token_hex(32)
+        with self.lock:
+            self.prune(session_time())
+            if token not in self.tokens:
+                raise RequestError("session-required", 401)
+            if self.speed is not None:
+                raise RequestError("controller-busy", 409)
+            self.speed = (ticket, token)
+            self.claimed = False
+        try:
+            yield ticket
+        finally:
+            with self.lock:
+                self.speed = None
+
+    def transferring(self, ticket, *, claim=False):
+        with self.lock:
+            self.prune(session_time())
+            if (not self.speed or not hmac.compare_digest(self.speed[0], ticket)
+                    or self.speed[1] not in self.tokens or claim and self.claimed):
+                return False
+            if claim:
+                self.claimed = True
+            return True
+
 
 class LimitedThreads(socketserver.ThreadingMixIn):
     daemon_threads = True
@@ -606,6 +684,19 @@ class LocalHTTP(LimitedThreads, HTTPServer):
 
 class PairSocket(LimitedThreads, socketserver.UnixStreamServer):
     daemon_threads = False
+
+
+class SpeedHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(2)
+        _, uid, _ = struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != 0:
+            return
+        with self.request.makefile("rb") as reader:
+            command = reader.readline(72)
+        if re.fullmatch(rb"speed [0-9a-f]{64}\n", command):
+            if self.server.sessions.transferring(command[6:-1].decode(), claim=True):
+                self.request.sendall(b"ok\n")
 
 
 class PairHandler(socketserver.BaseRequestHandler):
@@ -679,6 +770,26 @@ class Handler(BaseHTTPRequestHandler):
         if not token or not token.startswith("Bearer ") or not SECRET.fullmatch(token[7:]):
             raise RequestError("session-required", 401)
         self.server.sessions.authorize(token[7:])
+        return token[7:]
+
+    def measure_speed(self, token, args):
+        validate_action("speed.measure", args)
+        settings = self.server.settings
+        status = public_status(settings)
+        mode = "proxy-only" if "id" in args else "rules"
+        if (status.get("mode") != "proxy" or status.get("ready") is not True or status.get("routing_applied") != mode
+                or status.get("speed_binding") != args["generation"]):
+            raise RequestError("controller-denied", 409)
+        if mode == "rules" and not speed_leaf(node_catalog(settings).get(args["name"])):
+            raise RequestError("node-not-found", 409)
+        with self.server.sessions.transfer(token) as ticket:
+            def active():
+                return (self.server.sessions.transferring(ticket)
+                        and not select.select([self.connection], [], [], 0)[0])
+            value = broker("speed.measure", {**args, "ticket": ticket}, self.server.session, active=active)
+            if not active() or speed_binding(settings) != args["generation"]:
+                raise RequestError("speed-cancelled", 409)
+            return speed_result(value, args)
 
     def post_data(self):
         if self.headers.get_all("Transfer-Encoding"):
@@ -760,7 +871,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise RequestError("preferences-unavailable", 500) from error
                     self.server.preferences = result
             elif self.path == "/api/action":
-                self.verify_token()
+                token = self.verify_token()
                 data = self.post_data()
                 action = data.pop("action", None)
                 if not isinstance(action, str) or action in READ_ACTIONS.values():
@@ -769,7 +880,10 @@ class Handler(BaseHTTPRequestHandler):
                         and "binding" not in data:
                     raise RequestError("egress-selection-changed", 409)
                 self.verify_session()
-                result = sanitized_result(action, perform(self.server.settings, action, data, session=self.server.session))
+                if action == "speed.measure":
+                    result = self.measure_speed(token, data)
+                else:
+                    result = sanitized_result(action, perform(self.server.settings, action, data, session=self.server.session))
             else:
                 raise RequestError("not-found", 404)
             self.reply(200, {"ok": True, "result": result})
@@ -1185,7 +1299,8 @@ def perform_serve(settings, control_path, session):
         except (OSError, RequestError):
             web.preferences_path = None
             web.preferences = dict(DEFAULT_PREFERENCES)
-        with PairSocket(str(control_path), PairHandler, limit=2) as ipc:
+        callback = f"\0lf-mihomo-speed-{os.getuid()}-{os.getpid()}"
+        with PairSocket(callback, SpeedHandler, limit=2) as speed, PairSocket(str(control_path), PairHandler, limit=2) as ipc:
             identity = control_path.lstat()
             serving = False
             try:
@@ -1193,6 +1308,8 @@ def perform_serve(settings, control_path, session):
                 ipc.origin = web.origin
                 ipc.sessions = web.sessions
                 ipc.assets_path = os.path.realpath(settings["assets"])
+                speed.sessions = web.sessions
+                threading.Thread(target=speed.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
                 threading.Thread(target=ipc.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
                 serving = True
                 run_console(web)
@@ -1207,6 +1324,7 @@ def perform_serve(settings, control_path, session):
                 finally:
                     if serving:
                         ipc.shutdown()
+                        speed.shutdown()
 
 
 def pair_code(path):

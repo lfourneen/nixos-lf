@@ -441,6 +441,48 @@ def dispatch(settings, request, approve):
     raise Refused('unknown-action')
 
 
+def speed_request(settings, peer, pid, uid, session, request):
+    # Call back the paired console, not a URL or a socket supplied by the request.
+    if not session or not settings.get('routing'):
+        raise Refused('local-session-required')
+    fixed = 'id' in request
+    request_fields(request, ('ticket', 'generation', 'direction', 'sample',
+                            *(('id', 'binding') if fixed else ('name',))))
+    ticket = identifier(request, 'ticket', DIGEST)
+    identifier(request, 'generation', DIGEST)
+    if fixed:
+        identifier(request, 'id', DIGEST)
+        identifier(request, 'binding', DIGEST)
+    elif (not isinstance(request['name'], str) or not 0 < len(request['name']) <= 256
+          or any(ord(c) < 32 or ord(c) == 127 for c in request['name'])):
+        raise Refused('invalid-request')
+    if request['direction'] not in ('upload', 'download') or request['sample'] not in ('single', 'batch'):
+        raise Refused('invalid-request')
+    props = session_properties(settings, session)
+    if (props.get('User') != str(uid) or props.get('Remote') != 'no' or not props.get('Seat')
+            or props.get('Active') != 'yes' or props.get('LockedHint') != 'no'
+            or props.get('Type') not in ('wayland', 'x11')):
+        raise Refused('local-session-required')
+    with socket.socket(socket.AF_UNIX) as callback:
+        callback.settimeout(2)
+        # ProtectHome hides /run/user. Keep that boundary intact.
+        callback.connect(f'\0lf-mihomo-speed-{uid}-{pid}')
+        owner = struct.unpack('3i', callback.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if owner[:2] != (pid, uid):
+            raise Refused('session-required')
+        callback.sendall(b'speed ' + ticket.encode() + b'\n')
+        if callback.recv(4) != b'ok\n':
+            raise Refused('session-required')
+    payload = {key: value for key, value in request.items() if key not in ('ticket', 'action')}
+    fd = peer.fileno()
+    proc = subprocess.run([settings['routing'], 'probe-speed', str(fd)], pass_fds=(fd,),
+                          input=json.dumps(payload).encode(), check=True, capture_output=True, timeout=50)
+    result = json.loads(proc.stdout)
+    if 'error' in result:
+        raise Refused(result['error'])
+    return result
+
+
 def serve(settings, peer):
     pid, uid, _ = struct.unpack('3i', peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     if pid <= 0 or uid != settings['desktop_uid']:
@@ -464,7 +506,10 @@ def serve(settings, peer):
             def approve(authority):
                 return approvals.enter_context(authorize(settings, peer, pid, uid, authority, expected_session))
 
-            result = dispatch(settings, request, approve)
+            if isinstance(request, dict) and request.get('action') == 'speed.measure':
+                result = speed_request(settings, peer, pid, uid, expected_session, request)
+            else:
+                result = dispatch(settings, request, approve)
         reply = dict(ok=True, result=result)
     except Refused as error:
         reply = dict(ok=False, error=str(error))

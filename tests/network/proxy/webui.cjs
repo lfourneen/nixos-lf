@@ -1,0 +1,114 @@
+// Offline browser checks. Run with Node and Playwright's Chromium installed.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const {chromium} = require("playwright");
+
+const assets = path.resolve(__dirname, "../../../system/programs/mihomo/webui/static");
+const ids = ["a", "b", "c"].map((c) => c.repeat(64));
+const nodes = ["Aurora", "Gemini", "Orion"].map((name, i) => ({name, id: ids[i], type: "Vless", delay: 23}));
+const leaves = nodes.map(({name, type, delay}) => ({name, type, delay}));
+const groups = [{name: "lf-remote", selected: "Gemini", members: [...leaves.slice(0, 2), {name: "DIRECT", type: "Direct"}]}];
+const index = fs.readFileSync(path.join(assets, "index.html"), "utf8");
+
+async function check(browser, {fixed, language, width}) {
+  const page = await browser.newPage({viewport: {width, height: 900}, reducedMotion: "reduce"});
+  page.setDefaultTimeout(8500);
+  const errors = [], calls = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const status = {mode: "proxy", ready: true, routing_applied: fixed ? "proxy-only" : "rules",
+    routing_epoch: 1, speed_binding: ids[0], egress_requested: fixed ? ids[1] : null};
+  await page.addInitScript(() => {
+    localStorage.setItem("mihomo-ui-session", JSON.stringify({token: "x".repeat(40), expiresAt: Date.now() + 60000}));
+  });
+  let hold = null;
+  await page.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    assert.equal(url.origin, "http://console.invalid");
+    const name = url.pathname;
+    if (name === "/") {
+      return route.fulfill({contentType: "text/html", body: index.replace("<html ", '<html data-background="none" data-language="' + language + '" ')});
+    }
+    if (!name.startsWith("/api/")) return route.fulfill({path: path.join(assets, path.basename(name))});
+    let result = {
+      "/api/status": status, "/api/nodes": {groups, leaves},
+      "/api/egress": {binding: ids[2], nodes}, "/api/sources": {selected: "test", sources: []},
+      "/api/rule-egress": {group: "lf-remote", node: "Gemini", delay: 23},
+    }[name];
+    if (name === "/api/action") {
+      const body = route.request().postDataJSON();
+      calls.push(body);
+      if (hold) await hold;
+      result = body.direction === "upload" && (body.id === ids[0] || body.name === "Aurora")
+        ? {status: "timeout"} : {status: "ok", mbps: 16.75, setup_ms: 34};
+    }
+    await route.fulfill({json: {ok: true, result}}).catch(() => {});
+  });
+  try {
+    await page.goto("http://console.invalid/#nodes");
+    const cn = language === "zh";
+    const all = page.locator("#speed-all-nodes");
+    await page.waitForSelector("#speed-all-nodes:enabled");
+    const first = page.locator("#node-list .data-row").first();
+    const speed = first.locator("button").first();
+    const buttons = await first.locator("button").allTextContents();
+    assert.deepEqual(buttons.slice(0, 2), cn ? ["测速", "测延迟"] : ["Speed", "Latency"]);
+    assert.equal(await all.evaluate((b) => b.nextElementSibling.id), "test-all-nodes");
+    assert.equal(await page.locator("#test-all-nodes").innerText(), cn ? "全部测延迟" : "Test all latencies");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.locator("#node-filter").fill("Aurora");
+    await all.click();
+    const copy = await page.locator("#confirmation-copy").textContent();
+    assert.match(copy, /4\.5 MiB/);
+    assert.match(copy, /speed\.cloudflare\.com/);
+    assert.equal(calls.length, 0);
+    await page.locator('#confirmation [value="continue"]').click();
+    await page.waitForFunction(() => document.querySelector(".speed-values strong"));
+    await page.waitForSelector("#speed-progress", {state: "hidden"});
+    assert.equal(calls.length, 6);
+    for (let i = 0; i < 6; i++) {
+      const node = nodes[Math.floor(i / 2)];
+      assert.deepEqual(calls[i], {action: "speed.measure", generation: ids[0], sample: "batch",
+        direction: i % 2 ? "upload" : "download", ...(fixed ? {id: node.id, binding: ids[2]} : {name: node.name})});
+    }
+    assert.match(await first.innerText(), cn ? /超时/ : /Timed out/);
+    await page.locator("#node-filter").fill("");
+    assert.match(await page.locator("#node-list .data-row").nth(1).innerText(), /16\.75 Mbps/);
+    if (!fixed) {
+      assert(await page.locator("#node-list .data-row").nth(2).locator("button").first().isDisabled());
+      await page.locator("#node-group").selectOption("");
+      assert.match(await page.locator("#node-list .data-row").nth(2).innerText(), /16\.75 Mbps/);
+    }
+    let release;
+    hold = new Promise((resolve) => { release = resolve; });
+    await speed.click();
+    await page.waitForSelector("#cancel-speed");
+    await page.waitForFunction(() => document.querySelector("#speed-progress").hidden === false);
+    assert(await page.locator("#proxy-toggle").isEnabled());
+    await page.locator("#cancel-speed").click();
+    release();
+    await page.waitForSelector("#speed-progress", {state: "hidden"});
+    assert.match(await first.innerText(), cn ? /已取消/ : /Cancelled/);
+    assert.equal(calls.length, 7);
+    assert.equal(calls[6].sample, "single");
+    status.speed_binding = ids[2];
+    await page.locator("#reload").click();
+    await page.waitForFunction(() => !document.querySelector(".speed-values strong"));
+    assert.deepEqual(errors, []);
+    console.log(language, width, status.routing_applied, "passed");
+  } finally {
+    if (errors.length) console.error(errors);
+    await page.close();
+  }
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const fixed of [false, true]) for (const language of ["zh", "en"]) {
+      for (const width of [1440, 375]) await check(browser, {fixed, language, width});
+    }
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -1,4 +1,5 @@
 """Immutable selection, failure boundaries, status binding and real DNS isolation."""
+from contextlib import nullcontext
 import copy
 import importlib.util
 import json
@@ -6,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -25,6 +27,114 @@ def module(name, relative):
 routing = module('routing', 'system/config/network/proxy/routing.py')
 state = module('state', 'system/config/network/proxy/state.py')
 dns = module('real_dns', 'system/config/network/dns/real_proxy.py')
+
+
+probe = module('probe', 'system/config/network/proxy/exit_probe.py')
+broker = module('broker', 'system/programs/mihomo/control/broker.py')
+
+
+class SpeedTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.cfg = {'state': str(self.root), 'authorization_tool': 'auth', 'runtime': str(self.root),
+                    'exit_probe': dict(core='core', uid=10, gid=11), 'uplinks': ['wan'],
+                    'policies': {'proxy-only': self.root / 'policy'}, 'real_dns_port': 12053}
+        (self.root / 'policy').write_text('{"lf-private-targets":{}}')
+        self.route = Mock()
+        self.route.module.return_value.speed_binding.return_value = 'a' * 64
+        self.route.view.return_value = {'routing_applied': 'rules'}
+        self.route.transition_locks.side_effect = lambda _: nullcontext('source')
+        self.request = dict(generation='a' * 64, name='node / +', direction='download', sample='batch')
+        a, b = socket.socketpair()
+        self.peer, self.client = self.enterContext(a), self.enterContext(b)
+
+    def test_speed_broker_rejects_unpaired_or_locked_requests_and_wrong_peer(self):
+        settings = {'routing': 'tool'}
+        data = dict(self.request, action='speed.measure', ticket='2' * 64)
+        props = dict(User='1', Active='yes', Seat='seat0', Type='wayland', Remote='no', LockedHint='yes')
+        self.enterContext(patch.object(broker, 'session_properties', return_value=props))
+        socket_mock = self.enterContext(patch.object(socket, 'socket'))
+        sock = socket_mock.return_value.__enter__.return_value
+        run = self.enterContext(patch.object(subprocess, 'run', return_value=SimpleNamespace(stdout=b'{"status":"ok"}')))
+        def submit(session='s1', payload=data):
+            return broker.speed_request(settings, self.peer, 42, 1, session, payload)
+        with self.assertRaises(broker.Refused):
+            submit()
+        props['LockedHint'] = 'no'
+        with self.assertRaises(broker.Refused):
+            submit(None)
+        with self.assertRaises(broker.Refused):
+            submit(payload=data | dict(url='https://invalid/'))
+        socket_mock.assert_not_called()
+        sock.getsockopt.return_value = broker.struct.pack('3i', 41, 1, 1)
+        with self.assertRaises(broker.Refused):
+            submit()
+        sock.getsockopt.return_value = broker.struct.pack('3i', 42, 1, 1)
+        sock.recv.return_value = b''
+        with self.assertRaises(broker.Refused):
+            submit()
+        run.assert_not_called()
+        sock.recv.return_value = b'ok\n'
+        self.assertEqual(submit()['status'], 'ok')
+        self.assertEqual(json.loads(run.call_args.kwargs['input']), self.request)
+        self.assertEqual(run.call_args.kwargs['pass_fds'], (self.peer.fileno(),))
+
+    def test_single_leaf_and_no_request_on_revocation_or_disconnect(self):
+        with patch.object(probe, 'rules_speed', return_value={'status': 'ok'}) as drive:
+            def submit():
+                return probe.speed(self.cfg, self.request, self.peer, self.route)
+            self.assertEqual(submit()['status'], 'ok')
+            self.assertEqual(drive.call_args.args[1], 'node / +')
+            self.route.module.return_value.speed_binding.return_value = None
+            self.assertEqual(submit()['error'], 'controller-denied')
+            self.route.module.return_value.speed_binding.return_value = 'a' * 64
+            self.client.close()
+            self.assertEqual(submit()['error'], 'controller-denied')
+            drive.assert_called_once()
+
+    def test_rules_request_uses_only_the_controller_and_closes_on_generation_change(self):
+        with patch.object(socket, 'socket') as client, patch.object(probe.select, 'select', return_value=([], [], [])):
+            reply = probe.rules_speed(self.cfg, self.request['name'], dict(direction='upload', sample='single'),
+                                      Mock(side_effect=[True, False]))
+            self.assertEqual(reply['error'], 'controller-denied')
+            client.assert_called_once_with(socket.AF_UNIX)
+            client.return_value.connect.assert_called_once_with(str(self.root / 'core/mihomo.sock'))
+            self.assertIn(b'GET /proxies/node%20%2F%20%2B/speed?direction=upload&sample=single HTTP',
+                          client.return_value.sendall.call_args.args[0])
+            client.return_value.close.assert_called_once()
+
+    def test_fixed_job_grants_only_one_exit_and_flushes_on_error(self):
+        self.route.view.return_value = {'routing_applied': 'proxy-only'}
+        worker = Mock()
+        selected = {'name': 'only'}
+        worker.select_pinned_egress.return_value = selected
+        worker.node_identity.return_value = 'e' * 64
+        self.route.egress_catalog.return_value = worker, [selected, {'name': 'other'}], 'b' * 64
+        self.route.node_endpoints.return_value = [(4, '192.0.2.1', 'tcp', 443)]
+        data = dict(self.request, id='e' * 64, binding='b' * 64)
+        del data['name']
+        with patch.object(probe, 'apply') as apply, patch.object(probe, 'fixed_speed', side_effect=OSError) as transfer:
+            with self.assertRaises(OSError):
+                probe.speed(self.cfg, data, self.peer, self.route)
+            self.route.node_endpoints.assert_called_once_with([selected])
+            self.assertEqual(json.loads(transfer.call_args.args[2])['nodes'], [selected])
+            self.assertEqual(apply.call_count, 2)
+            self.assertIn('192.0.2.1', apply.call_args_list[0].args[1])
+            self.assertEqual(apply.call_args.args[1], probe.FLUSH)
+            apply.reset_mock()
+            data['binding'] = 'c' * 64
+            self.assertEqual(probe.speed(self.cfg, data, self.peer, self.route)['error'], 'egress-selection-changed')
+            apply.assert_not_called()
+
+    def test_fixed_child_stops_on_revocation(self):
+        with patch.object(subprocess, 'Popen') as start:
+            child = start.return_value.__enter__.return_value
+            child.communicate.side_effect = subprocess.TimeoutExpired('core', .15)
+            child.poll.return_value = None
+            result = probe.fixed_speed(['core'], {}, '{}', Mock(side_effect=[True, True, False]))
+            self.assertEqual(result['error'], 'controller-denied')
+            child.kill.assert_called_once()
+            child.wait.assert_called_once()
 
 
 class RoutingTests(unittest.TestCase):

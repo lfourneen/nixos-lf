@@ -17,8 +17,10 @@ import (
 
 func lfProbeExits() error {
 	var request struct {
-		Nodes  []map[string]any `json:"nodes"`
-		Policy map[string]any   `json:"policy"`
+		Nodes     []map[string]any `json:"nodes"`
+		Policy    map[string]any   `json:"policy"`
+		Direction string           `json:"direction"`
+		Sample    string           `json:"sample"`
 	}
 	if err := json.NewDecoder(io.LimitReader(os.Stdin, 64<<20)).Decode(&request); err != nil {
 		return err
@@ -37,6 +39,13 @@ func lfProbeExits() error {
 				proxies = append(proxies, proxy)
 			}
 		}
+	}
+	if request.Direction != "" {
+		if len(request.Nodes) != 1 || len(proxies) != 1 {
+			return fmt.Errorf("speed test requires one approved exit")
+		}
+		result := lfguard.MeasureSpeed(context.Background(), proxies[0], request.Direction, request.Sample)
+		return json.NewEncoder(os.Stdout).Encode(result)
 	}
 	adapter.UnifiedDelay.Store(true)
 	ctx, cancel := lfguard.ScheduledDelay(lfguard.WithInteractiveDelay(context.Background()), 4500*time.Millisecond)

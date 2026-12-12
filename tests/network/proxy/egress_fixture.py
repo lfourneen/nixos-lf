@@ -22,6 +22,7 @@ ROOT = Path('/tmp/egress-evidence')
 EXITS = {1: ('9.9.9.11', '2606:4700:1111::11'), 2: ('9.9.9.12', '2606:4700:1111::12')}
 TARGETS = ('203.0.113.10', '2001:db8:ffff::10')
 DELAY_PEERS = Path('/run/fixture-exit-delay-peers')
+SPEED_PEERS = Path('/run/fixture-exit-speed-peers')
 
 
 def run(*args, timeout=180, required=True, **kwargs):
@@ -192,7 +193,28 @@ def origin():
             self.send_response(204)
             self.end_headers()
 
+        def speed_reply(self, body):
+            with SPEED_PEERS.open('a') as output:
+                output.write(self.client_address[0] + ' ' + self.command + '\n')
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            if self.path != '/__up' or self.headers.get('Content-Length') != '524288':
+                self.send_error(400)
+                return
+            body = self.rfile.read(524288)
+            if len(body) != 524288 or not any(body):
+                self.send_error(400)
+                return
+            self.speed_reply(b'')
+
         def do_GET(self):
+            if self.path == '/__down?bytes=1048576':
+                self.speed_reply(b'x' * 1048576)
+                return
             if self.path == '/push':
                 self.send_response(200)
                 self.send_header('Connection', 'close')
@@ -218,8 +240,9 @@ def origin():
                 if family == socket.AF_INET6:
                     self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
                 super().server_bind()
-        http = Server(('0.0.0.0' if family == socket.AF_INET else '::', port), Handler)
-        if port == 18443:
+        bind = TARGETS[0] if port == 443 else ('0.0.0.0' if family == socket.AF_INET else '::')
+        http = Server((bind, port), Handler)
+        if port in (443, 18443):
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(settings['tls'] + '/trusted.pem', settings['tls'] + '/trusted.key')
             http.socket = context.wrap_socket(http.socket, server_side=True)
@@ -230,11 +253,33 @@ def origin():
             while True:
                 packet, peer = stream.recvfrom(4096)
                 stream.sendto(json.dumps({'peer': peer[0], 'payload': packet.decode()}).encode(), peer)
+    if 'speedCommand' in settings:
+        threading.Thread(target=server, args=(socket.AF_INET, 443), daemon=True).start()
     for family in (socket.AF_INET, socket.AF_INET6):
         for port in (18090, 18443):
             threading.Thread(target=server, args=(family, port), daemon=True).start()
         threading.Thread(target=datagrams, args=(family,), daemon=True).start()
     threading.Event().wait()
+
+
+def check_speed(**selector):
+    # Exercise the broker's routing subprocess and the real protected exits.
+    settings = json.loads(Path('/etc/netsec-egress.json').read_text())
+    generation = runpy.run_path(settings['authorization'])['speed_binding']()
+    assert generation, 'missing current speed authorization'
+    previous = SPEED_PEERS.read_text().splitlines() if SPEED_PEERS.exists() else []
+    sender, receiver = socket.socketpair()
+    with sender, receiver:
+        fd = receiver.fileno()
+        for direction, size in (('download', 1 << 20), ('upload', 1 << 19)):
+            request = dict(selector, direction=direction, sample='batch', generation=generation)
+            response = run(settings['speedCommand'], 'probe-speed', fd, pass_fds=(fd,),
+                           input=json.dumps(request), timeout=60)
+            value = json.loads(response.stdout)
+            assert value.get('status') == 'ok' and value.get('bytes') == size, (direction, value)
+            assert value['elapsed_ms'] > 0 and value['setup_ms'] > 0, value
+    assert SPEED_PEERS.read_text().splitlines() == previous + [EXITS[2][0] + ' GET', EXITS[2][0] + ' POST']
+    print('Download and upload reached the requested secondary exit:', list(selector), flush=True)
 
 
 def check_candidate_delays(current):
@@ -249,6 +294,7 @@ def check_candidate_delays(current):
     other = candidates['Other']
     active = candidates['Fixture']
     assert current['egress_requested'] == active
+    check_speed(id=other, binding=binding)
     invalid = request('egress.delay', binding='0' * 64, id=other)
     assert invalid == {'ok': False, 'error': 'egress-selection-changed'}, invalid
     pid = run('systemctl', 'show', 'mihomo.service', '-p', 'MainPID', '--value').stdout
@@ -380,6 +426,8 @@ def check():
     assert json.loads(ordinary)['peer'] == EXITS[2][0], ordinary
     assert strict[0] == 200 and json.loads(strict[1])['peer'] == EXITS[1][0], strict
     evidence['rules_split'] = [EXITS[2][0], EXITS[1][0]]
+    check_speed(name='Other')
+    assert json.loads(api('GET', '/proxies/lf-remote')[1])['now'] == 'Fixture'
     choices = json.loads(run('proxy-control', 'egress', 'list').stdout)
     assert len(choices) == 3, choices
     catalog = json.loads(run('proxy-control', 'egress', 'desktop-list').stdout)
@@ -423,6 +471,9 @@ def check():
             run('proxy-control', 'desktop-fixed', choice['id'], catalog['binding'])
         else:
             run('proxy-control', 'egress', choice['id'])
+        # The routing transaction finishes before DNS priming publishes ready B.
+        # Establish that precondition before testing rejection of a stale choice.
+        wait(lambda: status()['ready'])
         current = status()
         if before['routing_applied'] == 'rules':
             pid = run('systemctl', 'show', 'mihomo.service', '-p', 'MainPID', '--value').stdout

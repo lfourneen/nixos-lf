@@ -22,6 +22,7 @@ let
     console = "${./console.py}";
     server = "${server}/bin/mihomo-console-server";
     status = "/run/current-system/sw/bin/proxy-status";
+    authorization = "${../../../config/network/proxy/authorization.py}";
     loginctl = "${pkgs.systemd}/bin/loginctl";
     systemd_run = "${pkgs.systemd}/bin/systemd-run";
     pkttyagent = "${pkgs.polkit}/bin/pkttyagent";

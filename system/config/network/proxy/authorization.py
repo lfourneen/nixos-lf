@@ -3,6 +3,7 @@
 The caller holds the coordinator's policy lock. Kernel timeouts enforce expiry
 even when the caller stops running. Proof time is boot time, including suspend.
 """
+import hashlib
 import json
 import math
 import os
@@ -97,6 +98,31 @@ def routing_lease_active(root=Path('/run'), now=None, *, target):
 
 def rules_lease_active(root=Path('/run'), now=None):
     return routing_lease_active(root, now, target='rules')
+
+
+def speed_binding(root=Path('/run'), *, public_snapshot=False):
+    """Bind a measurement to the serving generation, across ordinary lease renewals."""
+    state = root / 'proxy-mode'
+    try:
+        source = read(state / 'source.json')
+        lease = read(state / 'authorization.json')
+        verified = read(root / 'netsec/state.json')
+        policy = read(state / 'state.json')
+        if (not lease.get('core_stamp') or not source.get('source_id') or not source.get('revision')
+                or policy.get('routing_applied') not in ('rules', 'proxy-only')
+                or source.get('snapshot') != lease['digest'] or source.get('boot_id') != lease['boot_id']
+                or verified.get('boot_id') != lease['boot_id'] or verified.get('version') != lease['policy_version']
+                or verified.get('result') not in ('ok', 'degraded')
+                or not lease_active(root, target=policy['routing_applied'], version=lease['policy_version'],
+                                    core_stamp=lease['core_stamp'], public_snapshot=public_snapshot)):
+            return None
+        fields = [lease[key] for key in ('boot_id', 'digest', 'core_stamp', 'authorization_epoch',
+                                         'policy_version', 'routing_epoch', 'routing_policy_digest')]
+        fields.extend(policy.get(key) for key in ('routing_applied', 'egress_epoch', 'egress_requested'))
+        fields.extend((source['source_id'], source['revision']))
+        return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
 
 
 def grant(settings, version, root=Path('/run'), now=None, run=subprocess.run):

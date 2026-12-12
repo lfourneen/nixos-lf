@@ -632,6 +632,9 @@ def main():
                              else choices, ensure_ascii=True))
     elif command == 'check-egress' and len(sys.argv) in (4, 5):
         check_egress(settings, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None)
+    elif command == 'probe-speed' and len(sys.argv) == 4:
+        probe = module(settings['exit_probe']['tool'], 'routing_exit_probe')
+        print(json.dumps(probe.speed(settings, json.load(sys.stdin), int(sys.argv[3]), sys.modules[__name__])))
     elif command == 'probe-egress' and len(sys.argv) in (4, 5):
         probe = module(settings['exit_probe']['tool'], 'routing_exit_probe')
         print(json.dumps(probe.measure(settings, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None,
