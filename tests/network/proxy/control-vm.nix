@@ -693,6 +693,8 @@ pkgs.testers.runNixOSTest {
         try:
             print(machine.succeed("python3 -u /etc/netsec-assurance.py dns-degrade", timeout=60))
             print(machine.succeed("python3 -u /etc/netsec-assurance.py health", timeout=90))
+            print(machine.succeed("python3 -u /etc/netsec-assurance.py host-observer", timeout=75))
+            wait_proxy()
             print(machine.succeed("python3 -u /etc/netsec-assurance.py dns", timeout=90))
             print(machine.succeed("ip netns exec lf-mihomo-core python3 -u /etc/netsec-assurance.py pressure", timeout=60))
             wait_proxy()

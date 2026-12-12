@@ -36,6 +36,7 @@ MODULE_PATHS = {'alerts': 'system/config/network/firewall/alerts.py',
  'core_loopback': 'system/config/network/proxy/core_loopback.py',
  'guest_policy': 'system/config/network/guests/guest_policy.py',
  'health': 'system/config/network/proxy/health.py',
+ 'host_checks': 'system/config/network/proxy/host_checks.py',
  'inspect': 'system/config/network/diagnostics/inspect.py',
  'ip_tunnel': 'system/config/network/proxy/ip_tunnel.py',
  'posture': 'system/config/network/diagnostics/posture.py',
@@ -1550,6 +1551,42 @@ class TunTests(unittest.TestCase):
             with self.assertRaisesRegex(tun.TunMismatch, 'private TUN down'):
                 tun.check(dict(self.settings, observer='fixture'),
                           unittest.mock.Mock(side_effect=TimeoutError('host observation timed out')))
+
+
+class HostObserverTests(unittest.TestCase):
+    def setUp(self):
+        self.host = module('host_checks')
+
+    def test_only_root_can_request_one_fixed_observation(self):
+        request = b'T' + bytes(range(16))
+        for uid, packet in ((1000, request), (0, request[:-1]), (0, request + b'x'), (0, b'X' + request[1:])):
+            stream = unittest.mock.Mock()
+            stream.getsockopt.return_value = struct.pack('iII', 42, uid, 0)
+            stream.recv.return_value = packet
+            inspect = unittest.mock.Mock()
+            self.host.serve_one(stream, inspect)
+            inspect.assert_not_called()
+            stream.send.assert_not_called()
+
+    def test_reuses_modules_but_never_a_result_or_a_challenge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'settings'
+            path.write_text('{}')
+            settings = dict(tunSettings=path, listenerSettings=path, tun='tun', listeners='listeners')
+            with patch.object(self.host, 'load_module', side_effect=[tun, listeners]) as load:
+                inspect = self.host.checks(settings)
+            self.assertEqual(load.call_count, 2)
+            stream = unittest.mock.Mock()
+            stream.getsockopt.return_value = struct.pack('iII', 42, 0, 0)
+            with patch.object(tun, 'check', side_effect=[None, tun.TunMismatch(), TimeoutError()]) as routes, \
+                    patch.object(listeners, 'check', side_effect=[listeners.ListenerMismatch(), None]) as sockets:
+                for index, (action, status) in enumerate(zip(b'TTTLD', [0, 1, 2, 1, 0])):
+                    packet = bytes([action]) + index.to_bytes(16, 'big')
+                    stream.recv.return_value = packet
+                    self.host.serve_one(stream, inspect)
+                    stream.send.assert_called_with(packet + bytes([status]))
+                self.assertEqual(routes.call_count, 3)
+                self.assertEqual([c.args[1] for c in sockets.call_args_list], [['core'], ['core', 'real-dns']])
 
 
 class CoreObserverTests(unittest.TestCase):

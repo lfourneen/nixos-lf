@@ -152,6 +152,8 @@ in
     };
   };
 
+  options.my.proxy.residentChecks = lib.mkEnableOption "a read-only host observer for supervisor TUN and listener checks";
+
   options.my.proxy.authorizationLeaseSeconds = lib.mkOption {
     type = lib.types.nullOr (lib.types.ints.between 30 120);
     default = null;

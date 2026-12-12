@@ -39,6 +39,11 @@ in
 {
   my.proxy.localDnssec = true;
   my.proxy.authorizationLeaseSeconds = 30;
+  my.proxy.residentChecks = true;
+  environment.etc."netsec-host-client".source = pkgs.runCommandCC "test-host-check" { } ''
+    $CC -O2 -Wall -Wextra -Werror '-DCHECK_SOCKET="/run/netsec-check-test.sock"' \
+      ${../../../system/config/network/proxy/host_check.c} -o "$out"
+  '';
   my.machine.dotUpstreams = [ "203.0.113.53" ];
   my.machine.dotAuthName = "dot.fixture.test";
   my.proxy.dnsQueryBudget = {

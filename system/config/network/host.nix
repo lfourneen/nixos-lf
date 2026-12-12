@@ -64,6 +64,7 @@ in
   ];
 
   my.proxy.authorizationLeaseSeconds = 60;
+  my.proxy.residentChecks = true;
   my.proxy.rulesDomesticProbeUrl = "https://www.bilibili.com/";
 
   # Cold foreign DNSSEC validation can outlive the module's 12 s probe budget;

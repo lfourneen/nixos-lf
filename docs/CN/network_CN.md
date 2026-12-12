@@ -40,6 +40,8 @@ DNS 与这条数据面并行工作，走的是 `resolved → dnsmasq → Mihomo 
 
 [core-network.nix](../../system/config/network/proxy/core-network.nix) 建立私有命名空间和 `veth` 链路。宿主接口使用配置的 `tunDev` 名称，实际同名 TUN 设备位于 `lf-mihomo-core`。无 capability 的 root 观察服务为桌面监听查询、系统监督和严格中继身份核验使用独立的 Unix socket 和有界处理池，宿主和命名空间的 TUN 检查共用两秒时限。
 
+本机启用了 `my.proxy.residentChecks`。宿主上的 `proxy-host-checks.service` 常驻加载 TUN 和监听检查代码，每次请求都重新读取两侧的状态。它没有 Linux capability，只接受 root 通过私有套接字提交的固定检查。协调器负责放行和撤权。观察器无响应时，现有授权按原期限到期。要恢复每次启动独立检查进程的方式，把该选项设为 `false`（模块默认值）并重建系统。两种方式使用相同的核验和续租规则。
+
 `my.proxy.coreLink` 提供私有的 IPv4 `/30`、IPv6 `/64` 端点以及固定本地 MAC，建立拓扑和就绪检查都会拒绝与现有 LAN/VPN 地址或路由重叠。核心入口始终限制在受管链路上，宿主主路由表没有可用路径时，核心传输查询会直接失败。监督器分别检查两族宿主规则和路由，缺项时补回受管条目。清理时按记录核对规则与路由的匹配条件和动作，同优先级的外部条目也会保留。
 
 上行观察器检查核心的活跃对端和代表性目的地，比较实际使用的接口、下一跳和源地址。备用链路变动时，选路未变的连接可以继续使用，仍在所选接口上有效的 IPv6 临时源地址也可以继续用。实际路径切换或休眠唤醒后，观察器会合并事件，等新核心进入运行状态，并在代理意图仍有效时按有界间隔重试。 [核心网络模块](../../system/config/network/proxy/core-network.nix)

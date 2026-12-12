@@ -3,6 +3,7 @@
 import json
 import importlib.util
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import os
 import shlex
 import subprocess
@@ -40,10 +41,16 @@ def check(settings, run=subprocess.run, *, deadline=None):
         local_check(settings, run, deadline)
 
 
-def namespace_check(settings, deadline):
-    spec = importlib.util.spec_from_file_location('core_network', settings['observer_module'])
+@lru_cache(maxsize=1)
+def observer_module(path):
+    spec = importlib.util.spec_from_file_location('core_network', path)
     observer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(observer)
+    return observer
+
+
+def namespace_check(settings, deadline):
+    observer = observer_module(settings['observer_module'])
     try:
         observer.request(settings['observer'], 'tun', deadline=deadline)
     except observer.ObservationMismatch as error:

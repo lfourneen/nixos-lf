@@ -1,4 +1,5 @@
 """Isolated VM checks using the real validators, core and kernel policy."""
+import fcntl
 import json
 import importlib.util
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -252,6 +253,58 @@ def http():
                 time.sleep(.4)
             super().end_headers()
     ThreadingHTTPServer(('0.0.0.0', int(sys.argv[2])), Handler).serve_forever()
+
+
+def host_observer():
+    # Exercise the real client against an isolated socket, never the
+    # supervisor's endpoint. Only a reply to this request can pass.
+    endpoint = Path('/run/netsec-check-test.sock')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as server:
+        server.bind(str(endpoint))
+        endpoint.chmod(0o600)
+        server.listen(1)
+        server.settimeout(3)
+        for response in ('fresh', 'replay', 'extra', 'removed'):
+            with subprocess.Popen(['/etc/netsec-host-client', '--tun']) as child:
+                stream, _ = server.accept()
+                with stream:
+                    request = stream.recv(18)
+                    assert len(request) == 17 and request[:1] == b'T'
+                    if response == 'fresh':
+                        previous = request
+                    if response == 'removed':
+                        endpoint.unlink()
+                    stream.send((previous if response == 'replay' else request) +
+                                (b'\0\0' if response == 'extra' else b'\0'))
+                assert child.wait(timeout=3) == (0 if response == 'fresh' else 2)
+
+    client = json.loads(Path('/etc/netsec-health.json').read_text())['listener_check']
+    run(client, '--tun')
+    run(client, 'core')
+    assert run(client, 'relay', required=False).returncode == 1
+    assert run('setpriv', '--reuid=1000', '--clear-groups', client, 'core', required=False).returncode != 0
+    unit = 'proxy-host-checks.service'
+    pid = int(run('systemctl', 'show', '-p', 'MainPID', '--value', unit).stdout)
+    assert pid > 1
+    assert 'CapEff:\t0000000000000000' in Path(f'/proc/{pid}/status').read_text()
+    state = Path('/run/proxy-mode')
+    def grant():
+        return json.loads((state / 'authorization.json').read_text())
+    with (state / 'lock').open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lease = grant()
+        os.kill(pid, signal.SIGSTOP)
+    try:
+        assert run(client, '--tun', required=False, timeout=4).returncode == 2
+        wait(lambda: (state / 'reason').read_text().strip() == 'observer-unavailable', timeout=18)
+        assert grant() == lease, 'an unavailable observer renewed the grant'
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    run('systemctl', 'restart', unit)
+    wait(lambda: grant()['proof_id'] != lease['proof_id'], timeout=35)
+    run(client, '--tun')
+    run(client, 'core')
+    print('Host observer: bounded outage, no renewal, restart and fresh proof passed', flush=True)
 
 
 def health_checks():
@@ -583,6 +636,6 @@ def lease():
 
 if __name__ == '__main__':
     {'configure': configure, 'direct': direct, 'dns': dns_checks, 'pressure': pressure,
-     'http': http, 'health': health_checks, 'dns-roles': dns_roles, 'dns-degrade': dns_degrade,
+     'http': http, 'health': health_checks, 'host-observer': host_observer, 'dns-roles': dns_roles, 'dns-degrade': dns_degrade,
      'dns-handoff-start': dns_handoff_start, 'dns-handoff-finish': dns_handoff_finish,
      'lease': lease, 'peer': peer, 'client': client, 'fresh-drift-clients': fresh_drift_clients}[sys.argv[1]]()

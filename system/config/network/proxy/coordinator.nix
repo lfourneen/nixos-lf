@@ -169,6 +169,21 @@ let
     exec ${pkgs.python3}/bin/python3 ${./listeners.py} ${listenerSettings} "$@"
   '';
 
+  # Changing either the code or the expected topology gives the supervisor
+  # a new endpoint, even during a rolling system switch.
+  resident = config.my.proxy.residentChecks;
+  checkSettings = pkgs.writeText "host-checks.json" (builtins.toJSON {
+    inherit tunSettings listenerSettings;
+    tun = ./tun.py;
+    listeners = ./listeners.py;
+    server = ./host_checks.py;
+    client = ./host_check.c;
+  });
+  checkSocket = "/run/proxy-host-checks/${builtins.baseNameOf (toString checkSettings)}";
+  hostCheck = pkgs.runCommandCC "proxy-host-check" { } ''
+    $CC -O2 -Wall -Wextra -Werror '-DCHECK_SOCKET="${checkSocket}"' ${./host_check.c} -o "$out"
+  '';
+
   healthConfig = {
     source_address = if config.my.proxy.coreNetns then config.my.proxy.coreTopology.host4 else "127.0.0.1";
     curl = "${pkgs.curl}/bin/curl";
@@ -179,7 +194,7 @@ let
     snapshot_required = config.my.proxy.managedCoreEnabled;
     digest_file = "/run/proxy-mode/config-digest";
     authorization_file = "/run/proxy-mode/authorized-config";
-    listener_check = config.my.proxy.listenerCheck;
+    listener_check = if resident then hostCheck else listenerCheck;
     runtime = "/run/proxy-mode";
     budget_seconds = config.my.proxy.healthBudgetSeconds;
     request_timeout_seconds = config.my.proxy.healthRequestTimeoutSeconds;
@@ -277,7 +292,8 @@ let
   desktopHealthSettings = lib.genAttrs
     (if config.my.proxy.runtimeRouting then [ "rules" "proxy-only" ] else [ "default" ]) (mode:
       pkgs.writeText "proxy-desktop-${mode}-health.json" (builtins.toJSON {
-        inherit (healthConfig) budget_seconds listener_check;
+        inherit (healthConfig) budget_seconds;
+        listener_check = listenerCheck;
         expected = if mode == "default" then healthConfig.expected else routingExpected mode;
         socket = frontSock;
       }));
@@ -575,7 +591,7 @@ let
     # Shared with the verifier: include actual unmarked IPv6 route selection,
     # not just the presence of the TUN table and a rule referring to it.
     tun_ready() {
-      ${tunCheck}
+      ${if resident then "${hostCheck} --tun" else tunCheck}
     }
     # Full health gate. All three must hold:
     #  (1) the core answers a proxied HTTP request through its mixed port, and
@@ -1721,11 +1737,44 @@ in
     systemd.services.proxy-domestic-dns-probe = lib.mkIf (config.services.resolved.enable && domesticProbe != null)
       (applicationDnsProbe (builtins.head (builtins.match "https?://([A-Za-z0-9.-]+)(:[0-9]+)?(/[^[:space:]]*)?" domesticProbe)));
 
+    assertions = [{
+      assertion = !resident || config.my.proxy.authorizationLeaseSeconds != null;
+      message = "Resident proxy checks require a bounded kernel authorization lease.";
+    }];
+
+    systemd.services.proxy-host-checks = lib.mkIf resident {
+      description = "Read-only host TUN and listener checks for proxy supervision";
+      serviceConfig = {
+        ExecStart = "${pkgs.python3}/bin/python3 -I -B ${./host_checks.py} ${checkSettings} ${checkSocket}";
+        RuntimeDirectory = "proxy-host-checks";
+        RuntimeDirectoryMode = "0700";
+        UMask = "0077";
+        NoNewPrivileges = true;
+        CapabilityBoundingSet = "";
+        RestrictNamespaces = true;
+        RestrictAddressFamilies = [ "AF_UNIX" "AF_NETLINK" ];
+        ProtectSystem = "strict";
+        ReadOnlyPaths = [ "/run" ];
+        ReadWritePaths = [ "/run/proxy-host-checks" ];
+        ProtectHome = true;
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        MemoryMax = "96M";
+        TasksMax = 16;
+        Restart = "always";
+        RestartSec = "1s";
+      };
+    };
+
     # Enforcement follows boot-scoped operator intent and observed core state.
     # Only a deliberate off request clears a previously observed proxy session.
     systemd.services.proxy-mode = {
       description = "Apply the proxy killswitch / redirect while Mihomo is on, blackholing a TUN-less or node-dead core";
-      after = [ "nftables.service" ];
+      wants = lib.optional resident "proxy-host-checks.service";
+      after = [ "nftables.service" ] ++ lib.optional resident "proxy-host-checks.service";
 
       # Never claim `proxy` behind a firewall that is not there: a failed
       # nftables.service propagates here.

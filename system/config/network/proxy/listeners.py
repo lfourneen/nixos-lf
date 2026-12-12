@@ -1,6 +1,7 @@
 """Authenticate passive TCP/UDP listeners; never connect to a redirect port."""
 
 import argparse
+from functools import lru_cache
 import importlib.util
 import ipaddress
 import json
@@ -80,18 +81,43 @@ def verify(expected, sockets):
         raise ValueError(incomplete)
 
 
-def namespace_snapshot(settings):
-    spec = importlib.util.spec_from_file_location('core_network', settings['observer_module'])
+@lru_cache(maxsize=1)
+def observer_module(path):
+    spec = importlib.util.spec_from_file_location('core_network', path)
     observer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(observer)
+    return observer
+
+
+def namespace_snapshot(settings, deadline=None):
+    observer = observer_module(settings['observer_module'])
     endpoint = 'supervisor_observer' if os.geteuid() in settings['supervisor_uids'] else 'observer'
+    limits = {} if deadline is None else {'deadline': min(deadline, time.monotonic() + observer.OBSERVATION_TIMEOUT)}
     try:
-        sockets = observer.request(settings[endpoint], 'listeners')['sockets']
+        sockets = observer.request(settings[endpoint], 'listeners', **limits)['sockets']
     except observer.ObservationMismatch as error:
         raise ListenerMismatch(str(error)) from error
     if not isinstance(sockets, list) or not all(isinstance(item, dict) for item in sockets):
         raise ValueError('invalid namespace listener observation')
     return sockets
+
+
+def check(settings, groups, *, deadline=None):
+    expected = [item for group in groups for item in settings['groups'][group]]
+    host = [item for item in expected if not item.get('namespace')]
+    core = [item for item in expected if item.get('namespace')]
+    host_error = None
+    if host:
+        try:
+            verify(host, snapshot(settings['ss'], {entry['protocol'] for entry in host}, deadline=deadline))
+        except ListenerMismatch:
+            raise
+        except OBSERVATION_ERRORS as error:
+            host_error = error
+    if core:
+        verify(core, namespace_snapshot(settings, deadline))
+    if host_error is not None:
+        raise host_error
 
 
 def main():
@@ -102,21 +128,7 @@ def main():
     try:
         with open(args.settings) as stream:
             settings = json.load(stream)
-        expected = [item for group in args.groups for item in settings['groups'][group]]
-        host = [item for item in expected if not item.get('namespace')]
-        core = [item for item in expected if item.get('namespace')]
-        host_error = None
-        if host:
-            try:
-                verify(host, snapshot(settings['ss'], {entry['protocol'] for entry in host}))
-            except ListenerMismatch:
-                raise
-            except OBSERVATION_ERRORS as error:
-                host_error = error
-        if core:
-            verify(core, namespace_snapshot(settings))
-        if host_error is not None:
-            raise host_error
+        check(settings, args.groups)
     except ListenerMismatch as error:
         print('listeners: ' + str(error), file=sys.stderr)
         return 1
