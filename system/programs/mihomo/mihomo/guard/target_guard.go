@@ -40,6 +40,8 @@ type policy struct {
 	DelayTestURL               string   `json:"delay-test-url"`
 	HealthTestURLs             []string `json:"health-test-urls"`
 	sessionTargets             []string
+	startupDelay               context.Context
+	cancelStartupDelay         context.CancelFunc
 	ValidatorPorts             []uint16        `json:"validator-ports"`
 	PreviousDNS                map[string]any  `json:"previous-dns"`
 	LocalDNSSEC                string          `json:"local-dnssec"`

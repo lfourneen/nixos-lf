@@ -21,15 +21,15 @@ import (
 	"golang.org/x/time/rate"
 )
 
-const delayConcurrency = 10
+const BackgroundDelayConcurrency = 10
 const interactiveConcurrency = 64
 const MaxInteractiveDelay = 10 * time.Second
 
 var ErrDesktopRevoked = errors.New("desktop network requests require active proxy authorization")
 
 var (
-	delaySlots       = make(chan struct{}, delayConcurrency)
-	healthDelaySlots = make(chan struct{}, delayConcurrency)
+	delaySlots       = make(chan struct{}, BackgroundDelayConcurrency)
+	healthDelaySlots = make(chan struct{}, BackgroundDelayConcurrency)
 	delayRate        = rate.NewLimiter(10, 24)
 	interactiveSlots = make(chan struct{}, interactiveConcurrency)
 	interactiveRate  = rate.NewLimiter(64, 128)
@@ -181,6 +181,14 @@ func ManagedDelay() bool {
 	return p != nil && p.DelayTestURL != ""
 }
 
+// A policy replacement retires the entire startup round, even for the same URL.
+func StartupDelayPolicy() (context.Context, string) {
+	if p := current.Load(); p != nil {
+		return p.startupDelay, p.DelayTestURL
+	}
+	return nil, ""
+}
+
 func DelayTarget() string {
 	if p := current.Load(); p != nil {
 		return p.DelayTestURL
@@ -237,7 +245,7 @@ func BeginDelay(ctx context.Context, target string) (context.Context, func(), er
 
 // TestDelayBatch bounds the workers for both controller batch endpoints.
 func TestDelayBatch(ctx context.Context, proxies []C.Proxy, target string, expected utils.IntRanges[uint16]) map[string]uint16 {
-	limit := delayConcurrency
+	limit := BackgroundDelayConcurrency
 	if interactive, _ := ctx.Value(interactiveDelayKey{}).(bool); interactive {
 		// Four concurrent batches leave half the dial slots for per-node GUI requests.
 		limit = interactiveConcurrency / 8

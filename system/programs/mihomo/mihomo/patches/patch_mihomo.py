@@ -222,6 +222,11 @@ replace(root / "adapter/outboundgroup/groupbase.go", '''	var wg sync.WaitGroup
 	wg.Wait()''', '\tmp := lfguard.TestDelayBatch(ctx, gb.GetProxies(false), url, expectedStatus)')
 replace(root / "adapter/provider/healthcheck.go", '\t"context"',
         '\t"context"\n\n\t"github.com/metacubex/mihomo/component/lfguard"')
+replace(root / "adapter/provider/healthcheck.go", 'type HealthCheck struct {',
+        'type HealthCheck struct {\n\tlfStartup *lfStartupRound')
+replace(root / "adapter/provider/healthcheck.go", '\tgo hc.check()', '\tgo hc.lfInitialCheck()')
+replace(root / "config/config.go", '\treturn proxies, providersMap, nil',
+        '\tlfPlanStartupChecks(proxies)\n\treturn proxies, providersMap, nil')
 replace(root / "adapter/provider/healthcheck.go", '''	if len(url) == 0 || url == hc.url {
 		log.Debugln("ignore invalid health check url: %s", url)
 		return
@@ -584,4 +589,5 @@ replace(root / "main.go", 'if len(os.Args) > 1 && os.Args[1] == "convert-ruleset
 (root / "hub/route/lf_policy_test.go").write_text((source / "controller/policy_middleware_test.go").read_text())
 (root / "config/lf_managed_rules_test.go").write_text((source / "config/managed_rules_test.go").read_text())
 
+(root / "adapter/provider/lf_startup.go").write_text((source / "guard/startup_delay.go").read_text())
 (root / "adapter/provider/lf_managed_provider_test.go").write_text((source / "tests/managed_provider_test.go").read_text())

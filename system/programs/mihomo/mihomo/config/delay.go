@@ -4,7 +4,31 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/metacubex/mihomo/adapter/outboundgroup"
+	"github.com/metacubex/mihomo/adapter/provider"
+	C "github.com/metacubex/mihomo/constant"
 )
+
+// Only the built-in provider of a static automatic group has immutable members.
+func lfPlanStartupChecks(proxies map[string]C.Proxy) {
+	var groups []*provider.CompatibleProvider
+	for _, proxy := range proxies {
+		if proxy.Type() != C.URLTest && proxy.Type() != C.Fallback {
+			continue
+		}
+		group, ok := proxy.Adapter().(outboundgroup.ProxyGroup)
+		if !ok {
+			continue
+		}
+		if providers := group.Providers(); len(providers) == 1 {
+			if static, ok := providers[0].(*provider.CompatibleProvider); ok {
+				groups = append(groups, static)
+			}
+		}
+	}
+	provider.PlanStartupChecks(groups)
+}
 
 // Configured and cached groups share the system test endpoint. Apply the
 // defaults after validating fixed egress's immutable source group.

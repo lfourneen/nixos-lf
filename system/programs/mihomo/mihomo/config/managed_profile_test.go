@@ -1,17 +1,113 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/adapter/outbound"
+	"github.com/metacubex/mihomo/adapter/outboundgroup"
+	"github.com/metacubex/mihomo/adapter/provider"
+	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/common/yaml"
 	"github.com/metacubex/mihomo/component/lfguard"
+	C "github.com/metacubex/mihomo/constant"
+	P "github.com/metacubex/mihomo/constant/provider"
 )
+
+type lfDelayLeaf struct {
+	C.Proxy
+	name  string
+	delay uint16
+	calls atomic.Int32
+}
+
+func (p *lfDelayLeaf) Name() string                      { return p.name }
+func (p *lfDelayLeaf) Type() C.AdapterType               { return C.Socks5 }
+func (p *lfDelayLeaf) AliveForTestUrl(string) bool       { return p.calls.Load() > 0 }
+func (p *lfDelayLeaf) LastDelayForTestUrl(string) uint16 { return p.delay }
+func (p *lfDelayLeaf) URLTest(context.Context, string, utils.IntRanges[uint16]) (uint16, error) {
+	p.calls.Add(1)
+	return p.delay, nil
+}
+
+func TestLFManagedAutomaticGroupStartup(t *testing.T) {
+	const target = "https://probe.fixture/delay"
+	for _, share := range []bool{false, true} {
+		t.Run(fmt.Sprintf("share=%t", share), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				if err := lfguard.Configure(map[string]any{
+					"prefixes": []string{"10.0.0.0/8"}, "delay-test-url": target,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				defer lfguard.Configure(nil)
+				proxies := map[string]C.Proxy{"COMPATIBLE": adapter.NewProxy(outbound.NewCompatible())}
+				names := make([]string, 120)
+				for i := range names {
+					names[i] = fmt.Sprintf("node-%d", i)
+					proxies[names[i]] = &lfDelayLeaf{name: names[i], delay: uint16(len(names) - i)}
+				}
+				providers := make(map[string]P.ProxyProvider)
+				groups := make(map[string]outboundgroup.ProxyGroup)
+				for kind, interval := range map[string]int{"url-test": 300, "fallback": 600} {
+					group, err := outboundgroup.ParseProxyGroup(map[string]any{
+						"name": kind, "type": kind, "proxies": names, "url": target, "interval": interval, "lazy": false,
+					}, proxies, providers, nil, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					groups[kind], proxies[kind] = group, adapter.NewProxy(group)
+				}
+				if share {
+					lfPlanStartupChecks(proxies)
+				}
+				for _, pd := range providers {
+					defer pd.(*provider.CompatibleProvider).Close()
+					if err := pd.Initial(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				check := func(want int32) {
+					t.Helper()
+					synctest.Wait()
+					for _, name := range names {
+						if n := proxies[name].(*lfDelayLeaf).calls.Load(); n != want {
+							t.Fatalf("%s: %d probes, want %d", name, n, want)
+						}
+					}
+				}
+				if !share {
+					check(2)
+					return
+				}
+				check(1)
+				if groups["url-test"].Now() != names[119] || groups["fallback"].Now() != names[0] {
+					t.Fatal("automatic groups did not select from the shared observations")
+				}
+				ctx := lfguard.WithInteractiveDelay(context.Background())
+				if delays, err := groups["fallback"].URLTest(ctx, target, nil); err != nil || len(delays) != len(names) {
+					t.Fatalf("manual group test: %d results, %v", len(delays), err)
+				}
+				check(2)
+				time.Sleep(300 * time.Second)
+				check(3)
+				time.Sleep(300 * time.Second)
+				check(5)
+			})
+		})
+	}
+}
 
 func TestLFManagedRemovesLegacyMagicDNS(t *testing.T) {
 	policy := map[string]any{

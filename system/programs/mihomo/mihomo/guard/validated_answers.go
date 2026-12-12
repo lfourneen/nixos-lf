@@ -43,7 +43,13 @@ func newValidatedCache() *validatedCache {
 }
 
 func installPolicy(p *policy) {
+	if p != nil && p.DelayTestURL != "" {
+		p.startupDelay, p.cancelStartupDelay = context.WithCancel(context.Background())
+	}
 	old := current.Swap(p)
+	if old != nil && old.cancelStartupDelay != nil {
+		old.cancelStartupDelay()
+	}
 	if old == nil || old.validated == nil {
 		return
 	}
