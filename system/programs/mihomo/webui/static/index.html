@@ -6,6 +6,8 @@
   <meta name="color-scheme" content="light dark">
   <title>Mihomo Console</title>
   <link rel="stylesheet" href="/console.css">
+  <script src="/terrain.js" defer></script>
+  <script src="/space.js" type="module"></script>
   <script src="/vessel.js" defer></script>
   <script src="/sketches.js" defer></script>
   <script src="/radar.js" defer></script>
@@ -54,27 +56,31 @@
 
     <main id="main" tabindex="-1">
       <div class="vessel-stage" aria-hidden="true">
+        <div class="space-stage">
+          <canvas class="space-scene"></canvas>
+        </div>
+        <canvas class="terrain"></canvas>
         <canvas class="vessel"></canvas>
-        <canvas class="sketches"></canvas>
         <canvas class="radar"></canvas>
       </div>
       <div class="draft-layer" aria-hidden="true">
         <span class="draft-frame"></span>
-        <span class="draft-axis"></span>
-
         <span class="draft-zone draft-zone-bottom"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span></span>
         <span class="draft-zone draft-zone-left"><span>A</span><span>B</span><span>C</span><span>D</span></span>
         <span class="draft-zone draft-zone-right"><span>A</span><span>B</span><span>C</span><span>D</span></span>
         <span class="draft-notes-block">
-          <span class="draft-notes"><span class="draft-notes-title">NOTES</span><span>1. ALL DIMENSIONS IN PX</span><span>2. DO NOT SCALE DRAWING</span></span>
+          <span class="draft-notes">
+            <span class="draft-notes-title">ELEVATION</span>
+            <span class="draft-elevation-ramp"></span>
+            <span class="draft-elevation-labels"><span>180 m</span><span>790 m</span></span>
+          </span>
         </span>
         <span class="draft-title-block">
           <span class="draft-title">
-            <span class="draft-title-name">MIHOMO / LOCAL CONTROL</span>
-            <span class="draft-title-label">DWG NO.</span><span class="draft-title-value">F-07</span>
-            <span class="draft-title-label">REV</span><span class="draft-title-value">02</span>
-            <span class="draft-title-label">SCALE</span><span class="draft-title-value">1:50</span>
-            <span class="draft-title-label">SHEET</span><span class="draft-title-value">03 / 03</span>
+            <span class="draft-title-name">MIHOMO / LOCAL TERRAIN</span>
+            <span class="draft-title-label">LAYER</span><span class="draft-title-value">TOPOGRAPHY</span>
+            <span class="draft-title-label">CONTOUR INT.</span><span class="draft-title-value">100 m</span>
+            <span class="draft-title-label">LIGHT</span><span class="draft-title-value">NW</span>
           </span>
         </span>
       </div>
@@ -289,6 +295,22 @@
                       <input type="radio" name="appearance" value="dark">
                       <span class="theme-swatch swatch-dark" aria-hidden="true"><i class="swatch-accent"></i><i class="swatch-base"></i><i class="swatch-panel"></i></span>
                       <span class="theme-copy"><strong>暗色</strong><small>DARK SURFACE</small></span>
+                    </label>
+                  </div>
+                </fieldset>
+                <fieldset class="theme-fieldset">
+                  <legend>背景</legend>
+                  <p class="hint">重新加载页面时，宇宙背景会切换到另一个场景。</p>
+                  <div class="theme-options">
+                    <label class="theme-option">
+                      <input type="radio" name="background" value="terrain">
+                      <span class="theme-swatch swatch-terrain" aria-hidden="true"></span>
+                      <span class="theme-copy"><strong>等高线</strong></span>
+                    </label>
+                    <label class="theme-option">
+                      <input type="radio" name="background" value="space">
+                      <span class="theme-swatch swatch-space" aria-hidden="true"><canvas class="space-preview" width="176" height="108"></canvas></span>
+                      <span class="theme-copy"><strong>宇宙</strong></span>
                     </label>
                   </div>
                 </fieldset>

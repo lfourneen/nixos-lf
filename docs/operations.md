@@ -14,7 +14,9 @@ Noctalia displays the authorization dialog. Enter your administrator password th
 
 On the Nodes page, click **Test** on a single node or **Test all** next to **Reload** to test every eligible member of the selected group in `rules`—or every reviewed candidate in the active subscription under `proxy-only`, including nodes hidden by the search filter—showing successful results in milliseconds. In `proxy-only`, a separate worker opens short-lived connections to each candidate against the configured HTTPS test target while normal apps and DNS stay on the active fixed exit (testing requires an active proxy lease).
 
-In Settings, choose **Valley Yellow** or **Wuling Cyan**, **light** or **dark** appearance, and **English** or **Chinese**. The initial preferences are Valley Yellow, dark, and English. The WebUI stores preferences with mode `0600` in `$XDG_STATE_HOME/mihomo-ui/preferences.json`, falling back to `~/.local/state/mihomo-ui/` and then the runtime directory. **Reload interface** reads the static assets from the active system configuration. The service exits when it detects a change to `console.py`. Run `mihomo-ui` to start the updated service and replace any listener still running from an older Nix store path.
+In Settings, choose **Valley Yellow** or **Wuling Cyan**, **light** or **dark** appearance, and **English** or **Chinese**. Under **Background**, select **Terrain** or **Space**. The initial preferences are Valley Yellow, dark, Space, and English. The background selection persists independently of the appearance. The browser draws the seven space scenes in real time. Reload the page to see another scene. With reduced motion enabled, the browser holds the scene at a still frame.
+
+The WebUI stores preferences with mode `0600` in `$XDG_STATE_HOME/mihomo-ui/preferences.json`, falling back to `~/.local/state/mihomo-ui/` and then the runtime directory. **Reload interface** reads the static assets from the active system configuration. The service exits when it detects a change to `console.py`. Run `mihomo-ui` to start the updated service and replace any listener still running from an older Nix store path.
 
 ## Source registration
 

@@ -192,6 +192,10 @@ const english = {
   "亮色适合阅读，暗色适合夜间。": "Light for reading. Dark for night.",
   "亮色": "Light",
   "暗色": "Dark",
+  "背景": "Background",
+  "重新加载页面时，宇宙背景会切换到另一个场景。": "Reload the page to see another space scene.",
+  "等高线": "Terrain",
+  "宇宙": "Space",
   "语言": "Language",
   "切换界面文案，不改变系统代理行为。": "Choose the interface language.",
   "中文": "Chinese",
@@ -299,7 +303,7 @@ const english = {
   "订阅地址必须以 https:// 开头。": "The subscription URL must start with https://.",
   "订阅已登记，可以从列表切换。": "Source registered. You can switch to it from the list.",
   "正在保存界面偏好…": "Saving interface preferences…",
-  "已保存，配色与外观会立即应用。": "Saved. Palette and appearance apply immediately.",
+  "界面偏好已保存。": "Interface preferences saved.",
   "界面已切换，但保存失败：": "The interface changed, but saving failed: ",
   "已提交来源切换。": "Source switch submitted.",
   "已撤销来源。": "Source revoked.",
@@ -372,8 +376,12 @@ const englishTerms = {
   eligible: "recovery available",
 };
 
-const preferenceValues = {palette: ["valley", "wuling"], appearance: ["light", "dark"], language: ["zh", "en"]};
-const preferenceDefaults = {palette: "valley", appearance: "dark", language: "en"};
+const preferenceValues = {
+  palette: ["valley", "wuling"], appearance: ["light", "dark"], language: ["zh", "en"], background: ["terrain", "space"],
+};
+const preferenceDefaults = {palette: "valley", appearance: "dark", language: "en", background: "space"};
+const preferenceInputs = document.querySelectorAll('#view-settings .theme-option input[type="radio"]');
+let preferenceWrite = Promise.resolve();
 let language = readPreferences().language;
 
 function tr(value, variables = null) {
@@ -477,26 +485,25 @@ const term = (value) => {
 };
 const resultText = (value) => value === true ? tr("已通过") : value === false ? tr("未通过") : tr("未检测");
 
-function readPreferences() {
-  const value = document.documentElement.dataset;
+function readPreferences(value = document.documentElement.dataset) {
+  const appearance = preferenceValues.appearance.includes(value.appearance) ? value.appearance : preferenceDefaults.appearance;
   return {
     palette: preferenceValues.palette.includes(value.palette) ? value.palette : preferenceDefaults.palette,
-    appearance: preferenceValues.appearance.includes(value.appearance) ? value.appearance : preferenceDefaults.appearance,
+    appearance,
     language: preferenceValues.language.includes(value.language) ? value.language : preferenceDefaults.language,
+    background: preferenceValues.background.includes(value.background) ? value.background : preferenceDefaults.background,
   };
 }
 
 function applyPreferences(next) {
-  const palette = preferenceValues.palette.includes(next.palette) ? next.palette : preferenceDefaults.palette;
-  const appearance = preferenceValues.appearance.includes(next.appearance) ? next.appearance : preferenceDefaults.appearance;
-  const languageValue = preferenceValues.language.includes(next.language) ? next.language : preferenceDefaults.language;
-  document.documentElement.dataset.palette = palette;
-  document.documentElement.dataset.appearance = appearance;
+  const preferences = readPreferences(next);
+  const {language: languageValue, ...appearance} = preferences;
+  for (const [key, value] of Object.entries(appearance)) {
+    if (document.documentElement.dataset[key] !== value) document.documentElement.dataset[key] = value;
+  }
   applyLanguage(languageValue);
-  for (const input of document.querySelectorAll('input[name="palette"], input[name="appearance"], input[name="language"]')) {
-    const checked = input.name === "palette" ? input.value === palette
-      : input.name === "appearance" ? input.value === appearance
-      : input.value === languageValue;
+  for (const input of preferenceInputs) {
+    const checked = input.value === preferences[input.name];
     input.checked = checked;
     input.closest(".theme-option")?.classList.toggle("is-selected", checked);
   }
@@ -507,23 +514,33 @@ function syncPreferenceControls() {
 }
 
 async function loadPreferences() {
+  const pending = preferenceWrite;
   try {
-    applyPreferences(await request("/api/preferences"));
+    await pending.catch(() => {});
+    if (pending !== preferenceWrite) return;
+    const preferences = await request("/api/preferences");
+    if (pending === preferenceWrite) applyPreferences(preferences);
   } catch {
-    syncPreferenceControls();
+    if (pending === preferenceWrite) syncPreferenceControls();
   }
 }
 
 async function savePreference(name, value) {
   const next = {...readPreferences(), [name]: value};
   applyPreferences(next);
-  if (!state.token) return;
+  const token = state.token;
+  if (!token) return;
   text("settings-message", tr("正在保存界面偏好…"));
+  // Persist selections in the order the user made them, including quick toggles.
+  const pending = preferenceWrite.catch(() => {}).then(() => {
+    if (token === state.token) return request("/api/preferences", next);
+  });
+  preferenceWrite = pending;
   try {
-    applyPreferences(await request("/api/preferences", next));
-    text("settings-message", tr("已保存，配色与外观会立即应用。"));
+    const saved = await pending;
+    if (saved && pending === preferenceWrite) text("settings-message", tr("界面偏好已保存。"));
   } catch (error) {
-    text("settings-message", tr("界面已切换，但保存失败：") + error.message);
+    if (pending === preferenceWrite) text("settings-message", tr("界面已切换，但保存失败：") + error.message);
   }
 }
 
@@ -1456,13 +1473,14 @@ element("recover-download").addEventListener("click", () => {
     copy: tr("恢复时会临时授权受限下载。请在系统窗口中确认。"),
   });
 });
-for (const input of document.querySelectorAll('input[name="palette"], input[name="appearance"], input[name="language"]')) {
+for (const input of preferenceInputs) {
   input.addEventListener("change", () => {
     if (input.checked) void savePreference(input.name, input.value);
   });
 }
-element("reload-interface").addEventListener("click", () => {
+element("reload-interface").addEventListener("click", async () => {
   text("settings-message", tr("正在重新加载界面…"));
+  await preferenceWrite.catch(() => {});
   window.location.reload();
 });
 document.addEventListener("visibilitychange", () => {

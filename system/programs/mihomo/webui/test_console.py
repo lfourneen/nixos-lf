@@ -426,32 +426,48 @@ class ConsoleTests(unittest.TestCase):
     def test_preferences_roundtrip_validation_and_index_injection(self):
         status, _, body = self.request("/api/preferences")
         self.assertEqual(status, 200)
-        self.assertEqual(body["result"], {"palette": "valley", "appearance": "dark", "language": "en"})
-        self.assertIn(b'<html lang="en" data-palette="valley" data-appearance="dark" data-language="en">',
+        self.assertEqual(body["result"], {
+            "palette": "valley", "appearance": "dark", "language": "en", "background": "space",
+        })
+        self.assertIn(b'<html lang="en" data-palette="valley" data-appearance="dark" '
+                      b'data-language="en" data-background="space">',
                       console.render_index(self.web.index_template, body["result"]))
+        changed = {"palette": "wuling", "appearance": "light", "language": "zh", "background": "terrain"}
+        self.assertEqual(self.request("/api/preferences", changed)[0], 401)
         _, token = self.pair()
-        changed = {"palette": "wuling", "appearance": "light", "language": "zh"}
         status, _, body = self.request("/api/preferences", changed, headers=token)
         self.assertEqual(status, 200)
         self.assertEqual(body["result"], changed)
         self.assertEqual(self.request("/api/preferences")[2]["result"], changed)
         self.assertEqual(self.request("/api/preferences", {"palette": "wuling"}, headers=token)[0], 400)
         self.assertEqual(self.request("/api/preferences", changed | {"extra": 1}, headers=token)[0], 400)
-        self.assertEqual(self.request("/api/preferences",
-                                      {"palette": "wuling", "appearance": "dark", "language": "fr"},
-                                      headers=token)[0], 400)
+        self.assertEqual(self.request("/api/preferences", changed | {"language": "fr"}, headers=token)[0], 400)
+        self.assertEqual(self.request("/api/preferences", changed | {"background": "galaxy"}, headers=token)[0], 400)
         self.assertEqual(stat.S_IMODE(self.web.preferences_path.stat().st_mode), 0o600)
         self.assertEqual(json.loads(self.web.preferences_path.read_bytes()), changed)
+        self.assertEqual(console.load_preferences(self.web.preferences_path), changed)
         page = console.render_index(self.web.index_template, changed)
         self.assertIn(b'lang="zh-CN"', page)
         self.assertIn(b'data-language="zh"', page)
         self.assertIn(b'data-palette="wuling"', page)
         self.assertIn(b'data-appearance="light"', page)
+        self.assertIn(b'data-background="terrain"', page)
 
-    def test_two_key_preferences_migrate_to_the_default_language(self):
-        self.web.preferences_path.write_text('{"palette":"wuling","appearance":"light"}')
-        self.assertEqual(console.load_preferences(self.web.preferences_path),
-                         {"palette": "wuling", "appearance": "light", "language": "en"})
+        legacy = {"palette": "valley", "appearance": "dark", "language": "en"}
+        status, _, body = self.request("/api/preferences", legacy, headers=token)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["result"], legacy | {"background": "terrain"})
+
+    def test_legacy_preferences_get_defaults_for_missing_fields(self):
+        for saved, defaults in (
+            ({"appearance": "light"}, {"language": "en", "background": "space"}),
+            ({"appearance": "dark", "language": "zh"}, {"background": "space"}),
+            ({"appearance": "light", "language": "zh", "background": "unknown"}, {"background": "space"}),
+        ):
+            with self.subTest(saved=saved):
+                saved = {"palette": "wuling", **saved}
+                self.web.preferences_path.write_text(json.dumps(saved))
+                self.assertEqual(console.load_preferences(self.web.preferences_path), saved | defaults)
 
     def test_asset_directory_follows_current_settings_until_console_changes(self):
         with tempfile.TemporaryDirectory() as directory:

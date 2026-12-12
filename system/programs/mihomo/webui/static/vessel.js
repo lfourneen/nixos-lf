@@ -23,8 +23,6 @@
     const style = getComputedStyle(root);
     const read = (variable, fallback) => style.getPropertyValue(variable).trim() || fallback;
     return {
-      contourMajor: read("--contour-major", "#375b47d9"),
-      contourMinor: read("--contour-minor", "#345143a6"),
       line: read("--orbit-line", "#375b47a6"),
       soft: read("--orbit-line-soft", "#34514355"),
       accent: read("--accent", "#fff500"),
@@ -32,179 +30,6 @@
       tick: read("--hero-muted", "#c8c8c1"),
     };
   }
-
-  function randomSeed() {
-    if (window.crypto && typeof window.crypto.getRandomValues === "function") {
-      return window.crypto.getRandomValues(new Uint32Array(1))[0];
-    }
-    return (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
-  }
-
-  function hash2(x, y, seed) {
-    let value = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ seed;
-    value = Math.imul(value ^ (value >>> 13), 1274126177);
-    return ((value ^ (value >>> 16)) >>> 0) / 4294967295;
-  }
-
-  function valueNoise(x, y, seed) {
-    const floorX = Math.floor(x);
-    const floorY = Math.floor(y);
-    const mixX = x - floorX;
-    const mixY = y - floorY;
-    const a = hash2(floorX, floorY, seed);
-    const b = hash2(floorX + 1, floorY, seed);
-    const c = hash2(floorX, floorY + 1, seed);
-    const d = hash2(floorX + 1, floorY + 1, seed);
-    const top = a + (b - a) * mixX;
-    const bottom = c + (d - c) * mixX;
-    return top + (bottom - top) * mixY;
-  }
-
-  function fbm(x, y, octaves, seed) {
-    let value = 0;
-    let amplitude = .5;
-    let frequency = 1;
-    let total = 0;
-    for (let index = 0; index < octaves; index += 1) {
-      value += (valueNoise(x * frequency, y * frequency, seed + index * 1013) * 2 - 1) * amplitude;
-      total += amplitude;
-      amplitude *= .5;
-      frequency *= 2.03;
-    }
-    return value / total;
-  }
-
-  // A fresh field on each load, like a new sheet pulled from the plotter.
-  // Several noise octaves roughen the isolines so they read as surveyed
-  // topography instead of smooth vector curves.
-  function createContourField(seed) {
-    const random = mulberry32(seed);
-    const between = (min, max) => min + (max - min) * random();
-    const noiseSeed = (seed ^ 0x9e3779b9) >>> 0;
-    const features = Array.from({length: 15}, (_, index) => ({
-      x: between(.02, 1.02),
-      y: between(.02, 1.02),
-      sx: between(.07, .22),
-      sy: between(.08, .24),
-      amp: (index % 5 === 0 ? -1 : 1) * between(.4, 1.12),
-      driftX: between(.014, .052),
-      driftY: between(.012, .046),
-      speed: between(.45, 1.35),
-      phase: between(0, Math.PI * 2),
-    }));
-    return (x, y, time) => {
-      let value = .06 * Math.sin(6.2 * x + 4.4 * y + time * 1.15)
-        + .05 * Math.cos(10.5 * y - 3.6 * x - time * .86)
-        + .035 * Math.sin(4.8 * (x - y) + time * .61);
-      for (let index = 0; index < features.length; index += 1) {
-        const feature = features[index];
-        const cx = feature.x + feature.driftX * Math.sin(time * feature.speed + feature.phase);
-        const cy = feature.y + feature.driftY * Math.cos(time * feature.speed * .81 + feature.phase * 1.7);
-        const dx = (x - cx) / feature.sx;
-        const dy = (y - cy) / feature.sy;
-        value += feature.amp * Math.exp(-.5 * (dx * dx + dy * dy));
-      }
-      value += .022 * fbm(x * 22 + 3.7, y * 22 - 1.9, 4, noiseSeed);
-      value += .015 * fbm(x * 90 + 5.3, y * 90 - 2.1, 3, noiseSeed + 223);
-      value += .007 * fbm(x * 180 - 1.9, y * 180 + 6.4, 2, noiseSeed + 311);
-      return value;
-    };
-  }
-
-  // The static terrain model is shared with the map and radar layers so
-  // rivers, buildings and contour labels all refer to the same ground.
-  const terrainSeed = randomSeed();
-  const terrainTime = 1.8;
-  const terrainField = createContourField(terrainSeed);
-  const terrainCount = window.innerWidth < 640 ? 6 : 8;
-  const terrain = {
-    seed: terrainSeed,
-    count: terrainCount,
-    heightAt(x, y) {
-      return terrainField(
-        Math.max(0, Math.min(1, x)),
-        Math.max(0, Math.min(1, y)),
-        terrainTime,
-      );
-    },
-    gradientAt(x, y) {
-      const step = .0025;
-      const dx = (this.heightAt(x + step, y) - this.heightAt(x - step, y)) / (step * 2);
-      const dy = (this.heightAt(x, y + step) - this.heightAt(x, y - step)) / (step * 2);
-      return {dx, dy, slope: Math.hypot(dx, dy)};
-    },
-    level(index, count = this.count) {
-      return -.64 + index * (1.34 / (count - 1));
-    },
-    elevation(index, count = this.count) {
-      return Math.round(240 + index / (count - 1) * 360);
-    },
-  };
-  window.MIHOMO_TERRAIN = terrain;
-
-  // One random station position per page load, shared by the range ring,
-  // the map exclusion and the animated radar overlay. The station must sit
-  // inside an inset frame and is scored against the terrain slope.
-  const radarLayout = (() => {
-    if (window.MIHOMO_RADAR) return window.MIHOMO_RADAR;
-    const stage = document.querySelector(".vessel-stage");
-    const rect = stage ? stage.getBoundingClientRect() : {width: window.innerWidth, height: window.innerHeight};
-    const width = Math.max(1, rect.width);
-    const height = Math.max(1, rect.height);
-    const scale = Math.min(1, Math.max(.85, height / 1200)) * .5;
-    const radius = Math.max(240, Math.min(680, Math.min(width, height) * .56));
-    const topOffset = 145 * scale;
-    const fixed = [".draft-title", ".draft-notes"].map((selector) => {
-      const element = document.querySelector(selector);
-      if (!element) return null;
-      const box = element.getBoundingClientRect();
-      if (box.width < 1) return null;
-      return {
-        x: box.left - (stage ? rect.left : 0),
-        y: box.top - (stage ? rect.top : 0),
-        w: box.width,
-        h: box.height,
-      };
-    }).filter(Boolean);
-    const candidates = [];
-    for (let attempt = 0; attempt < 160; attempt += 1) {
-      const band = Math.random();
-      let x;
-      let base;
-      if (band < .26) {
-        x = width * (.28 + Math.random() * .44);
-        base = height * (.86 + Math.random() * .08);
-      } else {
-        const left = Math.random() < .5;
-        x = width * (left ? .03 + Math.random() * .09 : .88 + Math.random() * .09);
-        base = height * (.24 + Math.random() * .6);
-      }
-      base = Math.max(topOffset + 24, Math.min(height - 24, base));
-      const box = {x: x - 90 * scale, y: base - topOffset, w: 180 * scale, h: topOffset};
-      if (fixed.some((item) => box.x < item.x + item.w && box.x + box.w > item.x
-        && box.y < item.y + item.h && box.y + box.h > item.y)) continue;
-      const nx = x / width;
-      const ny = base / height;
-      const {slope} = terrain.gradientAt(nx, ny);
-      const heightValue = terrain.heightAt(nx, ny);
-      let contourPenalty = Infinity;
-      for (let index = 0; index < terrainCount; index += 1) {
-        contourPenalty = Math.min(contourPenalty, Math.abs(heightValue - terrain.level(index)));
-      }
-      candidates.push({
-        x,
-        base,
-        score: slope * 5 + contourPenalty * 4
-          + Math.max(0, .12 - heightValue) * 2,
-      });
-    }
-    candidates.sort((a, b) => a.score - b.score);
-    const pick = candidates[Math.floor(Math.random() * Math.min(12, Math.max(1, candidates.length)))]
-      || {x: width * .56, base: height - 20};
-    const layout = {x: pick.x, base: pick.base, scale, radius};
-    window.MIHOMO_RADAR = layout;
-    return layout;
-  })();
 
   // The vessel is defined once from industrial primitives, then sampled as a
   // point cloud. A fixed seed keeps the same silhouette on every load.
@@ -521,154 +346,6 @@
     let stopped = false;
     let scrollOffset = window.scrollY || 0;
     let palette = readPalette();
-    const corners = [[0, 0], [1, 0], [1, 1], [0, 1]];
-    const sample = new Float64Array(4);
-    const crossings = new Float64Array(8);
-    let columns = 0;
-    let rows = 0;
-    let stride = 1;
-    let stepX = 1;
-    let stepY = 1;
-    let heights = null;
-    let contourLayer = null;
-
-    function traceContour(target, x, y, level) {
-      const top = y * stride + x;
-      const a = heights[top];
-      const b = heights[top + 1];
-      const c = heights[top + stride + 1];
-      const d = heights[top + stride];
-      const low = Math.min(a, b, c, d);
-      const high = Math.max(a, b, c, d);
-      if (level <= low || level > high) return;
-      sample[0] = a;
-      sample[1] = b;
-      sample[2] = c;
-      sample[3] = d;
-      let count = 0;
-      for (let edge = 0; edge < 4; edge += 1) {
-        const next = (edge + 1) % 4;
-        const from = sample[edge];
-        const to = sample[next];
-        if ((from >= level) === (to >= level)) continue;
-        const fraction = (level - from) / (to - from);
-        const [startX, startY] = corners[edge];
-        const [endX, endY] = corners[next];
-        crossings[count * 2] = (x + startX + (endX - startX) * fraction) * stepX;
-        crossings[count * 2 + 1] = (y + startY + (endY - startY) * fraction) * stepY;
-        count += 1;
-      }
-      if (count === 4 && ((a + b + c + d) / 4 >= level) !== (a >= level)) {
-        target.moveTo(crossings[6], crossings[7]);
-        target.lineTo(crossings[0], crossings[1]);
-        target.moveTo(crossings[2], crossings[3]);
-        target.lineTo(crossings[4], crossings[5]);
-        return;
-      }
-      for (let index = 0; index < count * 2; index += 4) {
-        target.moveTo(crossings[index], crossings[index + 1]);
-        target.lineTo(crossings[index + 2], crossings[index + 3]);
-      }
-    }
-
-    function drawContours(target, time) {
-      if (!heights || width < 1 || height < 1) return;
-      for (let y = 0; y <= rows; y += 1) {
-        const row = y / rows;
-        for (let x = 0; x <= columns; x += 1) {
-          heights[y * stride + x] = terrainField(x / columns, row, terrainTime);
-        }
-      }
-      const levels = terrainCount;
-      target.lineCap = "round";
-      target.lineJoin = "round";
-      for (let index = 0; index < levels; index += 1) {
-        const level = -.64 + index * (1.34 / (levels - 1));
-        const major = index % 4 === 0;
-        target.strokeStyle = major ? palette.contourMajor : palette.contourMinor;
-        target.beginPath();
-        for (let y = 0; y < rows; y += 1) {
-          for (let x = 0; x < columns; x += 1) {
-            traceContour(target, x, y, level);
-          }
-        }
-        if (major) {
-          target.save();
-          target.globalAlpha = .22;
-          target.lineWidth = 3.8;
-          target.stroke();
-          target.restore();
-        }
-        target.lineWidth = major ? 1.5 : .9;
-        target.stroke();
-      }
-      target.globalAlpha = 1;
-      target.lineCap = "butt";
-    }
-
-    function drawContourNumbers(target) {
-      window.MIHOMO_CONTOUR_LABELS = [];
-      const random = mulberry32(terrainSeed ^ 0xa5a5a5a5);
-      const placed = [];
-      const targetCount = width < 700 ? 3 : 5;
-      target.save();
-      target.font = '9px "IBM Plex Mono", ui-monospace, monospace';
-      target.textAlign = "center";
-      target.textBaseline = "middle";
-      for (let attempt = 0; attempt < 90 && placed.length < targetCount; attempt += 1) {
-        const levelIndex = 1 + Math.floor(random() * (terrainCount - 1));
-        const level = terrain.level(levelIndex);
-        const xNorm = .06 + random() * .88;
-        let previousY = .08;
-        let previousHeight = terrain.heightAt(xNorm, previousY);
-        let crossing = null;
-        for (let y = .1; y <= .92; y += .02) {
-          const value = terrain.heightAt(xNorm, y);
-          if ((previousHeight - level) * (value - level) <= 0 && previousHeight !== value) {
-            const fraction = (level - previousHeight) / (value - previousHeight);
-            crossing = {x: xNorm, y: previousY + (y - previousY) * fraction};
-            break;
-          }
-          previousY = y;
-          previousHeight = value;
-        }
-        if (!crossing) continue;
-        const x = crossing.x * width;
-        const y = crossing.y * height;
-        if (placed.some((point) => Math.hypot(point.x - x, point.y - y) < 70)) continue;
-        const gradient = terrain.gradientAt(crossing.x, crossing.y);
-        let angle = Math.atan2(gradient.dx, -gradient.dy);
-        if (angle > Math.PI / 2) angle -= Math.PI;
-        if (angle < -Math.PI / 2) angle += Math.PI;
-        const text = String(terrain.elevation(levelIndex));
-        const textWidth = target.measureText(text).width + 8;
-        target.save();
-        target.translate(x, y);
-        target.rotate(angle);
-        target.globalCompositeOperation = "destination-out";
-        target.fillRect(-textWidth / 2 - 2, -6, textWidth + 4, 12);
-        target.globalCompositeOperation = "source-over";
-        target.fillStyle = levelIndex % 4 === 0 ? palette.contourMajor : palette.contourMinor;
-        target.fillText(text, 0, 1);
-        target.restore();
-        placed.push({x, y});
-        window.MIHOMO_CONTOUR_LABELS.push({x: x - textWidth / 2, y: y - 7, w: textWidth, h: 14});
-      }
-      target.restore();
-    }
-
-    function buildContourLayer() {
-      if (!heights || width < 1 || height < 1) return null;
-      const layer = document.createElement("canvas");
-      layer.width = canvas.width;
-      layer.height = canvas.height;
-      const target = layer.getContext("2d");
-      if (!target) return null;
-      target.setTransform(ratio, 0, 0, ratio, 0, 0);
-      drawContours(target, terrainTime);
-      drawContourNumbers(target);
-      return layer;
-    }
 
     function measure() {
       const rect = stage.getBoundingClientRect();
@@ -678,14 +355,6 @@
       ratio = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = Math.ceil(width * ratio);
       canvas.height = Math.ceil(height * ratio);
-      const cell = width < 640 ? 9 : 8;
-      columns = Math.max(8, Math.ceil(width / cell));
-      rows = Math.max(8, Math.ceil(height / cell));
-      stride = columns + 1;
-      stepX = width / columns;
-      stepY = height / rows;
-      heights = new Float32Array(stride * (rows + 1));
-      contourLayer = buildContourLayer();
       if (reduced.matches) draw(performance.now());
     }
 
@@ -706,21 +375,18 @@
       context.clearRect(0, 0, width, height);
       context.globalAlpha = 1;
 
-      // The contour sheet is generated once per load and stays put.
-      if (contourLayer) context.drawImage(contourLayer, 0, 0, width, height);
-
-      // Range ring for the radar station. It sits below the map layer so
-      // buildings and labels mask the dashes instead of being crossed by them.
-      context.save();
-      context.globalAlpha = .6;
-      context.strokeStyle = accent;
-      context.lineWidth = 1.4;
-      context.setLineDash([4, 10]);
-      context.beginPath();
-      context.arc(radarLayout.x, radarLayout.base - 98 * radarLayout.scale, radarLayout.radius, 0, TAU);
-      context.stroke();
-      context.setLineDash([]);
-      context.restore();
+      const radar = window.MIHOMO_RADAR;
+      if (radar) {
+        context.save();
+        context.globalAlpha = .55;
+        context.strokeStyle = accent;
+        context.lineWidth = 1.3;
+        context.setLineDash([4, 10]);
+        context.beginPath();
+        context.arc(radar.beamX, radar.beamY, radar.radius, 0, TAU);
+        context.stroke();
+        context.restore();
+      }
 
       // Broken orbital arcs, drawn as drafting construction circles.
       context.strokeStyle = line;
@@ -775,18 +441,7 @@
       context.lineTo(cx + Math.cos(datum) * (base + unit * .062), cy + Math.sin(datum) * (base + unit * .062));
       context.stroke();
 
-      // Sparse orbital dust and two long datum lines.
-      context.globalAlpha = .30;
-      context.strokeStyle = soft;
-      context.setLineDash([2, 11]);
-      context.beginPath();
-      context.moveTo(cx - base * 1.25, cy);
-      context.lineTo(cx + base * 1.25, cy);
-      context.moveTo(cx, cy - base * 1.25);
-      context.lineTo(cx, cy + base * 1.25);
-      context.stroke();
-      context.setLineDash([]);
-
+      // Sparse orbital dust.
       for (let index = 0; index < 46; index += 1) {
         const angle = spin * 1.7 + index * 2.399;
         const radius = base * (1.03 + (index % 7) * .045);
@@ -838,7 +493,6 @@
     }
     new MutationObserver(() => {
       palette = readPalette();
-      contourLayer = buildContourLayer();
       if (reduced.matches) draw(performance.now());
     }).observe(root, {attributes: true, attributeFilter: ["data-palette", "data-appearance"]});
     reduced.addEventListener("change", () => {

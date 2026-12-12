@@ -46,13 +46,20 @@ SECRET = re.compile(r"[a-zA-Z0-9_-]{32,48}\Z")
 PALETTES = ("valley", "wuling")
 APPEARANCES = ("light", "dark")
 LANGUAGES = ("zh", "en")
-DEFAULT_PREFERENCES = {"palette": "valley", "appearance": "dark", "language": "en"}
+BACKGROUNDS = ("terrain", "space")
+DEFAULT_PREFERENCES = {"palette": "valley", "appearance": "dark", "language": "en", "background": "space"}
 CURRENT_SETTINGS = Path("/etc/mihomo-console/settings.json")
 
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/console.css": ("console.css", "text/css; charset=utf-8"),
     "/console.js": ("console.js", "text/javascript; charset=utf-8"),
+    "/terrain.js": ("terrain.js", "text/javascript; charset=utf-8"),
+    "/space.js": ("space.js", "text/javascript; charset=utf-8"),
+    "/space-render.js": ("space-render.js", "text/javascript; charset=utf-8"),
+    "/space-planets.js": ("space-planets.js", "text/javascript; charset=utf-8"),
+    "/space-clouds.js": ("space-clouds.js", "text/javascript; charset=utf-8"),
+    "/space-remnants.js": ("space-remnants.js", "text/javascript; charset=utf-8"),
     "/vessel.js": ("vessel.js", "text/javascript; charset=utf-8"),
     "/sketches.js": ("sketches.js", "text/javascript; charset=utf-8"),
     "/radar.js": ("radar.js", "text/javascript; charset=utf-8"),
@@ -71,10 +78,12 @@ def render_index(template, preferences):
     if marker not in template:
         return template
     language = preferences.get("language", DEFAULT_PREFERENCES["language"])
+    appearance = preferences["appearance"]
+    background = preferences.get("background", DEFAULT_PREFERENCES["background"])
     tag = (f'<html lang="{"en" if language == "en" else "zh-CN"}"'
            f' data-palette="{preferences["palette"]}"'
-           f' data-appearance="{preferences["appearance"]}"'
-           f' data-language="{language}">').encode()
+           f' data-appearance="{appearance}"'
+           f' data-language="{language}" data-background="{background}">').encode()
     return template.replace(marker, tag, 1)
 
 
@@ -590,6 +599,10 @@ class LocalHTTP(LimitedThreads, HTTPServer):
     allow_reuse_address = False
     timeout = 0.5
 
+    def __init__(self, *args, **kwargs):
+        self.preferences_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
+
 
 class PairSocket(LimitedThreads, socketserver.UnixStreamServer):
     daemon_threads = False
@@ -729,24 +742,23 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/preferences":
                 self.verify_token()
                 data = self.post_data()
-                if (data.keys() != {"palette", "appearance", "language"}
+                if (not {"palette", "appearance", "language"} <= data.keys() <= DEFAULT_PREFERENCES.keys()
                         or data.get("palette") not in PALETTES
                         or data.get("appearance") not in APPEARANCES
-                        or data.get("language") not in LANGUAGES):
+                        or data.get("language") not in LANGUAGES
+                        or ("background" in data and data["background"] not in BACKGROUNDS)):
                     raise RequestError("invalid-request")
-                result = {
-                    "palette": data["palette"],
-                    "appearance": data["appearance"],
-                    "language": data["language"],
-                }
                 if self.server.preferences_path is None:
                     raise RequestError("preferences-unavailable", 500)
                 self.verify_session()
-                try:
-                    save_preferences(self.server.preferences_path, result)
-                except OSError as error:
-                    raise RequestError("preferences-unavailable", 500) from error
-                self.server.preferences = result
+                with self.server.preferences_lock:
+                    result = dict(data)
+                    result.setdefault("background", self.server.preferences["background"])
+                    try:
+                        save_preferences(self.server.preferences_path, result)
+                    except OSError as error:
+                        raise RequestError("preferences-unavailable", 500) from error
+                    self.server.preferences = result
             elif self.path == "/api/action":
                 self.verify_token()
                 data = self.post_data()
@@ -868,10 +880,12 @@ def load_preferences(path):
             or value.get("appearance") not in APPEARANCES):
         return dict(DEFAULT_PREFERENCES)
     language = value.get("language")
+    background = value.get("background")
     return {
         "palette": value["palette"],
         "appearance": value["appearance"],
         "language": language if language in LANGUAGES else DEFAULT_PREFERENCES["language"],
+        "background": background if background in BACKGROUNDS else DEFAULT_PREFERENCES["background"],
     }
 
 
