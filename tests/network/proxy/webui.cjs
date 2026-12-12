@@ -21,7 +21,7 @@ async function check(browser, {fixed, language, width}) {
   await page.addInitScript(() => {
     localStorage.setItem("mihomo-ui-session", JSON.stringify({token: "x".repeat(40), expiresAt: Date.now() + 60000}));
   });
-  let hold = null;
+  let hold = null, single = null;
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     assert.equal(url.origin, "http://console.invalid");
@@ -39,7 +39,7 @@ async function check(browser, {fixed, language, width}) {
       const body = route.request().postDataJSON();
       calls.push(body);
       if (hold) await hold;
-      result = body.direction === "upload" && (body.id === ids[0] || body.name === "Aurora")
+      result = single ? single[body.direction] : body.direction === "upload" && (body.id === ids[0] || body.name === "Aurora")
         ? {status: "timeout"} : {status: "ok", mbps: 16.75, setup_ms: 34};
     }
     await route.fulfill({json: {ok: true, result}}).catch(() => {});
@@ -79,6 +79,19 @@ async function check(browser, {fixed, language, width}) {
       await page.locator("#node-group").selectOption("");
       assert.match(await page.locator("#node-list .data-row").nth(2).innerText(), /16\.75 Mbps/);
     }
+    single = {download: {status: "timeout"}, upload: {status: "failed", reason: "tls"}};
+    await speed.click();
+    await page.waitForFunction(() => /TLS/.test(document.querySelector("#notice").textContent));
+    assert.match(await page.locator("#notice").innerText(), cn ? /下载 · 超时\s+上传 · TLS 握手失败/ : /Download · Timed out\s+Upload · TLS handshake failed/);
+    assert.doesNotMatch(await first.innerText(), /Mbps/);
+    single = {download: {status: "ok", reason: "budget", bytes: 262144, mbps: 0.46, setup_ms: 123},
+      upload: {status: "failed", reason: "rate-limit"}};
+    await speed.click();
+    await page.waitForFunction(() => /256 KiB/.test(document.querySelector("#notice").textContent));
+    assert.match(await first.innerText(), /0\.46 Mbps/);
+    assert.match(await first.innerText(), cn ? /短样本 256 KiB/ : /Short sample 256 KiB/);
+    assert.match(await first.innerText(), cn ? /限流/ : /rate limit/);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     let release;
     hold = new Promise((resolve) => { release = resolve; });
     await speed.click();
@@ -89,8 +102,8 @@ async function check(browser, {fixed, language, width}) {
     release();
     await page.waitForSelector("#speed-progress", {state: "hidden"});
     assert.match(await first.innerText(), cn ? /已取消/ : /Cancelled/);
-    assert.equal(calls.length, 7);
-    assert.equal(calls[6].sample, "single");
+    assert.equal(calls.length, 11);
+    assert(calls.slice(6).every(call => call.sample === "single"));
     status.speed_binding = ids[2];
     await page.locator("#reload").click();
     await page.waitForFunction(() => !document.querySelector(".speed-values strong"));

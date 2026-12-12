@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -93,5 +94,101 @@ func TestSpeedTransfer(t *testing.T) {
 	}
 	if result := speedTransfer(context.Background(), "upload", "other", config, dial); result.Status != "failed" {
 		t.Fatal(result)
+	}
+}
+
+// Exercise both phases using a local TLS endpoint. Neither slow links nor
+// retries may change the payload cap or put partial bytes in a rate.
+func TestSingleSpeed(t *testing.T) {
+	for _, scenario := range []string{"full", "slow", "stalled", "truncated", "invalid", "limited", "denied", "cancelled", "reconnect"} {
+		for _, direction := range []string{"download", "upload"} {
+			t.Run(scenario+"/"+direction, func(t *testing.T) {
+				size := int64(4 << 20)
+				if direction == "upload" {
+					size /= 2
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				var calls, dials atomic.Int32
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					i := calls.Add(1)
+					want := size / 16
+					if i == 2 {
+						want = size - want
+					}
+					if i > 2 || r.Host != speedHost {
+						t.Error("unexpected request", i)
+					}
+					if direction == "download" {
+						if r.Method != "GET" || r.URL.RequestURI() != "/__down?bytes="+strconv.FormatInt(want, 10) {
+							t.Error("incorrect download size", r.URL)
+						}
+					} else if n, err := io.Copy(io.Discard, r.Body); err != nil || n != want || r.ContentLength != want || r.Method != "POST" || r.URL.Path != "/__up" {
+						t.Error("incorrect upload size", n, err)
+					}
+					if scenario == "slow" {
+						time.Sleep(230 * time.Millisecond)
+					}
+					if i == 2 {
+						switch scenario {
+						case "stalled":
+							<-r.Context().Done()
+							return
+						case "cancelled":
+							cancel()
+							return
+						case "truncated":
+							w.Header().Set("Content-Length", "1000")
+							w.Write([]byte("short"))
+							return
+						case "invalid":
+							w.Header().Set("Content-Encoding", "gzip")
+						case "limited":
+							w.WriteHeader(429)
+							return
+						case "denied":
+							w.WriteHeader(403)
+							return
+						}
+					}
+					if direction == "download" {
+						w.Write(make([]byte, want))
+					} else {
+						w.WriteHeader(204)
+					}
+				}))
+				defer server.Close()
+				roots := x509.NewCertPool()
+				roots.AddCert(server.Certificate())
+				config := &tls.Config{RootCAs: roots, ServerName: "example.com"}
+				dial := func(ctx context.Context) (net.Conn, error) {
+					if dials.Add(1) == 1 && scenario == "reconnect" {
+						return nil, io.EOF
+					}
+					return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+				}
+				result := speedTransfer(ctx, direction, "single", config, dial)
+				status, reason, n, requests := "ok", "", size, int32(2)
+				switch scenario {
+				case "slow":
+					reason, n, requests = "budget", size/16, 1
+				case "truncated":
+					reason, n = "interrupted", size/16
+				case "stalled":
+					reason, n = "timeout", size/16
+				case "cancelled":
+					status, n = "cancelled", 0
+				case "invalid", "limited", "denied":
+					status, n = "failed", 0
+					reason = map[string]string{"invalid": "invalid", "limited": "rate-limit", "denied": "forbidden"}[scenario]
+				}
+				if result.Status != status || result.Reason != reason || result.Bytes != n || calls.Load() != requests {
+					t.Fatalf("got %+v over %d requests", result, calls.Load())
+				}
+				if scenario == "full" && dials.Load() != 1 {
+					t.Error("did not reuse the verified connection")
+				}
+			})
+		}
 	}
 }

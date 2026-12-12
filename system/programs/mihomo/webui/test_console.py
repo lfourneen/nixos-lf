@@ -340,6 +340,25 @@ class ConsoleTests(unittest.TestCase):
             with self.assertRaises(console.RequestError):
                 console.speed_result(sample | change, args)
 
+    def test_speed_preserves_only_complete_short_samples_and_known_reasons(self):
+        args = dict(sample="single", direction="download")
+        for reason in ("connect", "tls", "rate-limit", "forbidden", "http", "interrupted", "invalid"):
+            failure = dict(status="failed", reason=reason)
+            self.assertEqual(console.speed_result(failure | dict(secret=SECRET_URL), args), failure)
+        self.assertEqual(console.speed_result(dict(status="failed", reason=SECRET_URL), args), {"status": "failed"})
+        sample = dict(status="ok", bytes=256 << 10, setup_ms=12, elapsed_ms=1000, reason="budget")
+        for direction, amount in (("download", 256), ("upload", 128)):
+            for reason in ("budget", "timeout", "interrupted"):
+                result = console.speed_result(sample | dict(bytes=amount << 10, reason=reason),
+                                              args | dict(direction=direction))
+                self.assertAlmostEqual(result["mbps"], amount * 1024 * 8 / 1e6)
+                self.assertEqual(result["reason"], reason)
+        for change in (dict(bytes=1), dict(bytes=4 << 20), dict(reason=None), dict(reason="tls"), dict(reason=SECRET_URL)):
+            with self.assertRaises(console.RequestError):
+                console.speed_result(sample | change, args)
+        with self.assertRaises(console.RequestError):
+            console.speed_result(sample, args | dict(sample="batch"))
+
     def test_group_delay_uses_one_managed_request_and_reports_missing_results(self):
         _, token = self.pair()
         group = "测试 / 规则组"

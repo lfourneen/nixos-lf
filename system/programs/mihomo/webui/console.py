@@ -429,17 +429,29 @@ def speed_binding(settings):
 def speed_result(value, args):
     if isinstance(value, dict):
         status = value.get("status")
+        reason = value.get("reason")
         if status in ("failed", "cancelled", "timeout"):
-            return {"status": status}
+            result = {"status": status}
+            if status == "failed" and reason in ("connect", "tls", "http", "rate-limit", "forbidden",
+                                                 "interrupted", "invalid", "unsupported"):
+                result["reason"] = reason
+            return result
         size = (4 if args["sample"] == "single" else 1) << 20
         if args["direction"] == "upload":
             size //= 2
         elapsed, setup = value.get("elapsed_ms"), value.get("setup_ms")
-        if (status == "ok" and value.get("bytes") == size
+        # Accept only an entire test or its separately verified first request.
+        short = args["sample"] == "single" and reason in ("budget", "timeout", "interrupted")
+        if short:
+            size //= 16
+        if (status == "ok" and (short or reason is None) and type(value.get("bytes")) is int and value["bytes"] == size
                 and all(type(n) in (int, float) and 0 <= n <= 22000 and math.isfinite(n)
                         for n in (elapsed, setup)) and elapsed > 0):
-            return {"status": "ok", "bytes": size, "setup_ms": round(setup, 1),
-                    "elapsed_ms": elapsed, "mbps": size * 8 / (elapsed * 1000)}
+            result = {"status": "ok", "bytes": size, "setup_ms": round(setup, 1),
+                      "elapsed_ms": elapsed, "mbps": size * 8 / (elapsed * 1000)}
+            if short:
+                result["reason"] = reason
+            return result
     raise RequestError("invalid-backend-response", 502)
 
 

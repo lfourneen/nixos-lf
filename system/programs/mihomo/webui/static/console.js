@@ -288,12 +288,25 @@ const english = {
   "失败": "Failed",
   "已取消": "Cancelled",
   "建连 {ms} ms": "Setup {ms} ms",
+  "连接失败": "Connection failed",
+  "TLS 握手失败": "TLS handshake failed",
+  "测速站拒绝访问": "Test site denied access",
+  "测速站限流": "Test site rate limit",
+  "测速站响应异常": "Unexpected HTTP status",
+  "样本无效": "Invalid sample",
+  "传输中断": "Transfer interrupted",
+  "节点不支持测速": "Unsupported node",
+  "测速服务不可用": "Test service unavailable",
+  "时间预算有限": "Time budget reached",
+  "短样本 {kib} KiB · {reason}": "Short sample {kib} KiB · {reason}",
+  "下载 · {down}　上传 · {up}": "Download · {down}   Upload · {up}",
+  "成功": "Succeeded",
   "测量全部 {count} 个节点": "Test all {count} nodes",
   "依次测下载和上传，最多传输 {mib} MiB 有效数据，另有协议开销。speed.cloudflare.com 可见各节点的出口 IP。短样本仅供估算。": "Each node downloads and then uploads. Up to {mib} MiB of payload, plus protocol overhead. speed.cloudflare.com can see each exit IP. Short samples give estimates.",
   "{index}/{count} · {name} · {direction}": "{index}/{count} · {name} · {direction}",
   "测速结束，{done}/{count} 个方向成功。": "Speed test complete. {done} of {count} transfers succeeded.",
   "已取消测速，保留已完成的数据。": "Test cancelled. Completed results are preserved.",
-  "上下行速率为短样本估计值。单节点共 6 MiB，测速站可见出口 IP。": "Rates are short-sample estimates. A single test uses 6 MiB and exposes the exit IP to the test site.",
+  "上下行速率为短样本估计值。单节点最多 6 MiB，测速站可见出口 IP。": "Rates are short-sample estimates. A single test uses up to 6 MiB and exposes the exit IP to the test site.",
   "正在测量「{group}」的节点延迟。": "Measuring node latency in {group}.",
   "「{group}」延迟测试完成，{count}/{total} 个节点返回延迟。": "Latency tests in {group} finished. {count} of {total} nodes returned a result.",
   "使用出口": "Use egress",
@@ -1082,7 +1095,7 @@ function renderNodes() {
     ? (source ? tr("订阅 {source} · ", {source}) : "") + tr("仅显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请到“订阅”页切换。")
       + tr("可先测速，再选择要应用的出口。")
     : tr("在规则组内切换节点、测速或测延迟。"));
-  element("nodes-description").append(" " + tr("上下行速率为短样本估计值。单节点共 6 MiB，测速站可见出口 IP。"));
+  element("nodes-description").append(" " + tr("上下行速率为短样本估计值。单节点最多 6 MiB，测速站可见出口 IP。"));
   hidden("node-group-wrapper", fixed);
   const group = selectedNodeGroup();
   const targets = speedTargets();
@@ -1336,7 +1349,19 @@ async function change(action, args, message, confirmation = null) {
 }
 
 const directions = ["download", "upload"];
-const speedLabels = {queued: "排队中", running: "进行中", failed: "失败", timeout: "超时", cancelled: "已取消"};
+const speedLabels = {
+  queued: "排队中", running: "进行中", failed: "失败", timeout: "超时", cancelled: "已取消", ok: "成功",
+  budget: "时间预算有限", connect: "连接失败", tls: "TLS 握手失败", forbidden: "测速站拒绝访问",
+  "rate-limit": "测速站限流", http: "测速站响应异常", invalid: "样本无效", interrupted: "传输中断",
+  unsupported: "节点不支持测速", service: "测速服务不可用",
+};
+
+function speedSummary(result) {
+  if (!result) return tr("未测");
+  const reason = tr(speedLabels[result.reason] || speedLabels[result.status]);
+  return result.status === "ok" && result.reason
+    ? tr("短样本 {kib} KiB · {reason}", {kib: result.bytes / 1024, reason}) : reason;
+}
 
 function speedTargets() {
   const status = state.status;
@@ -1357,8 +1382,9 @@ function renderRates(key) {
     if (result?.status === "ok") {
       const value = result.mbps < 0.01 ? "<0.01" : result.mbps.toFixed(2);
       column.append(make("strong", "", value + " Mbps"), make("small", "", tr("建连 {ms} ms", {ms: result.setup_ms})));
+      if (result.reason) column.append(make("small", "", speedSummary(result)));
     } else {
-      column.append(tr(result ? speedLabels[result.status] : "未测"));
+      column.append(speedSummary(result));
     }
     row.append(column);
   }
@@ -1439,7 +1465,7 @@ async function measureSpeed(key = null) {
             void refresh({foreground: false});
             return;
           }
-          value = {status: error.code === "backend-timeout" ? "timeout" : "failed"};
+          value = error.code === "backend-timeout" ? {status: "timeout"} : {status: "failed", reason: "service"};
         }
         if (state.speedJob !== job) return;
         entry[direction] = value;
@@ -1448,7 +1474,14 @@ async function measureSpeed(key = null) {
         renderRates(id);
       }
     }
-    notice("测速结束，{done}/{count} 个方向成功。", done ? "" : "error", {done, count: count * 2});
+    const single = state.speeds.get(key);
+    if (single && (done < 2 || single.download.reason || single.upload.reason)) {
+      notice("下载 · {down}　上传 · {up}", done ? "" : "error", {
+        down: speedSummary(single.download), up: speedSummary(single.upload),
+      });
+    } else {
+      notice("测速结束，{done}/{count} 个方向成功。", done ? "" : "error", {done, count: count * 2});
+    }
   } finally {
     if (state.speedJob === job) state.speedJob = null;
     renderNodes();
