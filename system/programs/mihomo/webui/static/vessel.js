@@ -42,6 +42,17 @@
     const random = mulberry32(seeds[kind] || seeds.proxy);
     const points = [];
     const lines = [];
+    // Wire the same hull sections sampled by the particles. Drawing the
+    // rails in one pass keeps their weight consistent as the ship turns.
+    function edges(x0, x1, cy, cz, w0, w1, h0, h1) {
+      const corners = [[1, 1], [1, -1], [-1, -1], [-1, 1]];
+      for (let i = 0; i < 4; i++) {
+        const [a, b] = corners[i], [c, d] = corners[(i + 1) % 4];
+        const near = [x0, cy + a*h0, cz + b*w0];
+        const far = [x1, cy + a*h1, cz + b*w1];
+        lines.push([...near, ...far], [...near, x0, cy + c*h0, cz + d*w0], [...far, x1, cy + c*h1, cz + d*w1]);
+      }
+    }
     const grain = .0055;
     const jitter = () => (random() * 2 - 1) * grain;
 
@@ -61,6 +72,7 @@
     }
 
     function box(cx, cy, cz, hx, hy, hz, count, kind = 0) {
+      if (hx > .15) edges(cx - hx, cx + hx, cy, cz, hz, hz, hy, hy);
       const weights = [hy * hz, hy * hz, hx * hz, hx * hz, hx * hy, hx * hy];
       for (let index = 0; index < count; index += 1) {
         const face = pick(weights);
@@ -76,6 +88,7 @@
     }
 
     function taperX(x0, x1, hw0, hw1, hh0, hh1, count, cy = 0, cz = 0, kind = 0) {
+      edges(x0, x1, cy, cz, hw0, hw1, hh0, hh1);
       for (let index = 0; index < count; index += 1) {
         const t = random();
         const x = x0 + (x1 - x0) * t;
@@ -562,15 +575,16 @@
       const time = reduced.matches ? .6 : now * .001;
       appear = Math.min(1, appear + (reduced.matches ? 1 : .08));
       const fade = appear;
-      const hull = palette.hull;
+      const space = root.dataset.background === "space";
+      const hull = space ? "#bce8ff" : palette.hull;
       const accent = palette.accent;
-      const tick = palette.tick;
+      const tick = space ? "#9edaff" : palette.tick;
       const yaw = reduced.matches ? .58 : phase + time * .072;
       const pitch = .17 + Math.sin(time * .19) * .035
         + (vesselMode === "direct" ? .26 : vesselMode === "blocked" ? .04 : 0);
       const roll = -.055 + Math.sin(time * .13) * .025;
-      const cy = height * .52 + Math.sin(time * .37) * 1.4;
-      const cx = width * .55;
+      const cy = height * (space && width > 550 ? .56 : .52) + Math.sin(time * .37) * 1.4;
+      const cx = width * (space ? .505 : .55);
       const scale = Math.min(width / 7.0, height / 2.35) * (vessel.scale || 1);
       const focal = 9;
       const cY = Math.cos(yaw);
@@ -626,6 +640,7 @@
       context.globalCompositeOperation = "lighter";
       context.fillStyle = hull;
       const points = vessel.points;
+      const pointScale = space ? Math.min(1, .42 + width / 1300) : 1;
       for (let index = 0; index < points.length; index += 1) {
         const point = points[index];
         if (point.kind !== 0) continue;
@@ -640,8 +655,8 @@
         const sx = cx + x3 * scale * perspective;
         const sy = cy - y3 * scale * perspective;
         if (sx < -12 || sx > width + 12 || sy < -12 || sy > height + 12) continue;
-        const size = .65 + depth * 1.05;
-        context.globalAlpha = (.07 + Math.pow(depth, 1.65) * .50) * fade;
+        const size = space ? (.83 + depth * 1.15) * pointScale : .65 + depth * 1.05;
+        context.globalAlpha = (space ? .16 + depth ** 1.45 * .70 : .07 + depth ** 1.65 * .50) * fade;
         context.fillRect(sx, sy, size, size);
       }
 
@@ -659,16 +674,17 @@
         const sx = cx + x3 * scale * perspective;
         const sy = cy - y3 * scale * perspective;
         if (sx < -8 || sx > width + 8 || sy < -8 || sy > height + 8) continue;
-        context.globalAlpha = .55 * fade;
+        context.globalAlpha = (space ? .94 : .55) * fade;
         context.fillRect(sx - .6, sy - .6, 1.8, 1.8);
-        context.globalAlpha = .16 * fade;
+        context.globalAlpha = (space ? .28 : .16) * fade;
         context.fillRect(sx - 2.2, sy - 2.2, 5, 5);
       }
 
       // A few structural lines make the cloud read as a built object.
       context.strokeStyle = hull;
-      context.lineWidth = .65;
-      context.globalAlpha = .13 * fade;
+      context.lineWidth = space ? .95 : .65;
+      context.globalAlpha = (space ? .58 : .13) * fade;
+      context.beginPath();
       for (const line of vessel.lines) {
         const ax = line[0] * cY + line[2] * sY;
         const az = -line[0] * sY + line[2] * cY;
@@ -680,11 +696,10 @@
         const bz2 = line[4] * sP + bz * cP;
         const ap = focal / (focal + az2);
         const bp = focal / (focal + bz2);
-        context.beginPath();
         context.moveTo(cx + (ax * cR - ay * sR) * scale * ap, cy - (ax * sR + ay * cR) * scale * ap);
         context.lineTo(cx + (bx * cR - by * sR) * scale * bp, cy - (bx * sR + by * cR) * scale * bp);
-        context.stroke();
       }
+      context.stroke();
       context.globalAlpha = 1;
       context.globalCompositeOperation = "source-over";
 
@@ -742,7 +757,7 @@
     new MutationObserver(() => {
       palette = readPalette();
       if (reduced.matches) draw(performance.now());
-    }).observe(root, {attributes: true, attributeFilter: ["data-palette", "data-appearance"]});
+    }).observe(root, {attributes: true, attributeFilter: ["data-palette", "data-appearance", "data-background"]});
     reduced.addEventListener("change", () => {
       if (reduced.matches) {
         stop();

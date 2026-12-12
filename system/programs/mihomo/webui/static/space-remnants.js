@@ -24,7 +24,7 @@ function gasDensity(seed) {
     const radius = lerp(INNER_DISK, OUTER_DISK, row / (DISK_ROWS - 1));
     const distance = radius / INNER_DISK;
     const phase = 3.4 * Math.log(distance);
-    omega[row] = .91 / (TAU * distance ** 1.5);
+    omega[row] = 1.365 / (TAU * distance ** 1.5);
     for (let col = 0; col < DISK_STEPS; col += 1) {
       const angle = col / DISK_STEPS * TAU + phase;
       const x = Math.cos(angle);

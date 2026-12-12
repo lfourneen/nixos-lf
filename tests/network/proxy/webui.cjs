@@ -11,6 +11,50 @@ const leaves = nodes.map(({name, type, delay}) => ({name, type, delay}));
 const groups = [{name: "lf-remote", selected: "Gemini", members: [...leaves.slice(0, 2), {name: "DIRECT", type: "Direct"}]}];
 const index = fs.readFileSync(path.join(assets, "index.html"), "utf8");
 
+async function checkOverview(page, fixed) {
+  await page.locator('nav a[href="#overview"]').click();
+  await page.waitForSelector("#view-overview");
+  await page.evaluate(light => {
+    Object.assign(document.documentElement.dataset, {
+      background: "space", appearance: light ? "light" : "dark", palette: light ? "wuling" : "valley",
+    });
+    document.querySelector("#overview-source-active").textContent = "Primary-".repeat(8);
+    document.querySelector("#source-rollback").hidden = false;
+  }, fixed);
+  await page.waitForSelector("#space-open");
+  assert.deepEqual(await page.locator(".session-area > *").evaluateAll(items =>
+    items.map(item => item.id || item.className)), ["space-open", "reload", "session-pill"]);
+  await page.waitForFunction(() => {
+    const cards = document.querySelectorAll(".card-draft");
+    return cards.length === 2 && [...cards].every(canvas => canvas.width >= 2 * canvas.getBoundingClientRect().width);
+  });
+  const result = await page.evaluate(() => {
+    const panels = [...document.querySelectorAll(".panel[data-draft]")];
+    const cards = panels.map(panel => {
+      const art = panel.querySelector(".card-draft"), area = art.getBoundingClientRect();
+      const labels = [...panel.querySelectorAll("h2,dt,dd,a,p:not([hidden])")];
+      const {data} = art.getContext("2d").getImageData(0, 0, art.width, art.height);
+      // Long source names add vertical padding. Measure the drawing plane
+      // alone and reject both missing outlines and large painted faces.
+      const scale = Math.min(art.width / 260, art.height / 240);
+      const pixels = 260 * 240 * scale * scale;
+      let visible = 0, opaque = 0;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] > 60) visible++;
+        if (data[i] > 200) opaque++;
+      }
+      return area.width > 90 && visible > pixels * .09 && visible < pixels * .34 && opaque < pixels * .12 &&
+        labels.every(label => label.getBoundingClientRect().right <= area.left + 1);
+    });
+    const ship = document.querySelector(".hero-vessel").getBoundingClientRect();
+    const title = document.querySelector("#mode-title").getBoundingClientRect();
+    return {cards, fullWidth: ship.width >= document.querySelector(".hero-main").clientWidth - 1,
+      behindTitle: ship.top <= title.top && ship.bottom >= title.bottom,
+      fits: document.documentElement.scrollWidth <= innerWidth};
+  });
+  assert.deepEqual(result, {cards: [true, true], fullWidth: true, behindTitle: true, fits: true});
+}
+
 async function check(browser, {fixed, language, width}) {
   const page = await browser.newPage({viewport: {width, height: 900}, reducedMotion: "reduce"});
   page.setDefaultTimeout(8500);
@@ -19,6 +63,7 @@ async function check(browser, {fixed, language, width}) {
   const status = {mode: "proxy", ready: true, routing_applied: fixed ? "proxy-only" : "rules",
     routing_epoch: 1, speed_binding: ids[0], egress_requested: fixed ? ids[1] : null};
   await page.addInitScript(() => {
+    sessionStorage.setItem("mihomo-space-scenes", JSON.stringify({remaining: ["saturn"]}));
     localStorage.setItem("mihomo-ui-session", JSON.stringify({token: "x".repeat(40), expiresAt: Date.now() + 60000}));
   });
   let hold = null, single = null;
@@ -107,6 +152,7 @@ async function check(browser, {fixed, language, width}) {
     status.speed_binding = ids[2];
     await page.locator("#reload").click();
     await page.waitForFunction(() => !document.querySelector(".speed-values strong"));
+    await checkOverview(page, fixed);
     assert.deepEqual(errors, []);
     console.log(language, width, status.routing_applied, "passed");
   } finally {

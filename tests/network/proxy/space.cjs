@@ -70,20 +70,35 @@ async function occlusion(page) {
       const view = {x: w / 2, y: h / 2, unit: 195, ratio: 1, roll: 0, sinPitch: .07};
       renderer.draw(time, view);
       // Replace only uSky, leaving the material, camera and time intact.
-      const sample = value => {
+      const sample = (value, at = time) => {
         const pixels = new Uint8Array(w * h * 4).fill(value);
         gl.activeTexture(gl.TEXTURE1);
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-        renderer.draw(time, view);
+        renderer.draw(at, view);
         gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
         return pixels;
       };
       const black = sample(0), white = sample(255);
+      // At a fixed camera and with the sky disabled, check the visible
+      // atmosphere and unobscured ring plane separately over two seconds.
+      const later = id === "saturn" ? sample(0, time + .6) : null;
+      const motion = {globe: [0, 0], rings: [0, 0]};
       let covered = 0, leaks = 0, changed = 0;
       for (let i = 0; i < w * h; i++) {
         const x = (i % w + .5 - view.x) / view.unit;
         const y = (view.y - Math.floor(i / w) - .5) / view.unit;
         const offset = i * 4;
+        if (later) {
+          const c = Math.cos(.373), s = Math.sin(.373);
+          const u = (c * x - s * y) / .498, v = (s * x + c * y) / .498;
+          const r = Math.hypot(u, v / .361);
+          const part = Math.hypot(u, v) < .8 && (v < 0 || r < 1) ? motion.globe
+            : Math.hypot(u, v) > 1.05 && r > 1.54 && r < 1.94 ? motion.rings : null;
+          if (part) {
+            part[0]++;
+            if (Math.abs(black[offset+1] - later[offset+1]) >= 6) part[1]++;
+          }
+        }
         const differs = Math.abs(black[offset] - white[offset]) > 1
           || Math.abs(black[offset + 1] - white[offset + 1]) > 1
           || Math.abs(black[offset + 2] - white[offset + 2]) > 1;
@@ -92,7 +107,9 @@ async function occlusion(page) {
           if (differs) leaks++;
         } else if (differs) changed++;
       }
-      results.push({id, covered, changed, leaks, error: gl.getError()});
+      const fraction = ([count, moved]) => moved / count;
+      results.push({id, covered, changed, leaks, error: gl.getError(),
+        ...(later && {globe: fraction(motion.globe), rings: fraction(motion.rings)})});
       renderer.dispose();
     }
     return results;
@@ -101,6 +118,8 @@ async function occlusion(page) {
     assert.ok(row.covered > 1000 && row.changed > 1000 && !row.leaks && !row.error, JSON.stringify(row));
   }
   console.table(results);
+  const saturn = results.find(row => row.id === "saturn");
+  assert.ok(saturn.globe > .18 && saturn.rings > .32, "both Saturn and the rings must rotate");
 }
 
 async function check(browser) {

@@ -579,12 +579,19 @@ html[data-background="space"] .hero-main {
   box-shadow: inset 0 0 0 1px #deedff22;
 }
 html[data-background="space"] .hero-main :is(.hero-top, .mode-title, .mode-detail) {
-  text-shadow: 0 1px 5px #040611, 0 0 12px #02050d;
+  text-shadow: 0 1px 3px #010512, 0 0 6px #010512, 0 0 14px #010512, 0 0 20px #010512;
 }
 html[data-background="space"] .mode-badge { background: #0b0c12d9; }
 html[data-background="space"] .hero-vessel {
-  transform: translate(-15%, 20%) scale(.51);
-  opacity: .86;
+  opacity: 1;
+  mask-image: linear-gradient(90deg, #0004, #000a 29%, #000 64%);
+  background: radial-gradient(ellipse 57% 49% at 57% 54%, #010819dc, #02091c91 49%, transparent);
+}
+html[data-background="space"] .mode-detail {
+  color: #f4f8ff;
+  background: #040917a8;
+  box-shadow: 0 0 9px 4px #040917a8;
+  border-radius: .3rem;
 }
 html[data-background="space"] #view-overview :is(.panel, .metric) {
   background: color-mix(in srgb, var(--panel) 89%, transparent);
@@ -818,17 +825,24 @@ body[data-session="active"] .session-light { background: var(--session-on); }
 }
 .panel, .metric { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
 .panel { position: relative; padding: clamp(1rem, 2.3vw, 1.6rem); }
-.panel[data-draft] { overflow: hidden; }
-.panel[data-draft] > * { position: relative; z-index: 1; }
+.panel[data-draft] { container-type: inline-size; overflow: hidden; }
+.panel[data-draft] > :not(.card-draft) { max-width: calc(58% - .5rem); }
 .panel[data-draft] > .card-draft {
   position: absolute;
-  z-index: 0;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  inset: 0 .32rem 0 auto;
   pointer-events: none;
-  opacity: .92;
-  mask-image: linear-gradient(90deg, transparent 12%, #000a 46%, #000 66%);
+  width: 42%;
+  height: 100%;
+}
+@container (max-width: 23rem) {
+  .panel[data-draft] > :not(.card-draft) { max-width: calc(65% - .5rem); }
+  .panel[data-draft] > h2 { font-size: 1.02rem; }
+  .panel[data-draft] > .card-draft { width: 35%; }
+  .panel[data-draft] > .properties { column-gap: .5rem; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+}
+@container (max-width: 18rem) {
+  .panel[data-draft] > .properties { grid-template-columns: minmax(0, 1fr); row-gap: .12rem; }
+  .panel[data-draft] dd { margin-bottom: .35rem; }
 }
 .panel::before, .panel::after {
   content: "";
@@ -1246,7 +1260,7 @@ body:not([data-session="active"]) .rail nav { display: none; }
   .mast::before { inset-block-start: 4px; height: 14px; opacity: .65; }
   .pair-grid { grid-template-columns: minmax(0, 1fr) minmax(160px, .58fr); }
   .transaction-grid { grid-template-columns: minmax(0, 1fr); }
-  .card-draft { display: none; }
+  .panels { grid-template-columns: minmax(0, 1fr); }
   .vessel-stage { left: 0; }
   .draft-layer { left: 0; }
   .draft-zone-left, .draft-zone-right,
@@ -1263,7 +1277,7 @@ body:not([data-session="active"]) .rail nav { display: none; }
   .rail nav { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
   .rail nav a { justify-content: center; padding-inline: .2rem; }
   .mast-inner { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: .65rem; }
-  .pair-grid, .hero, .panels { grid-template-columns: minmax(0, 1fr); }
+  .pair-grid, .hero { grid-template-columns: minmax(0, 1fr); }
   .pair-art { min-height: 152px; }
   .hero-main { min-height: 250px; }
   .hero-vessel { opacity: .7; mask-image: linear-gradient(90deg, transparent 2%, #0006 30%, #000 60%); }
@@ -1272,7 +1286,8 @@ body:not([data-session="active"]) .rail nav { display: none; }
   .metric { min-height: 69px; padding: .65rem .75rem; }
   .data-row { grid-template-columns: minmax(0, 1fr); gap: .48rem; }
   .node-filters, .theme-options { grid-template-columns: 1fr; }
-  .session-area { justify-content: flex-start; gap: .35rem; }
+  .session-area { justify-content: flex-start; gap: .4rem; }
+  .session-area :is(.session-pill, .button) { padding-inline: .55rem; }
   .theme-swatch { width: 44px; height: 32px; }
   .boot-foot { gap: .7rem; }
   .boot-foot span:last-child { display: none; }

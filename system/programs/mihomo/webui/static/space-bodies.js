@@ -81,14 +81,30 @@ float ringDepth(float r){
   float depths=(.22*c+b+.79*a)*(.53+spokes+grain+ripples)*gaps;
   return sat(depths+falloff*(.029+.035*sin(145.*r))+.32*bell((r-2.325)/.004));
 }
+// Wrap the distance in longitude so an oval can cross the texture seam.
+vec2 oval(float longitude,float latitude,vec2 center) {
+  vec2 d=vec2(2.*sin(.5*(longitude-center.x)),latitude-center.y);
+  d.x+=.52*d.y;
+  return d*vec2(4.55,22.);
+}
 vec3 bands(vec3 p,float spin) {
   p.xz=turn(spin)*p.xz;
   float polar=ramp(.84,1.,abs(p.y));
-  float longitude=atan(p.z,p.x);
-  float lat=p.y+.005*polar*cos(6.*longitude);
-  float turbulence=fbm(p*vec3(8.,38.,8.)+seed);
-  float shear=fbm(p*vec3(4.,18.,4.)+19.*turbulence*.075);
-  lat+=.009*(shear-.5)+.008*(turbulence-.5);
+  float longitude=atan(p.x,p.z);
+  float lat=p.y+.012*polar*cos(6.*longitude);
+  // Deflect the zonal jets around long-lived, rotating storm systems.
+  vec2 a=oval(longitude,lat,vec2(.37,-.48));
+  vec2 b=oval(longitude,lat,vec2(-1.66,-.22))*.85;
+  vec2 c=oval(longitude,lat,vec2(2.27,-.62))*1.23;
+  vec2 cell=dot(a,a)<dot(b,b)?a:b;
+  if(dot(c,c)<dot(cell,cell)) cell=c;
+  float radius=length(cell);
+  float wake=exp(-.42*radius*radius);
+  float curl=sin(6.7*radius+2.*atan(cell.y,cell.x));
+  lat+=wake*(.044*cell.x+.014*curl);
+  float turbulence=fbm(vec3(p.x*8.,lat*41.,p.z*8.)+seed);
+  float shear=fbm(vec3(p.x*4.,lat*18.,p.z*4.)+turbulence*1.42);
+  lat+=.024*(shear-.5)+.019*(turbulence-.5);
   float belt=noise3(vec3(12.*lat,seed,3.));
   float ribbon=noise3(vec3(55.*lat,7.,seed));
   float trace=noise3(vec3(238.*lat,1.,seed));
@@ -96,8 +112,9 @@ vec3 bands(vec3 p,float spin) {
   vec3 base=mix(vec3(.28,.30,.37),vec3(.73,.565,.40),ramp(-.05,.43,f));
   base=mix(base,vec3(1.,.89,.72),ramp(.36,.9,f));
   base+=vec3(.1,.085,.051)*bell((lat+.245)/.042);
-  float storm=bell(length((p-vec3(.44,-.32,.839))*vec3(11.,35.,11.)));
-  base+=.23*storm+.075*(shear-.5)+.04*(turbulence-.52);
+  float storm=.26*bell(radius/.74)-.15*bell((radius-1.08)/.29)+.11*curl*wake;
+  float filaments=.11*(noise3(vec3(p.x*10.,lat*108.,p.z*10.))-.5);
+  base+=vec3(1.,.95,.88)*(storm+.24*(shear-.5)+.16*(turbulence-.52)+filaments);
   return base;
 }
 void main(){
@@ -123,7 +140,7 @@ void main(){
     float intersection=-v.y/sun.y;
     float shadow=intersection>0.?ringDepth(length(v+intersection*sun)):0.;
     float scatter=.04+.092*sq(1.-mu);
-    vec3 albedo=bands(normalize(v),.19*t);
+    vec3 albedo=bands(normalize(v),.44*t);
     vec3 day=albedo*pow(max(.0,light),.66)*(1.-.69*shadow);
     vec3 night=vec3(.029,.034,.049)*(.46+scatter*4.);
     vec3 limb=vec3(.72,.79,.9)*pow(1.-mu,5.)*(.012+.36*sat(light+.15));
@@ -139,7 +156,22 @@ void main(){
     float tint=noise3(vec3(31.*r,3.,seed));
     vec3 dust=mix(vec3(.48,.399,.35),vec3(.944,.846,.694),.48*density+.44*tint);
     dust=mix(dust,vec3(.72,.70,.655),.41*ramp(2.,2.25,r));
-    dust*=.84+.13*noise3(vec3(ice.xz*3.,r*72.))+.09*noise3(ice*126.);
+    // Rotate material in the ring plane. The projected ellipse, gaps and
+    // cast shadow stay fixed. Give narrow ringlets independent periods to
+    // avoid winding a continuous texture into subpixel noise over time.
+    float track=(floor(r*48.)+.5)/48.;
+    vec2 orbit=turn(t*.58*pow(1.58/track,1.5))*ice.xz/r;
+    float clumps=noise3(vec3(orbit*22.,r*124.+seed));
+    float flecks=noise3(vec3(orbit*128.,r*333.));
+    // Broad transient spokes sweep across the bright B ring.
+    vec2 drift=turn(t*.44)*ice.xz/r;
+    float angle=atan(drift.y,drift.x);
+    float spoke=noise3(vec3(drift*9.,seed+1.45*r));
+    float fan=sin(25.*angle+2.8*spoke+2.2*r);
+    float streaks=bell((fan-.92)*4.)*ramp(.36,.85,spoke);
+    float zone=ramp(1.46,1.67,r)*ramp(2.12,1.87,r);
+    dust*=.97+.41*(clumps-.5)+.25*(flecks-.5)+zone*(.34*(spoke-.5)-.36*streaks);
+    dust+=vec3(.20,.17,.12)*ramp(.72,.94,clumps)*flecks;
     dust*=1.-.92*blocked;
     color=mix(color,dust,visible*sat(density*1.06));
   }

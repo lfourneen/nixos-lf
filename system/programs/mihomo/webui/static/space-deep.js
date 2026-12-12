@@ -26,7 +26,7 @@ vec3 intersection(float entry,float impact,vec2 dir,float pass) {
   // geometric units. The horizontal impact sets the axial angular momentum.
   float lambda=impact*dir.x*cosPitch;
   float g=sqrt((1.-3.*u)/(1.-2./observer))/(1.-lambda*u*sqrt(u));
-  float phase=azimuth+3.4*log(dist)-t*.91*pow(dist,-1.5);
+  float phase=azimuth+3.4*log(dist)-t*1.365*pow(dist,-1.5);
   vec2 along=vec2(cos(phase),sin(phase));
   float billow=fbm(vec3(along*3.,dist*4.1)+seed);
   float curl=.074*(billow-.48);
@@ -90,7 +90,7 @@ void main(){
   float haze=edgeOn*exp(-abs(q.y)*4.9)*ramp(2.44,0.,r);
   halo+=amber*(.42*haze+.082*bell((r-.66)/.48))*(.7+.61*dir.x);
 
-  float wisps=fbm(vec3(q.x*3.-t*.085,q.y*125.,seed));
+  float wisps=fbm(vec3(q.x*3.-t*.1275,q.y*125.,seed));
   halo+=amber*.103*edgeOn*bell(q.y*6.)*ramp(2.34,.54,r)*wisps;
   // Direct rays can meet the near side before crossing the horizon.
   // Only that foreground light may appear inside the capture region.

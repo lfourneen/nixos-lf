@@ -114,15 +114,22 @@ const saturnRadius = .45;
 const saturnLight = normalized(.49, -.57, .66);
 
 function saturnSurface(noise) {
+  const stormsAt = [[.37, -.48], [-1.66, -.22], [2.27, -.62]];
   return (x, y, z) => {
     const eddies = fractal(noise, x * 9, y * 30, z * 9, 3);
-    const latitude = Math.asin(y) + (eddies - .5) * .058;
+    const latitude = Math.asin(y) + (eddies - .5) * .104;
     const band = .59 + .12 * Math.sin(12 * latitude + .8) + .12 * Math.sin(29 * latitude * (1 + Math.abs(y) * .18));
     const wisps = .097 * Math.sin(75 * latitude + 2 * Math.sin(9 * latitude));
-    const longitude = Math.atan2(x, z) - .54;
-    const storm = Math.exp(-((Math.sin(longitude / 2) / .11) ** 2 + ((y - .26) / .055) ** 2));
-    const stormTexture = storm * (.23 + eddies * .25) * (Math.cos((y - .26) * 93 - 2.1 * longitude) * .44 + .56);
-    return colorRamp(saturnColors, band + wisps + (eddies - .5) * .33 + stormTexture - .21 * smooth((Math.abs(y) - .72) / .26));
+    const longitude = Math.atan2(x, z);
+    let storms = 0;
+    for (const [az, lat] of stormsAt) {
+      const dx = Math.sin((longitude - az) * .5) * 8.8, dy = (y - lat) * 21;
+      const r = Math.hypot(dx, dy);
+      if (r > 3) continue;
+      storms += Math.exp(-r * r * .63) * (.27 + .21 * Math.cos(7 * r + 2 * Math.atan2(dy, dx)));
+      storms -= Math.exp(-(((r - 1.15) / .3) ** 2)) * .17;
+    }
+    return colorRamp(saturnColors, band + wisps + (eddies - .5) * .55 + storms - .21 * smooth((Math.abs(y) - .72) / .26));
   };
 }
 
@@ -229,10 +236,10 @@ function saturn(seed) {
   const bands = ringPaths(random);
   const shadow = ringShadow();
   const phase = random() * TAU;
-  const grains = Array.from({length: 120}, () => {
+  const grains = Array.from({length: 470}, () => {
     const [inner, outer] = ringZones[Math.floor(random() * (ringZones.length - 1))];
     const radius = inner + random() * (outer - inner);
-    return {radius, angle: random() * TAU, speed: .16 / radius ** 1.5, size: .003 + random() * .010};
+    return {radius, angle: random() * TAU, speed: .58 * (.71 / radius) ** 1.5, size: .008 + random() ** 3 * .074};
   });
   function drawRings(ctx, front, time) {
     ctx.save();
@@ -245,10 +252,26 @@ function saturn(seed) {
         ctx.stroke(path);
       }
     }
-    ctx.lineWidth = .0035;
+    // Clip the rotating arcs at the plane split, including those that
+    // straddle it. The far half is drawn before the planet.
+    ctx.beginPath();
+    ctx.rect(-1.1, front ? 0 : -1.1, 2.2, 1.1);
+    ctx.clip();
+    for (let i = 0; i < 19; i++) {
+      const angle = phase + i * 2.4 - time * .44;
+      const shade = ringLighting(.76, angle, saturnLight);
+      for (let j = 0; j < 7; j++) {
+        const start = angle + j * .012;
+        ctx.beginPath();
+        ctx.arc(0, 0, .70 + j * .017, start, start + .025 + .012 * Math.cos(i));
+        ctx.lineWidth = .018;
+        ctx.strokeStyle = `rgb(22 18 21 / ${shade * (.22 - .055 * Math.abs(j - 3))})`;
+        ctx.stroke();
+      }
+    }
+    ctx.lineWidth = .0045;
     for (const grain of grains) {
-      const angle = (grain.angle + time * grain.speed) % TAU;
-      if ((angle < Math.PI) !== front) continue;
+      const angle = (grain.angle - time * grain.speed) % TAU;
       const alpha = ringLighting(grain.radius, angle, saturnLight) * .56;
       ctx.strokeStyle = `rgb(252 230 186 / ${alpha})`;
       ctx.beginPath();
@@ -260,7 +283,7 @@ function saturn(seed) {
   return (ctx, time) => {
     glow(ctx, .14, -.20, .81, "124 96 66", .095);
     drawRings(ctx, false, time);
-    drawSurface(ctx, {radius: saturnRadius, spin: phase + time * .19, light: saturnLight});
+    drawSurface(ctx, {radius: saturnRadius, spin: phase + time * .44, light: saturnLight});
     ctx.drawImage(shadow, -saturnRadius, -saturnRadius, saturnRadius * 2, saturnRadius * 2);
     drawRings(ctx, true, time);
   };
