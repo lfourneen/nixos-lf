@@ -195,8 +195,13 @@ def recover_source(runtime):
     change.touch()
     try:
         run('proxy-control', 'recover', timeout=100)
-        assert (runtime / 'config-digest').read_text() != digest
+        updated = (runtime / 'config-digest').read_text()
+        assert updated != digest
         ready_proxy('rules')
+        record = json.loads((runtime / 'profile-refresh.json').read_text())
+        assert record['digest'] == updated.strip(), record
+        approval = record['audit']['auto_approval']
+        assert approval['categories'] == {'node_identity': 1} and approval['nodes'] == 1, approval
     finally:
         change.unlink()
 

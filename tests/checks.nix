@@ -538,6 +538,8 @@ let
         managedSources = true;
         assurance = true;
         routing = true;
+        # This VM also runs the same one-node rotation as proxy-routing-vm.
+        sourceAuditAutoApproveIdentity = true;
         egressBrowser = self.nixosConfigurations.lfour.config.home-manager.users.${desktopUser}.programs.firefox.finalPackage;
         evidenceIdentity = {
           source = builtins.hashString "sha256" (toString repoSource);
