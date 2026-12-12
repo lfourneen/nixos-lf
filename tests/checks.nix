@@ -124,7 +124,7 @@ let
       '';
 
       proxy-regressions = pkgs.runCommand "proxy-regressions" {
-        nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.dnspython ])) pkgs.bash pkgs.jq ];
+        nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.dnspython ])) pkgs.bash pkgs.jq pkgs.util-linux ];
       } ''
         export NETWORK_SOURCES=${pkgs.lib.fileset.toSource {
           root = ../.;

@@ -591,11 +591,14 @@ let
     #   route = the probe was routed DIRECT or REJECT (no real node)
     #   tun   = the TUN does not carry packets
     stop_health() {
+      local delay
       [ -n "''${health_pid:-}" ] || return 0
       kill -TERM -- "-$health_pid" 2>/dev/null || true
-      for _ in 1 2 3 4 5; do
+      # Notice a prompt exit before blocking traffic, while preserving
+      # the 500 ms grace period for a probe that still has work to cancel.
+      for delay in 0.02 0.08 0.1 0.1 0.1 0.1; do
         kill -0 "$health_pid" 2>/dev/null || break
-        $SLEEP 0.1
+        $SLEEP "$delay"
       done
       kill -KILL -- "-$health_pid" 2>/dev/null || true
       wait "$health_pid" 2>/dev/null || true
@@ -628,9 +631,64 @@ let
         [ "$($CAT /run/proxy-mode/authorized-config 2>/dev/null || true)" = "$decision_authority" ] && \
         [ "$current_routing" = "$decision_routing" ]
     }
+    health_clock() {
+      # Linux reports boot time in centiseconds, including time asleep.
+      local whole fraction
+      IFS=' .' read -r whole fraction _ < /proc/uptime || return 1
+      health_tick=$((whole * 100 + 10#$fraction))
+    }
+    watch_health() {
+      # The process substitution runs setsid in place, so its PID also
+      # identifies the group that stop_health must cancel.
+      health_pid=$!
+      local next_fast=$tun_due first=1 pipe_open=1 initial tun_status fast fast_reason
+      while kill -0 "$health_pid" 2>/dev/null; do
+        if ! health_clock; then health_gate=interrupted; return 1; fi
+        if [ "$first" = 1 ] || [ "$health_tick" -ge "$next_fast" ]; then
+          if ! decision_current || ! proof_context_current; then
+            health_gate=interrupted; return 1
+          fi
+          if ! $IS_MIHOMO_ON; then
+            health_gate=core-gone; return 1
+          fi
+          # Reuse the initial TUN check only if the 350 ms wait still fits.
+          if [ "$((health_tick + 35))" -ge "$next_fast" ]; then
+            next_fast=$((health_tick + 100))
+            if [ "$REQUIRE_TUN" = 1 ]; then
+              tun_status=0
+              tun_ready || tun_status=$?
+              if [ "$tun_status" != 0 ] && [ "$tun_status" != 2 ]; then
+                health_gate=no-tun; return 1
+              fi
+            fi
+          fi
+          if [ "$first" = 1 ]; then
+            first=0
+            # Only this probe can write the pipe. A late or missing message
+            # leaves the independent fast check and its schedule in place.
+            if IFS= read -r -t 0.35 -u 3 initial && [ "$initial" = checked ]; then
+              continue
+            fi
+            kill -0 "$health_pid" 2>/dev/null || break
+          fi
+          fast=$($TIMEOUT 2 "$HEALTH" "$HEALTH_SCRIPT" "$HEALTH_SETTINGS" --fast 9>&- 2>/dev/null || true)
+          fast_reason=$(printf '%s' "$fast" | $JQ -r '.reason // "obs"')
+          case "$fast_reason" in direct-mode|config)
+            health_gate="$fast_reason"; return 1 ;;
+          esac
+        fi
+        # The probe holds the pipe until exit. Wait without spawning sleep
+        # and ignore late notices. Keep polling if the pipe closes early.
+        if [ "$pipe_open" = 1 ]; then
+          IFS= read -r -t 0.05 -u 3 initial || { [ "$?" -gt 128 ] || pipe_open=0; }
+        else
+          $SLEEP 0.2
+        fi
+      done
+      return 0
+    }
     health_ok() {
-      local output=/run/proxy-mode/health.$$.json next_fast=$SECONDS
-      local tun_status fast fast_reason
+      local output=/run/proxy-mode/health.$$.json
       read -r proof_time _ < /proc/uptime
       proof_id=$($CAT /proc/sys/kernel/random/uuid)
       health_at=$(${pkgs.coreutils}/bin/date +%s)
@@ -642,36 +700,11 @@ let
         health_gate=interrupted; return 1
       fi
       health_attempted=1
-      $SETSID "$HEALTH" "$HEALTH_SCRIPT" "$HEALTH_SETTINGS" > "$output" 9>&- &
-      health_pid=$!
-      while kill -0 "$health_pid" 2>/dev/null; do
-        if [ "$SECONDS" -ge "$next_fast" ]; then
-          next_fast=$((SECONDS + 1))
-          if ! decision_current || ! proof_context_current; then
-            stop_health; rm -f "$output"
-            health_gate=interrupted; return 1
-          fi
-          if ! $IS_MIHOMO_ON; then
-            stop_health; rm -f "$output"
-            health_gate=core-gone; return 1
-          fi
-          if [ "$REQUIRE_TUN" = 1 ]; then
-            tun_status=0
-            tun_ready || tun_status=$?
-            if [ "$tun_status" != 0 ] && [ "$tun_status" != 2 ]; then
-              stop_health; rm -f "$output"
-              health_gate=no-tun; return 1
-            fi
-          fi
-          fast=$($TIMEOUT 2 "$HEALTH" "$HEALTH_SCRIPT" "$HEALTH_SETTINGS" --fast 9>&- 2>/dev/null || true)
-          fast_reason=$(printf '%s' "$fast" | $JQ -r '.reason // "obs"')
-          case "$fast_reason" in direct-mode|config)
-            stop_health; rm -f "$output"
-            health_gate="$fast_reason"; return 1 ;;
-          esac
-        fi
-        $SLEEP 0.2
-      done
+      if ! watch_health 3< <(exec "$SETSID" "$HEALTH" "$HEALTH_SCRIPT" "$HEALTH_SETTINGS" \
+          --report-initial 3>&1 > "$output" 9>&-); then
+        stop_health; rm -f "$output"
+        return 1
+      fi
       wait "$health_pid" 2>/dev/null || true
       health_pid=""
       if ! decision_current || ! proof_context_current; then
@@ -724,7 +757,7 @@ let
     }
 
     sync_pass() {
-      local tun_status=0
+      local tun_status=0 tun_due=0 health_tick
       local decision_boot decision_epoch decision_authority decision_routing
       local health_pending="" health_attempted=0 health_at proof_time proof_id
       pass_verified=0
@@ -816,7 +849,12 @@ let
         decision_authority=$($CAT /run/proxy-mode/authorized-config 2>/dev/null || true)
         decision_routing=$(routing_stamp) || decision_routing=invalid
         unlock_state
-        if [ "$REQUIRE_TUN" = "1" ]; then tun_ready || tun_status=$?; fi
+        if [ "$REQUIRE_TUN" = "1" ]; then
+          # Leave one polling interval (200 ms) for the first independent
+          # recheck to start within a second, even if the pipe closes.
+          if health_clock; then tun_due=$((health_tick + 80)); fi
+          tun_ready || { tun_status=$?; tun_due=0; }
+        fi
 
         if [ "$intent" = direct ]; then
           want=blocked; want_reason="stopping"

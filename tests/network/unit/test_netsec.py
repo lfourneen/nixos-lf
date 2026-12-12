@@ -916,6 +916,37 @@ class HealthTests(unittest.TestCase):
                 api.assert_called_once_with('/configs')
                 self.assertEqual(failure.exception.layer, layer)
 
+    def test_initial_notice_requires_success_and_does_not_replace_final_checks(self):
+        settings = {'budget_seconds': 12, 'listener_check': 'check', 'expected': {},
+                    'curl': 'curl', 'socket': 'fixture'}
+        with tempfile.TemporaryDirectory() as directory, patch.object(health.os, 'write') as notify, \
+                patch.object(health.subprocess, 'run') as run, patch.object(health.subprocess, 'Popen'), \
+                patch.object(health.time, 'sleep'):
+            settings['runtime'] = directory
+            for status, mode, layer in ((1, 'rule', 'config'), (2, 'rule', 'observer-unavailable'),
+                                        (0, 'direct', 'direct-mode')):
+                probe = health.Probe(settings)
+                run.return_value = subprocess.CompletedProcess([], status)
+                with patch.object(probe, 'api', return_value={'mode': mode}), \
+                        self.assertRaises(health.ProbeFailure) as error:
+                    probe.run(initial_fd=3)
+                self.assertEqual(error.exception.layer, layer)
+                notify.assert_not_called()
+
+            probe = health.Probe(settings)
+            with patch.object(probe, 'api', return_value={'mode': 'rule'}):
+                probe.run(fast=True, initial_fd=3)
+            notify.assert_not_called()
+            probe.data_paths = lambda _: notify.assert_called_once_with(3, b'checked\n')
+            with patch.object(probe, 'api', side_effect=[{'mode': 'rule'}, {'mode': 'direct'}]), \
+                    self.assertRaises(health.ProbeFailure) as error:
+                probe.run(initial_fd=3)
+            self.assertEqual(error.exception.layer, 'direct-mode')
+            notify.reset_mock()
+            notify.side_effect = BrokenPipeError
+            with patch.object(probe, 'api', return_value={'mode': 'rule'}):
+                probe.run(initial_fd=3)
+
     def test_managed_policy_and_route_scope_drift(self):
         settings = {"expected": {"managed-policy": "verified", "tun": {"include-uid": [], "route-address": []}}}
         config = {"mode": "rule", "managed-policy": "verified", "tun": {}}
@@ -2766,7 +2797,7 @@ set -- --request-proxy
     def setup_shell(self, directory):
         for name, value in {"status": "proxy", "reason": "", "version": "10", "rules": "rules"}.items():
             (directory / name).write_text(value + "\n")
-        return shell_function('decision_current') + f'''
+        return shell_function('health_clock') + '\n' + shell_function('decision_current') + f'''
 STATUS={str(directory / 'status')!r}; REASON={str(directory / 'reason')!r}; VERSION={str(directory / 'version')!r}
 MARKER={str(directory / 'marker')!r}; RULES={str(directory / 'rules')!r}
 CAT=cat; IS_MIHOMO_ON=true; CORE_ROUTES=true; REQUIRE_TUN=1; static_ok=1; installed=proxy
@@ -2792,17 +2823,17 @@ rules_on_blocked() {{ installed=blocked; }}
 health_ok() {{ return 0; }}
 '''
 
-    def test_probe_survives_ordinary_wakes_and_discards_changed_authority(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            functions = ('authorization_epoch', 'routing_stamp', 'proof_context_current', 'stop_health',
-                         'health_ok', 'publish_health', 'sync_pass')
-            body = '\n'.join(map(shell_function, functions)).replace('/run/proxy-mode/', str(directory) + '/')
-            body = body.replace('/run/dns-policy/sleeping', str(directory / 'sleeping'))
-            body = body.replace('${pkgs.coreutils}/bin/date', 'date')
-            script = self.setup_shell(directory) + body + '''
+    def supervised_shell(self, directory):
+        functions = ('authorization_epoch', 'routing_stamp', 'proof_context_current', 'stop_health',
+                     'watch_health', 'health_ok', 'publish_health', 'sync_pass')
+        body = '\n'.join(map(shell_function, functions)).replace('/run/proxy-mode/', str(directory) + '/')
+        body = body.replace('/run/dns-policy/sleeping', str(directory / 'sleeping'))
+        body = body.replace('${pkgs.coreutils}/bin/date', 'date')
+        return self.setup_shell(directory) + body + '''
 JQ=jq; SLEEP=sleep; FLOCK=false; ROUTING=true
-HEALTH=health; HEALTH_SCRIPT=fixture; HEALTH_SETTINGS=fixture
+SETSID=setsid; HEALTH=bash; HEALTH_SCRIPT=probe; HEALTH_SETTINGS=fixture
+TIMEOUT=fast_probe
+fast_probe() { echo '{"reason":""}'; }
 AUTHORIZATION_ENABLED=1; AUTHORIZATION=grant; grants=0
 grant() { grants=$((grants+1)); }
 read_intent() { cat intent; }; core_stamp() { cat core; }
@@ -2817,14 +2848,104 @@ seed() {
   echo '{"boot_id":"fixture-boot","routing_requested":"proxy-only","routing_epoch":7,"routing_policy_digest":"policy","egress_requested":"first","egress_epoch":3}' > routing.json
   rm -f sleeping
 }
-trap 'woken=1' WINCH
-probe() {
-  for round in 1 2 3 4 5; do kill -WINCH "$$"; sleep .04; done
-  echo '{"ok":true,"reason":"","duration_ms":200}'
-}
-fast_probe() { echo '{"reason":""}'; }
-SETSID=probe; TIMEOUT=fast_probe
 seed
+'''
+
+    def test_only_fresh_checks_skip_the_first_watchdog_pass(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            script = self.supervised_shell(directory) + '''
+clock=1000
+health_clock() { health_tick=$clock; }
+lock_state() { locked=1; }; unlock_state() { locked=0; }
+tun_ready() { printf '%s' "$locked" >> tun-checks; }
+fast_probe() { echo fast >> fast-checks; echo '{"reason":"direct-mode"}'; }
+cat > probe <<'PROBE'
+[ "$2" = --report-initial ] || exit 1
+echo checked >&3
+sleep .05
+echo '{"ok":true,"reason":"","duration_ms":50}'
+PROBE
+sync_pass
+[ "$grants" = 1 ] && [ "$(cat tun-checks)" = 01 ] && [ ! -e fast-checks ] || exit 1
+cp health.json previous-health.json
+# An inconclusive initial TUN observation requires a retry. Even a
+# successful full probe cannot replace the proof under observer loss.
+NFT=true
+grant() { [ "$1" = --existing-observer-lease ] && [ "$2" = 10 ] && [ "$locked" = 1 ]; }
+tun_ready() { printf '%s' "$locked" >> tun-checks; return 2; }
+: > tun-checks
+sync_pass
+[ "$(cat tun-checks)" = 001 ] && [ "$mode" = proxy ] && [ "$reason" = observer-unavailable ] || exit 2
+cmp -s previous-health.json health.json || exit 3
+tun_ready() { printf '%s' "$locked" >> tun-checks; }
+mode_direct() { clock=1100; return 1; }
+: > tun-checks
+cat > probe <<'PROBE'
+echo "$$" > pid
+exec sleep 3
+PROBE
+sync_pass
+[ "$(cat tun-checks)" = 00 ] && [ "$(cat fast-checks)" = fast ] || exit 4
+[ "$mode" = blocked ] && [ "$reason" = direct-mode ] && ! kill -0 "$(cat pid)" 2>/dev/null || exit 5
+[ "$grants" = 1 ] && cmp -s previous-health.json health.json
+'''
+            self.run_shell(script, directory)
+
+    def test_watchdog_interrupts_slow_data_paths_after_initial_notice(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            script = self.supervised_shell(directory) + '''
+health_clock() { health_tick=$((1000 + ticks * 100)); }
+cat > probe <<'PROBE'
+echo "$$" > pid
+echo checked >&3
+exec 3>&-
+exec sleep 3
+PROBE
+SLEEP=advance
+advance() {
+  if [ "$1" = 0.2 ]; then
+    ticks=$((ticks+1))
+    case "$change" in
+      epoch) echo 7 > authorization-epoch ;;
+      sleeping) touch sleeping ;;
+      off) echo direct > intent ;;
+      core) IS_MIHOMO_ON=false ;;
+    esac
+  fi
+  sleep 0.02
+}
+tun_ready() { [ "$ticks" = 0 ] || [ "$change" != no-tun ]; }
+fast_probe() {
+  [ "$ticks" = 1 ] && [ "$1" = 2 ] && [ "$5" = --fast ] || exit 1
+  printf '{"reason":"%s"}' "$change"
+}
+for change in direct-mode config no-tun core epoch sleeping off; do
+  seed
+  echo proxy > status; installed=proxy; IS_MIHOMO_ON=true
+  ticks=0; changed=0
+  sync_pass
+  [ "$ticks" = 1 ] && ! kill -0 "$(cat pid)" 2>/dev/null || exit 1
+  [ "$grants" = 0 ] && [ ! -e health.json ] && [ ! -e "health.$$.json" ] || exit 2
+  case "$change" in
+    epoch|sleeping|off) [ "$changed" = 1 ] && [ "$health_gate" = interrupted ] || exit 3 ;;
+    core) [ "$mode" = blocked ] && [ "$reason" = core-gone ] || exit 4 ;;
+    *) [ "$mode" = blocked ] && [ "$reason" = "$change" ] || exit 5 ;;
+  esac
+done
+'''
+            self.run_shell(script, directory)
+
+    def test_probe_survives_ordinary_wakes_and_discards_changed_authority(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            script = self.supervised_shell(directory) + '''
+trap 'woken=1' WINCH
+cat > probe <<'PROBE'
+for round in 1 2 3 4 5; do kill -WINCH "$PPID"; sleep .04; done
+echo '{"ok":true,"reason":"","duration_ms":200}'
+PROBE
 sync_pass
 [ "$woken" = 1 ] && [ "$grants" = 1 ] || exit 1
 jq -e '.boot_id == "fixture-boot" and .policy_version == 10 and .authorization_epoch == "6" and .core_stamp == "123" and .digest == "fixture-snapshot"' health.json || exit 2

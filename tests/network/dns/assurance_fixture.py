@@ -259,22 +259,21 @@ def health_checks():
     health = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(health)
     settings = json.loads(Path('/etc/netsec-health.json').read_text())
-    original_line = health.route_line
     probe = health.Probe(settings)
     probe.run()
     assert all(probe.diagnostics.values()), probe.diagnostics
 
     # Exercise delayed delivery with actual core logs and no table fallback.
-    seen = {}
-    def delayed(*args):
-        key = args[1:]
-        first = seen.setdefault(key, time.monotonic())
-        return original_line(*args) if time.monotonic() - first > 1.1 else None
-    health.route_line = delayed
     probe = health.Probe(settings)
+    evidence = probe.route_log.evidence
+    seen = {}
+    def delayed(path, key, start):
+        first = seen.setdefault(key, time.monotonic())
+        return evidence(path, key, start) if time.monotonic() - first > 1.1 else ([], True)
+    probe.route_log.evidence = delayed
     original_request = probe.request
-    def logs_only(*args):
-        output, _records = original_request(*args)
+    def logs_only(*args, **kwargs):
+        output, _records = original_request(*args, **kwargs)
         return output, []
     probe.request = logs_only
     probe.run()
@@ -282,16 +281,15 @@ def health_checks():
     assert probe.timings['mixed_route'] >= 1000 and probe.timings['tun_route'] >= 1000, probe.timings
 
     # Hold real HTTP replies long enough to read both live controller records.
-    health.route_line = lambda *_args: None
     hold = Path('/run/netsec-health-hold')
     hold.touch()
     try:
         probe = health.Probe(settings)
+        probe.route_log.evidence = lambda *_args: ([], True)
         probe.run()
         assert probe.route_sources == {'mixed': 'connections', 'TUN': 'connections'}, probe.route_sources
     finally:
         hold.unlink()
-        health.route_line = original_line
 
     # A cold timeout retries the actual DNS path within the same full probe.
     probe = health.Probe(settings)

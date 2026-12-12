@@ -1428,7 +1428,7 @@ class Probe:
             if error.layer == 'interrupted':
                 raise
 
-    def run(self, fast=False):
+    def run(self, fast=False, *, initial_fd=None):
         self.routing = self.routing_binding()
         if not fast and self.settings.get('digest_file'):
             try:
@@ -1464,6 +1464,13 @@ class Probe:
             self.timed('ip_tunnel', lambda: self.ip_tunnel(fast=True))
             return fingerprint
         self.timed('ip_tunnel', lambda: self.ip_tunnel(fast=False))
+        if initial_fd is not None:
+            # Only suppress an overlapping fast check. The final JSON still
+            # requires live data paths and a second config and routing check.
+            try:
+                os.write(initial_fd, b'checked\n')
+            except OSError:
+                pass
         with tempfile.TemporaryDirectory(prefix="health-", dir=self.settings["runtime"]) as temporary:
             log_path = Path(temporary) / "logs"
             with log_path.open("w") as stream:
@@ -1529,7 +1536,8 @@ def main():
         "udp_data_plane": "not-probed",
     }}
     try:
-        result.update(ok=True, reason="", fingerprint=probe.run(fast=fast))
+        initial_fd = 3 if '--report-initial' in sys.argv[2:] else None
+        result.update(ok=True, reason="", fingerprint=probe.run(fast=fast, initial_fd=initial_fd))
     except ProbeFailure as error:
         result.update(reason=error.layer, detail=error.detail, failure_stage=failure_stage(error.detail))
         probe.note_failure(result['failure_stage'])
