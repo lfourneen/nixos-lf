@@ -209,20 +209,30 @@ in
       sudo -u hermes -i hermes "$@"
     }
 
+    # USBGuard zeroes every root hub's authorized_default and does not restore
+    # it on shutdown (RestoreControllerDeviceState=false), so a stopped daemon
+    # would still leave hotplugged devices unauthorized.
     usbguard-off() {
       [ "$#" -eq 0 ] || { _brush_usage usbguard-off "$@"; return; }
+      sudo -v || return
       printf '%s\n' 'Stopping USBGuard and authorizing USB devices...'
       sudo systemctl stop usbguard &&
         sudo sh -c 'echo 1 > /sys/module/usbcore/parameters/authorized_default' &&
+        sudo sh -c 'for f in /sys/bus/usb/devices/usb*/authorized_default; do echo 1 > "$f"; done' &&
         sudo sh -c 'for f in /sys/bus/usb/devices/*/authorized; do echo 1 > "$f"; done' &&
-        printf '%s\n' 'USBGuard disabled.'
+        printf '%s\n' 'USBGuard disabled; hotplugged devices are authorized until usbguard-on or reboot.'
     }
 
     usbguard-on() {
       [ "$#" -eq 0 ] || { _brush_usage usbguard-on "$@"; return; }
+      sudo -v || return
       printf '%s\n' 'Restoring USBGuard...'
-      sudo sh -c 'echo 2 > /sys/module/usbcore/parameters/authorized_default' &&
+      # Match the kernel command line (usbcore.authorized_default=1); the
+      # daemon re-zeroes the root hub defaults and applies the policy when it
+      # starts. Restart the D-Bus adapter as well: stopping the daemon stops it.
+      sudo sh -c 'echo 1 > /sys/module/usbcore/parameters/authorized_default' &&
         sudo systemctl start usbguard &&
+        sudo systemctl start usbguard-dbus &&
         printf '%s\n' 'USBGuard enabled.'
     }
   '';
