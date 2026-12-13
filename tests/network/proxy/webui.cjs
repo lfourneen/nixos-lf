@@ -102,6 +102,37 @@ async function checkOverview(page, fixed) {
     drawn: true, fullWidth: true, behindTitle: true, fits: true});
 }
 
+async function checkInstrumentMotion(page) {
+  const cards = page.locator(".card-draft");
+  await page.locator("#view-overview .panels").scrollIntoViewIfNeeded();
+  // Hash the linkage separately from its fixed mount, excluding the signal
+  // arcs. A blinking indicator alone should not count as mechanical motion.
+  const sample = () => cards.evaluateAll(items => items.map(canvas => {
+    const scale = Math.min(canvas.width / 260, canvas.height / 240);
+    const digest = (x, y, w, h) => {
+      const {data} = canvas.getContext("2d").getImageData(canvas.width / 2 + (x - 130) * scale,
+        canvas.height / 2 + (y - 120) * scale, w * scale, h * scale);
+      let hash = 0;
+      for (let i = 3; i < data.length; i += 4) hash = Math.imul(hash, 31) + data[i] | 0;
+      return hash;
+    };
+    return {moving: digest(30, 74, 180, 77), base: digest(120, 202, 60, 16)};
+  }));
+  async function expectMotion(active) {
+    const start = await sample();
+    await page.waitForTimeout(380);
+    const end = await sample();
+    assert.deepEqual(end.map((item, i) => item.moving !== start[i].moving), [active, active]);
+    assert.deepEqual(end.map(item => item.base), start.map(item => item.base));
+  }
+  await expectMotion(false);
+  await page.emulateMedia({reducedMotion: "no-preference"});
+  await expectMotion(true);
+  await page.emulateMedia({reducedMotion: "reduce"});
+  await page.waitForTimeout(100);
+  await expectMotion(false);
+}
+
 async function check(browser, {fixed, language, width}) {
   const page = await browser.newPage({viewport: {width, height: 900}, reducedMotion: "reduce"});
   page.setDefaultTimeout(8500);
@@ -205,6 +236,7 @@ async function check(browser, {fixed, language, width}) {
     await page.locator("#reload").click();
     await page.waitForFunction(() => !document.querySelector(".speed-values strong"));
     await checkOverview(page, fixed);
+    if (!fixed && language === "en") await checkInstrumentMotion(page);
     assert.deepEqual(errors, []);
     console.log(language, width, status.routing_applied, "passed");
   } finally {

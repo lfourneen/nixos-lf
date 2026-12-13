@@ -6,7 +6,7 @@
 
   // The pairing plate uses dark ink on the palette color. The overview
   // instruments leave the card and its background visible through the lines.
-  function paint(ctx, kind, weight) {
+  function drawing(ctx, kind, weight) {
     const style = getComputedStyle(root);
     const color = name => style.getPropertyValue(name).trim();
     const dark = root.dataset.appearance === "dark";
@@ -16,19 +16,27 @@
     const detail = relay ? ink : color("--sketch-soft");
     const signal = color("--accent-text");
 
+    // Only the fixed outlines use SVG path strings. Moving links and cables
+    // supply their own Path2D for the current pose.
+    const paths = new Map();
+    function geometry(path) {
+      if (typeof path !== "string") return path;
+      if (!paths.has(path)) paths.set(path, new Path2D(path));
+      return paths.get(path);
+    }
     function wire(path, alpha = .64, width = 1, tint = ink) {
       ctx.strokeStyle = tint;
       ctx.lineWidth = width * weight;
       ctx.globalAlpha = alpha;
-      ctx.stroke(typeof path === "string" ? new Path2D(path) : path);
+      ctx.stroke(geometry(path));
     }
     function outline(path, alpha = .88) {
       // Remove hidden construction lines without painting a solid face.
-      const contour = typeof path === "string" ? new Path2D(path) : path;
+      const contour = geometry(path);
       ctx.save();
-      ctx.clip(contour);
-      ctx.resetTransform();
-      ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.fill(contour);
       ctx.restore();
       wire(contour, alpha, 1.28);
     }
@@ -74,24 +82,27 @@
       wire(path, alpha, .86, detail);
     }
 
-    if (relay) {
-      satellite();
-      return;
-    }
+    if (relay) return satellite;
 
-    // Keep the registration marks faint behind the model.
-    wire("M8 37V19H26M234 19H252V37M8 203V221H26M234 221H252V203", .33, 1, detail);
-    wire("M6 120H254M130 9V231", .15, .75, detail);
-    wire(ring(130, 120, 96), .16, .85, detail);
-    ticks(130, 120, 100, 100, .29);
-    wire(ring(130, 120, 108, 3.45, 4.14), .52);
-    wire(ring(130, 120, 108, -.45, .1), .52);
+    const grid = new Path2D();
+    const size = 1.1 * weight;
     for (let x = 10; x <= 250; x += 12) {
-      for (let y = 12; y <= 228; y += 12) dot(x, y, 1.1, .2, detail);
+      for (let y = 12; y <= 228; y += 12) grid.rect(x - size / 2, y - size / 2, size, size);
+    }
+    function registration() {
+      wire("M8 37V19H26M234 19H252V37M8 203V221H26M234 221H252V203", .33, 1, detail);
+      wire("M6 120H254M130 9V231", .15, .75, detail);
+      wire(ring(130, 120, 96), .16, .85, detail);
+      ticks(130, 120, 100, 100, .29);
+      wire(ring(130, 120, 108, 3.45, 4.14), .52);
+      wire(ring(130, 120, 108, -.45, .1), .52);
+      ctx.globalAlpha = .2;
+      ctx.fillStyle = detail;
+      ctx.fill(grid);
     }
 
-    function bearing(x, y, radius) {
-      local(x, y, 0, () => {
+    function bearing(x, y, radius, angle = 0) {
+      local(x, y, angle, () => {
         ctx.scale(radius / 25, radius / 25);
         outline(ring(0, 0, 25));
         wire(ring(0, 0, 21), .52);
@@ -105,10 +116,9 @@
       });
     }
 
-    function piston(x, y, u, v) {
+    function piston(x, y, u, v, sleeve) {
       local(x, y, Math.atan2(v - y, u - x), () => {
         const length = Math.hypot(u - x, v - y);
-        const sleeve = length * .52;
         const pin = new Path2D();
         pin.rect(0, -2.6, length, 5.2);
         outline(pin, .68);
@@ -141,63 +151,118 @@
       wire("M130 203Q167 211 197 207", .86, 1.5, signal);
     }
 
-    function arm() {
+    function rotate(x, y, angle) {
+      const c = Math.cos(angle), s = Math.sin(angle);
+      return [x * c - y * s, x * s + y * c];
+    }
+
+    function arm(time) {
+      // Set the block down before opening the jaws. Retract vertically until
+      // they clear the block, move aside, then reverse the sequence.
+      const t = time % 10;
+      const ease = (a, b) => .5 - .5 * Math.cos(Math.PI * Math.max(0, Math.min(1, (t - a) / (b - a))));
+      const drop = 34 * (ease(0, 1.8) - ease(8.2, 10));
+      const open = ease(1.9, 2.5) - ease(7.5, 8.1);
+      const lift = 48 * (ease(2.55, 4.45) - ease(5.55, 7.45));
+      const x = 74 + 13 * (ease(3.75, 5) - ease(5, 6.25));
+      const y = 68 + drop - lift;
+
+      // Solve the two rigid links from the target wrist. Their rest pivots
+      // are (168,159), (202,58), (74,68) on the original drawing plane.
+      const upper = Math.hypot(34, -101), lower = Math.hypot(-128, 10);
+      const dx = x - 168, dy = y - 159, reach = Math.hypot(dx, dy);
+      const shoulder = Math.atan2(dy, dx) - Math.atan2(-101, 34)
+        + Math.acos((upper * upper + reach * reach - lower * lower) / (2 * upper * reach));
+      const [u, v] = rotate(34, -101, shoulder);
+      const ex = 168 + u, ey = 159 + v;
+      const forearm = Math.atan2(y - ey, x - ex) - Math.atan2(10, -128);
+
       turntable();
       outline("M136 185L144 153L168 138L194 146L211 185Q181 196 136 185Z");
       wire("M144 185L167 159L193 187M190 160L202 185");
       wire("M151 184L158 174L175 182L189 176L196 186M144 180Q176 189 205 180", .48);
 
-      // Twin actuators and the cable return follow the linkage pivots.
-      piston(137, 163, 173, 59);
-      piston(126, 145, 111, 68);
-      wire("M193 170C245 151 245 93 229 55C210 7 172 24 137 34S78 22 63 60", .85, 1.4);
-      wire("M198 171C250 149 249 91 232 54C212 2 171 20 136 30S75 18 60 60", .56);
-      wire("M202 161C238 144 241 91 220 43Q204 17 164 32L109 42Q77 34 69 63", .48);
-      wire("M222 138L232 145M228 85L240 83M149 26L152 37", .94, 1.8);
+      const [sx, sy] = rotate(5, -100, shoulder);
+      const [fx, fy] = rotate(-91, 10, forearm);
+      piston(137, 163, 168 + sx, 159 + sy, 55);
+      piston(126, 139, ex + fx, ey + fy, 36);
+      for (const offset of [-4, 0, 4]) {
+        const cable = new Path2D();
+        cable.moveTo(197 + offset, 170);
+        cable.bezierCurveTo(244 + offset, 151, ex + 42 + offset, ey + 35, ex + 27 + offset, ey - 3);
+        cable.bezierCurveTo(ex + 8, ey - 51 - offset, ex - 30, ey - 34 - offset, ex - 65, ey - 24 - offset);
+        cable.bezierCurveTo(x + 28, ey - 14 - offset, x + 4, y - 46 - offset, x - 11 - offset, y - 8);
+        wire(cable, offset ? .55 : .85, offset ? 1 : 1.4);
+      }
+      local(ex, ey, 0, () => wire("M26 27L38 25M-65 -30V-18", .94, 1.8));
+      local(168, 159, shoulder, upperLink);
+      outline("M141 159L122 149L116 132L131 128L153 142Z");
+      wire(ring(126, 139, 4));
+      bearing(168, 159, 28, shoulder);
+      local(ex, ey, forearm, lowerLink);
+      bearing(ex, ey, 25, forearm);
+
+      // The tool stays level under the wrist, independent of elbow rotation.
+      block(drop);
+      local(x - 74, y - 68, 0, () => wrist(open));
+    }
+
+    function upperLink() {
+      ctx.translate(-168, -159);
       outline("M145 156L154 119L173 87L177 51L205 38L225 63L211 101L207 137L193 169L164 176Z");
       wire("M152 144L160 115L179 80L210 74L194 134L181 151M192 86L180 127L168 134L180 96Z");
       wire("M177 82L211 101L160 115L194 134M210 74L206 112L191 155", .38);
       wire("M164 114L174 94L183 90M186 133L196 99L202 97M181 138L192 142L199 136", .74);
       wire("M201 121L205 104", .93, 1.7, signal);
-      outline("M141 159L122 149L116 132L131 128L153 142Z");
-      wire(ring(126, 139, 4));
-      bearing(168, 159, 28);
+    }
 
-      piston(181, 79, 86, 93);
+    function lowerLink() {
+      ctx.translate(-202, -58);
+      piston(181, 79, 86, 93, 50);
       outline("M204 76L163 81L115 80L83 93L61 72L78 51L125 46L165 33L203 36Z");
       wire("M79 57L126 49L164 37L194 44L180 62L111 71L82 81ZM110 71L125 49L159 65L164 37", .76);
       wire("M86 88L116 75L167 69L181 62M83 81L86 88M115 71L115 80M167 65L163 81", .51);
       wire("M91 60L103 57L114 60M131 55L153 45L155 53L133 62ZM169 45L176 46L168 56L164 57Z", .66);
       wire("M110 63L137 57", 1, 1.65, signal);
-      bearing(202, 58, 25);
+    }
+
+    function block(drop) {
+      ellipse(56, 207, 40, 7, .42);
+      ellipse(56, 207, 30, 5, .78);
+      ellipse(56, 207, 17, 2.5, .63);
+      local(0, drop, 0, () => {
+        const guide = new Path2D();
+        guide.moveTo(38, 167);
+        guide.lineTo(31, 207 - drop);
+        guide.moveTo(74, 167);
+        guide.lineTo(81, 207 - drop);
+        guide.moveTo(56, 177);
+        guide.lineTo(56, 211 - drop);
+        ctx.setLineDash([2, 4]);
+        wire(guide, .56);
+        wire("M38 167L56 157L74 167M56 157V136", .42);
+        ctx.setLineDash([]);
+        wire("M56 136L74 146V167L56 177L38 167V146ZM38 146L56 156L74 146M56 156V177", .98, 1.55);
+        wire("M42 153L52 159V170M60 170L70 164V153M50 144L56 141L66 146", .54);
+        for (const [x, y] of [[38,146], [56,156], [74,146], [56,177]]) dot(x, y, 3, 1, signal);
+      });
+    }
+
+    function wrist(open) {
       outline("M60 60L87 79L67 108L44 103Z");
       wire("M54 71L70 84L58 105M49 96L72 97");
       wire("M56 82L52 93M60 84L57 93", .58);
       bearing(74, 68, 18);
-      wrist();
-    }
-
-    function wrist() {
-      ellipse(56, 207, 40, 7, .42);
-      ellipse(56, 207, 30, 5, .78);
-      ellipse(56, 207, 17, 2.5, .63);
-      ctx.setLineDash([2, 4]);
-      wire("M38 167L31 207M74 167L81 207M56 177V207", .56);
-      wire("M38 167L56 157L74 167M56 157V136", .42);
-      ctx.setLineDash([]);
-      wire("M56 136L74 146V167L56 177L38 167V146ZM38 146L56 156L74 146M56 156V177", .98, 1.55);
-      wire("M42 153L52 159V170M60 170L70 164V153M50 144L56 141L66 146", .54);
-      for (const [x, y] of [[38,146], [56,156], [74,146], [56,177]]) dot(x, y, 3, 1, signal);
-
       outline("M36 101H76L79 114L68 122H44L33 114Z");
       wire("M36 105H76M35 111H77M38 116H74");
       wire("M47 108H65", .95, 1.6, signal);
-      mirror(56, () => {
+      mirror(56, () => local(45, 122, open * .32, () => {
+        ctx.translate(-45, -122);
         outline("M43 114L54 122L37 141V157L30 162L23 139L28 124Z");
         wire("M29 128L42 118L48 122L33 139L34 155L29 145ZM24 139H37");
         outline(ring(45, 122, 4.6));
         dot(45, 122, 2, 1);
-      });
+      }));
     }
 
     // Project rings and radial spars of a paraboloid onto the tilted aperture.
@@ -240,7 +305,12 @@
       dot(0, -69, 3.5, 1, relay ? ink : signal);
     }
 
-    function antenna() {
+    function antenna(time) {
+      // Rotate the dish, feed and rod eye around the elevation bearing.
+      const scan = TAU * time / 9;
+      // Limit downward travel so the near rim clears the turntable.
+      const tilt = .1 * (1 - Math.cos(scan) + Math.sin(scan));
+      const [dx, dy] = rotate(66, -19, tilt);
       local(-45, 0, 0, turntable);
       outline("M85 186L95 169H165L175 186Q130 197 85 186Z");
       ellipse(130, 169, 35, 7, .9);
@@ -250,19 +320,23 @@
       wire("M45 136L53 137M71 173L74 164M54 159L60 154", .92, 2);
       outline("M97 169L92 112L108 97L135 103L164 169Q128 181 97 169Z");
       wire("M100 166L98 136L135 158L141 170M111 173L100 145L130 170M142 145L154 170");
-      piston(151, 164, 169, 105);
-      local(134, 85, .59, () => {
+      piston(150, 170, 103 + dx, 124 + dy, 31);
+      local(103, 124, tilt, () => {
+        ctx.translate(31, -39);
+        ctx.rotate(.59);
         outline("M-42 39L-27 68H27L42 39Z");
         wire("M-33 56H33M-29 62H29M-20 55V68M19 55V68");
         reflector();
-        for (const radius of [10, 16, 22]) {
-          wire(ring(0, -65, radius, -2.28, -.86), radius === 16 ? 1 : .74, 1.5, signal);
+        for (let i = 0; i < 3; i++) {
+          const pulse = (time / 2.7 + (i + .5) / 3) % 1;
+          const alpha = Math.sin(Math.PI * pulse);
+          wire(ring(0, -65, 7 + pulse * 18, -2.28, -.86), alpha, 1.5, signal);
         }
       });
       outline("M83 117L100 107L130 131L135 166L119 174L96 166Z");
       wire("M93 134L102 162L118 169L128 163L122 133M113 146L121 151L123 161L114 158Z");
-      bearing(103, 124, 23);
-      bearing(156, 165, 12);
+      bearing(103, 124, 23, tilt);
+      bearing(150, 170, 12);
     }
 
     function solarWing() {
@@ -348,12 +422,23 @@
       });
     }
 
-    if (kind === "arm") arm();
-    else antenna();
+    const instrument = kind === "arm" ? arm : antenna;
+    return time => {
+      registration();
+      instrument(time);
+    };
   }
 
-  function draw(canvas) {
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const viewer = document.querySelector("#space-viewer");
+  const frames = new Map();
+  const visible = new Set();
+  let animation = 0, last = 0, time = 0;
+
+  // Rebuild the drawing plane only on layout or palette changes.
+  function prepare(canvas) {
     const {width, height} = canvas.getBoundingClientRect();
+    frames.delete(canvas);
     if (!width || !height) return;
     const ratio = Math.min(3, Math.max(2, devicePixelRatio));
     canvas.width = Math.ceil(width * ratio);
@@ -368,19 +453,65 @@
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     // Preserve thin linework when narrow cards shrink the drawing plane.
-    paint(ctx, kind, Math.max(1, .68 * ratio / scale));
+    const paint = drawing(ctx, kind, Math.max(1, .68 * ratio / scale));
+    paint(time);
+    if (kind !== "relay") {
+      frames.set(canvas, seconds => {
+        ctx.save();
+        ctx.resetTransform();
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.restore();
+        paint(seconds);
+      });
+    }
   }
 
-  const resize = new ResizeObserver(entries => entries.forEach(entry => draw(entry.target)));
+  // Share one clock. A pause must not advance the pick-and-place cycle.
+  function tick(now) {
+    animation = requestAnimationFrame(tick);
+    if (!last) last = now;
+    if (now - last < 1000 / 30 - 1) return;
+    time += Math.min(now - last, 100) / 1000;
+    last = now;
+    for (const canvas of visible) frames.get(canvas)?.(time);
+  }
+
+  function sync() {
+    if (reduced.matches || document.hidden || viewer?.open || !visible.size) {
+      cancelAnimationFrame(animation);
+      animation = last = 0;
+    } else if (!animation) {
+      animation = requestAnimationFrame(tick);
+    }
+  }
+
+  const resize = new ResizeObserver(entries => entries.forEach(entry => prepare(entry.target)));
+  const visibility = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) visible.add(entry.target);
+      else visible.delete(entry.target);
+    }
+    sync();
+  });
   const canvases = Array.from(document.querySelectorAll("[data-draft]"), panel => {
     const canvas = document.createElement("canvas");
     canvas.className = panel.dataset.draft === "relay" ? "pair-diagram" : "card-draft";
     canvas.setAttribute("aria-hidden", "true");
     panel.prepend(canvas);
     resize.observe(canvas);
+    if (panel.dataset.draft !== "relay") visibility.observe(canvas);
     return canvas;
   });
-  new MutationObserver(() => canvases.forEach(draw)).observe(root, {
+  new MutationObserver(() => canvases.forEach(prepare)).observe(root, {
     attributes: true, attributeFilter: ["data-palette", "data-appearance", "data-background"],
   });
+  reduced.addEventListener("change", () => {
+    if (reduced.matches) {
+      time = 0;
+      for (const paint of frames.values()) paint(time);
+    }
+    sync();
+  });
+  document.addEventListener("visibilitychange", sync);
+  if (viewer) new MutationObserver(sync).observe(viewer, {attributes: true, attributeFilter: ["open"]});
 })();
