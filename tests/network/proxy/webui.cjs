@@ -11,6 +11,36 @@ const leaves = nodes.map(({name, type, delay}) => ({name, type, delay}));
 const groups = [{name: "lf-remote", selected: "Gemini", members: [...leaves.slice(0, 2), {name: "DIRECT", type: "Direct"}]}];
 const index = fs.readFileSync(path.join(assets, "index.html"), "utf8");
 
+async function checkPairing(page, width, language) {
+  const plate = page.locator(".pair-art");
+  await plate.waitFor();
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector(".pair-diagram");
+    return canvas && canvas.width >= 2 * canvas.clientWidth - 1;
+  });
+  const {color, aligned, ink, fits} = await plate.evaluate((art, mobile) => {
+    const form = document.querySelector(".pair-panel").getBoundingClientRect();
+    const box = art.getBoundingClientRect();
+    const canvas = art.querySelector("canvas");
+    const {data} = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+    let lines = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 80) lines++;
+    return {
+      color: getComputedStyle(art).backgroundColor,
+      aligned: Math.abs(form.width - box.width) < 1 && (mobile ? box.top >= form.bottom :
+        box.left >= form.right && box.top === form.top && box.height === form.height),
+      ink: lines / (canvas.width * canvas.height),
+      fits: document.documentElement.scrollWidth <= innerWidth,
+    };
+  }, width === 375);
+  assert.equal(color, language === "zh" ? "rgb(20, 208, 208)" : "rgb(255, 245, 0)");
+  assert.ok(aligned && fits && ink > .035 && ink < .3, JSON.stringify({aligned, fits, ink}));
+  await page.locator("#pair-code").fill("p".repeat(32));
+  await page.locator("#pair-form button").click();
+  await plate.waitFor({state: "hidden"});
+  assert.equal(await page.locator("#pair-code").inputValue(), "");
+}
+
 async function checkOverview(page, fixed) {
   await page.locator('nav a[href="#overview"]').click();
   await page.waitForSelector("#view-overview");
@@ -46,13 +76,30 @@ async function checkOverview(page, fixed) {
       return area.width > 90 && visible > pixels * .09 && visible < pixels * .34 && opaque < pixels * .12 &&
         labels.every(label => label.getBoundingClientRect().right <= area.left + 1);
     });
-    const ship = document.querySelector(".hero-vessel").getBoundingClientRect();
+    const canvas = document.querySelector(".hero-vessel");
+    const ship = canvas.getBoundingClientRect();
+    // Ignore the faint reticle and measure the actual ship, including the
+    // left side under the title. Reject a blank canvas or solid silhouette.
+    const {width, height} = canvas;
+    const {data} = canvas.getContext("2d").getImageData(0, 0, width, height);
+    let left = width, right = 0, ink = 0;
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] <= 110) continue;
+      const x = (i >> 2) % width;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      ink++;
+    }
+    const fraction = ink / (width * height);
     const title = document.querySelector("#mode-title").getBoundingClientRect();
-    return {cards, fullWidth: ship.width >= document.querySelector(".hero-main").clientWidth - 1,
+    return {cards, instruments: panels.map(p => p.dataset.draft),
+      drawn: left < width * .3 && right > width * .8 && fraction > .015 && fraction < .32,
+      fullWidth: ship.width >= document.querySelector(".hero-main").clientWidth - 1,
       behindTitle: ship.top <= title.top && ship.bottom >= title.bottom,
       fits: document.documentElement.scrollWidth <= innerWidth};
   });
-  assert.deepEqual(result, {cards: [true, true], fullWidth: true, behindTitle: true, fits: true});
+  assert.deepEqual(result, {cards: [true, true], instruments: ["arm", "antenna"],
+    drawn: true, fullWidth: true, behindTitle: true, fits: true});
 }
 
 async function check(browser, {fixed, language, width}) {
@@ -62,20 +109,24 @@ async function check(browser, {fixed, language, width}) {
   page.on("pageerror", (error) => errors.push(error.message));
   const status = {mode: "proxy", ready: true, routing_applied: fixed ? "proxy-only" : "rules",
     routing_epoch: 1, speed_binding: ids[0], egress_requested: fixed ? ids[1] : null};
-  await page.addInitScript(() => {
+  await page.addInitScript(paired => {
     sessionStorage.setItem("mihomo-space-scenes", JSON.stringify({remaining: ["saturn"]}));
-    localStorage.setItem("mihomo-ui-session", JSON.stringify({token: "x".repeat(40), expiresAt: Date.now() + 60000}));
-  });
+    if (paired) localStorage.setItem("mihomo-ui-session", JSON.stringify({token: "x".repeat(40), expiresAt: Date.now() + 60000}));
+  }, fixed);
   let hold = null, single = null;
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     assert.equal(url.origin, "http://console.invalid");
     const name = url.pathname;
     if (name === "/") {
-      return route.fulfill({contentType: "text/html", body: index.replace("<html ", '<html data-background="none" data-language="' + language + '" ')});
+      const palette = language === "zh" ? "wuling" : "valley";
+      const html = index.replace('data-palette="valley"', 'data-palette="' + palette + '"')
+        .replace("<html ", '<html data-background="space" data-language="' + language + '" ');
+      return route.fulfill({contentType: "text/html", body: html});
     }
     if (!name.startsWith("/api/")) return route.fulfill({path: path.join(assets, path.basename(name))});
     let result = {
+      "/api/pair": {token: "x".repeat(40), expires_in: 60},
       "/api/status": status, "/api/nodes": {groups, leaves},
       "/api/egress": {binding: ids[2], nodes}, "/api/sources": {selected: "test", sources: []},
       "/api/rule-egress": {group: "lf-remote", node: "Gemini", delay: 23},
@@ -91,6 +142,7 @@ async function check(browser, {fixed, language, width}) {
   });
   try {
     await page.goto("http://console.invalid/#nodes");
+    if (!fixed) await checkPairing(page, width, language);
     const cn = language === "zh";
     const all = page.locator("#speed-all-nodes");
     await page.waitForSelector("#speed-all-nodes:enabled");

@@ -130,7 +130,7 @@ const english = {
   "，再输入显示的一次性配对码。": ", then enter the one-time pairing code shown there.",
   "配对码": "Pairing code",
   "连接": "Connect",
-  "粘贴终端中的配对码": "Paste the pairing code from the terminal",
+  "粘贴终端中的配对码": "Paste pairing code",
   "系统网络模式": "System network mode",
   "读取中": "Reading",
   "启动代理": "Start proxy",
