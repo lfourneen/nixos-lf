@@ -2,6 +2,7 @@
   imports = [
     # Folders
     ./agent-skills
+    ./gio-view
     ./mihomo
     ./noctalia
 
