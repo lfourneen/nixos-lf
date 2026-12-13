@@ -351,6 +351,23 @@ in
     noctaliaPackage
   ];
 
+  # Run under systemd rather than Umbriel's autostart so a crashed or
+  # OOM-killed shell is restarted automatically.
+  systemd.user.services.noctalia = {
+    Unit = {
+      Description = "Noctalia shell";
+      PartOf = [ "graphical-session.target" ];
+      After = [ "graphical-session.target" ];
+    };
+    Service = {
+      ExecStart = "${noctaliaPackage}/bin/noctalia";
+      Restart = "on-failure";
+      RestartSec = 3;
+      MemoryMax = "4G";
+    };
+    Install.WantedBy = [ "graphical-session.target" ];
+  };
+
   # config.toml is Nix-managed: copy the generated directory on every
   # activation. Home Manager must remove the old Kitty symlink before
   # Noctalia's template can create a writable Kitty config.

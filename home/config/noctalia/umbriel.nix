@@ -33,7 +33,7 @@ let
   settings = {
     include.optional.files = [ "noctalia.toml" ];
     general = {
-      autostart = [ "noctalia" ];
+      autostart = [ ];
       show_cheatsheet = false;
       attach_modal_dialogs = false;
     };
