@@ -2,6 +2,8 @@
 
 [English](../maintenance.md) | 简体中文 | [文档目录](README_CN.md)
 
+Matrix 管理员可按[设备密钥续期与换机](hermes-matrix_CN.md#设备密钥续期与换机)维护 Tailscale 接入。检查代理门禁、恢复数据库和轮换 bot 凭据时请按同一手册操作。
+
 这套网络栈对 Mihomo、`sing-tun`、Gost 和 `dnsmasq` 打了本地补丁，外加一层受管 Firefox 包装。下面列出这些定制的源码入口，以及升级依赖前要核对的兼容性要点。
 
 ## 构建接入

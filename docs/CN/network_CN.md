@@ -166,6 +166,8 @@ Wi-Fi `wlo1` 归 NetworkManager 管，按稳定的 PCI 路径匹配。扫描用�
 
 Tailscale 不会自动接受 DNS、子网路由或出口节点，只给当前已认证 tailnet 的 MagicDNS 后缀配条件 DNS 路由。宿主入站默认只放行 Sunshine 串流（TCP 47984/47989/48010 和 UDP 47998/47999/48000/48002/48010），Sunshine 随图形会话启动，管理界面仅本机可访并关闭 UPnP，用法见[远程桌面操作](operations_CN.md#远程桌面)。
 
+开机切换网络模式时，Tailscale 与协调服务器的旧连接可能失去响应。[本机的 Tailscale 配置](../../system/config/network/tailscale/package.nix)会在连续 75 秒没收到 HTTP/2 帧时，通过原有加密连接发送一次探测。如果再等 15 秒仍无应答，客户端就会关闭这条连接，下次请求时重新连接。用 `tailscale status --json | jq '.Self.Online, .Health'` 可以检查电脑是否正在接收网络映射。即使手机还能连上，[缓存的规则也可能尚未反映最新的权限变更](https://tailscale.com/docs/reference/coordination-server-down)。
+
 Avahi 只在 loopback、tailnet 和显式开启的 AP 上广播，外网 Wi-Fi 客户端不发布。本配置没有导入 `sshd` 模块，单靠防火墙放行端口也不会自己起一个 SSH 监听。[time.nix](../../system/config/network/time.nix) 为 Chrony 配了认证 NTS（UDP 123、NTS-KE TCP 4460），靠 RTC/drift 恢复提供离线时间下限，保持证书时间校验且不设明文时间回退。[hardening.nix](../../system/config/network/hardening.nix) 提供了共享 sysctl、redirect/source-route 和内核模块限制，Nix daemon 的 `trusted-users` 也只留了 root。
 
 ## 访客与容器

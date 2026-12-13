@@ -46,9 +46,6 @@ let
         "*.lan" "*.local" "*.localhost" "*.test" "*.home.arpa" "*.internal"
         "*.wlan" "*.intranet" "*.private" "*.domain" "*.home" "*.host" "*.corp"
 
-        # QQ file downloads need real DNS answers for Hermes' SSRF check.
-        # This exact-host filter changes DNS only; routing stays rule-driven.
-        "grouptalk.c2c.qq.com"
         "localhost.ptlogin2.qq.com" "+.stun.*.*" "+.stun.*.*.*" "+.stun.*.*.*.*"
         "lens.l.google.com" "+.srv.nintendo.net" "+.stun.playstation.net" "+.xboxlive.com"
         "+.msftncsi.com" "+.msftconnecttest.com" "capture.apple.com"

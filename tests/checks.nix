@@ -766,6 +766,7 @@ let
       '';
 
       hermes-activation-vm = import ./system/hermes-activation-vm.nix { inherit self; };
+      hermes-matrix-vm = import ./system/hermes-matrix-vm.nix { inherit self; };
 
       skill-path-audit = pkgs.runCommand "skill-path-audit-tests" {
         nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pyyaml ])) ];

@@ -28,6 +28,7 @@
       "/var/lib/hermes"
       { directory = "/var/lib/hermes-containers"; user = "hermes-containers"; group = "hermes-containers"; mode = "0700"; }
       "/var/lib/lastlog"
+      { directory = "/var/lib/matrix-conduit"; user = "conduit"; group = "conduit"; mode = "0700"; }
       "/var/lib/NetworkManager"
       { directory = "/var/lib/netsec-dns-profiles"; mode = "0700"; }
       { directory = "/var/lib/network-identity"; mode = "0700"; }

@@ -42,7 +42,7 @@ let
     tcp = [ 53317 3389 5900 47984 47989 48010 25565 ];
     udp = [ 5353 53317 47998 47999 48000 48002 48010 ];
   };
-  
+
   # The AP uses its own guest role; a Wi-Fi client remains an uplink.
   hotspotEnable = config.my.hardening.hotspot.enable;
   tailnetIface = config.services.tailscale.interfaceName;
@@ -69,10 +69,10 @@ let
   privateProxyPorts = join (map toString [
     port.gostHttp port.gostRedirect port.mihomoMixed port.mihomoStrict port.mihomoTproxy
   ]);
-  
+
   # The firewall and the managed profile share the TUN device name.
   tunDev = config.my.proxy.tunDev;
-  
+
   # Network form of the fake-ip pool; the Mode-C guard exempts root to it so
   # proxy-mode's own TUN self-test can run while blocked.
   fakeIpNet = config.my.proxy.fakeIpNet;
@@ -104,7 +104,7 @@ let
   # (6666 -> 0x00001a0a), so the fragment emits that form and the live rules
   # compare equal to it.
   coreMark = "0x" + lib.toLower (lib.fixedWidthString 8 "0" (lib.toHexString m.mihomoMark));
-  
+
   # Root is an explicit administrative actor (also used by isolated fixtures),
   # not a blanket UID exemption. Other UIDs and packet-only marks cannot borrow
   # the core transport. This does not isolate a NET_ADMIN-capable core or root.
@@ -115,7 +115,7 @@ let
   exitProbeUid = toString m.uids.mihomoExitProbe;
   actorConnmark = "ct mark" + lib.optionalString config.my.proxy.coreNetns
     " & ${toString config.my.proxy.connmarkIdentityMask}";
-  
+
   # Loopback listeners owned by the core, DNS, relay and guest DNS services.
   # A process outside that trusted set that binds one of these can shadow the
   # real listener while it restarts.
@@ -608,7 +608,8 @@ in
   # Tailscale (encrypted tailnet; run `sudo tailscale up` once after install to login)
   services.tailscale = {
     enable = lib.mkDefault true;
-    package = pkgs.unstable.tailscale;
+    package = import ./tailscale/package.nix { inherit pkgs; };
+
     # resolved-policy installs only the authenticated MagicDNS suffix. Never
     # accept a tailnet's default resolver, subnet routes or exit-node state.
     extraSetFlags = [ "--accept-dns=false" "--accept-routes=false"

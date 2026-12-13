@@ -120,12 +120,14 @@ Edit system secrets as root with the system identity explicitly selected:
 
 ```sh
 sudo SOPS_AGE_KEY_FILE=/persist/secrets/age/system.key \
-  sops edit system/secrets/secrets.yaml  # API and messaging credentials
+  sops edit system/secrets/secrets.yaml  # API keys
 sudo SOPS_AGE_KEY_FILE=/persist/secrets/age/system.key \
   sops edit system/secrets/soul.yaml     # Hermes persona
 ```
 
 Saving as root changes file ownership, so restore it with `sudo chown "$USER": ...` before committing, then rebuild to apply the changes. Secret names and service ownership are declared in [sops.nix](system/programs/sops.nix).
+
+To chat with Hermes from Element X on your phone, follow the [Matrix setup guide](docs/hermes-matrix.md).
 
 ## Repository guide
 

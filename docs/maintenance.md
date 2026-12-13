@@ -2,6 +2,8 @@
 
 English | [简体中文](CN/maintenance_CN.md) | [Documentation](README.md)
 
+For Matrix, see [renewing device keys and replacing a phone](hermes-matrix.md#renewing-device-keys-and-replacing-a-phone). The same guide covers proxy gating, paired database recovery and bot credential rotation.
+
 The network stack carries local patches for Mihomo, `sing-tun`, Gost, and `dnsmasq`, along with a managed Firefox wrapper. This guide maps out where those customizations live and what to check before bumping dependencies.
 
 ## Build integration

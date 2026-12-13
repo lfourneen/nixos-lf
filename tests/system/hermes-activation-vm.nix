@@ -275,8 +275,11 @@ pkgs.testers.runNixOSTest {
                 pid=$(systemctl show 'hermes-time@*.service' -p MainPID --value)
                 test \"$(stat -c %u /proc/$pid)\" = 1201
                 test \"$(stat -Lc %d:%i /proc/$pid/cwd)\" = \"$(stat -Lc %d:%i /proc/$pid/root/work)\"
-                test \"$(readlink /proc/$pid/fd/0)\" = \"$(readlink /proc/$pid/fd/1)\"
-                test $(ls /proc/$pid/fd | wc -l) -ge 3
+                # MCP 2 keeps the socket on two private descriptors and
+                # diverts public stdin/stdout to /dev/null and stderr.
+                test \"$(readlink /proc/$pid/fd/0)\" = /dev/null
+                test \"$(readlink /proc/$pid/fd/1)\" = \"$(readlink /proc/$pid/fd/2)\"
+                readlink /proc/$pid/fd/* | grep '^socket:' | sort | uniq -d | grep -Fvx \"$(readlink /proc/$pid/fd/2)\"
                 if readlink /proc/$pid/fd/* | grep -Eq '^/(home|var|run)/'; then exit 1; fi
                 ${pkgs.python3}/bin/python3 ${./hermes-time-probe.py} process-env \"$pid\" ${trustKeys}
                 bridge=$(pgrep -P \"$(systemctl show hermes-agent -p MainPID --value)\" -x socat)

@@ -8,6 +8,7 @@ These guides document how the workstation's network stack fits together—traffi
 |---|---|
 | [Source layout](layout.md) | System/desktop ownership, network modules, build payloads, and test directories |
 | [Network architecture](network.md) | Traffic paths, A/B/C modes, firewall, uplinks, guests, and Tailscale |
+| [Hermes over Matrix](hermes-matrix.md) | Element X, Tailscale access, device expiry, backup and recovery |
 | [Link identity](identity.md) | MAC defaults, per-profile identities, coordinated DHCP/IPv6 migration, wired policy, and persisted state |
 | [Direct egress](egress.md) | Exception ledger, optional restricted B grants, time-server pins, and C blocking |
 | [DNS](dns.md) | Resolver responsibilities, shared domain filter, DNSSEC, optional strict encryption, recovery, and split DNS |

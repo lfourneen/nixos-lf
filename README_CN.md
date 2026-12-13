@@ -120,12 +120,14 @@ Hermes 的配置和技能都在 [system/programs/hermes/](system/programs/hermes
 
 ```sh
 sudo SOPS_AGE_KEY_FILE=/persist/secrets/age/system.key \
-  sops edit system/secrets/secrets.yaml  # API 和消息服务凭据
+  sops edit system/secrets/secrets.yaml  # API 密钥
 sudo SOPS_AGE_KEY_FILE=/persist/secrets/age/system.key \
   sops edit system/secrets/soul.yaml     # Hermes 人格设置
 ```
 
 用 root 保存会改掉文件属主，提交前记得 `sudo chown "$USER": ...` 改回来，再重建系统让修改生效。密钥名称和对应的服务属主都声明在 [sops.nix](system/programs/sops.nix)。
+
+想在手机上用 Element X 和电脑上的 Hermes 聊天，可以看 [Matrix 接入指南](docs/CN/hermes-matrix_CN.md)。
 
 ## 仓库导航
 

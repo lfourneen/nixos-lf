@@ -142,6 +142,10 @@ let
       };
       stateDirs = [ ];
     }}
+
+    # Keep the CLI on the same API key after a rotation, even when activation
+    # precedes sops-install-secrets. Replace the old managed .env as hermes.
+    ln -sfnT ${config.sops.templates."hermes.env".path} ${hermesHome}/.env
   '';
 
   # Writable state for the service. The state root, the backup directory and
@@ -215,10 +219,8 @@ in
     restart = "always";
     restartSec = 5;
 
-    # QQ Bot adapter needs aiohttp (and httpx, already a core dep).
+    # Includes the Matrix adapter, mautrix and E2EE dependencies.
     extraDependencyGroups = [ "messaging" ];
-
-    environmentFiles = [ config.sops.templates."hermes.env".path ];
 
     workingDirectory = "${stateDir}/workspace";
 
@@ -400,11 +402,22 @@ in
           lib.optional config.my.proxy.transparentApplications config.my.proxy.fakeIpNet;
       };
 
-      # Group ids come from QQ_GROUP_ALLOWED_USERS (sops): public repo, other people's groups.
-      platforms.qqbot = {
-        enabled = true;
-        group_policy = "allowlist";
+      # Activation deep-merges the saved profile. Explicitly turn off the old
+      # adapter so an earlier enabled flag cannot survive that merge.
+      platforms = {
+        qqbot.enabled = false;
+        matrix = {
+          enabled = true;
+          typing_indicator = false;
+        };
       };
+
+      # The owner's private room uses the full gateway toolset and configured MCPs.
+      platform_toolsets.matrix = [ "hermes-matrix" ];
+
+      # The Matrix adapter resolves HTTP_PROXY without passing a host to
+      # NO_PROXY. Its only peer is the authenticated host loopback listener.
+      gateway.trust_env = false;
 
       toolsets = [ "all" ];
 
@@ -431,7 +444,7 @@ in
         "git-ops"
         "cron-tasks"
         "code-analyzer"
-        "qqbot"
+        "matrix"
       ];
     };
 
@@ -596,7 +609,7 @@ in
       User = "hermes";
       Group = "hermes";
       Slice = "hermes.slice";
-      EnvironmentFile = config.sops.templates."hermes.env".path;
+      EnvironmentFile = [ config.sops.templates."hermes.env".path ];
       UnsetEnvironment = proxy.trustOverrideNames;
       ExecStart = lib.mkForce (trustedStart gatewayEnv (common.gatewayArgv cfg));
       ProtectSystem = "strict";
@@ -623,8 +636,11 @@ in
   };
 
   systemd.services.hermes-backend = {
+    after = [ "sops-install-secrets.service" ];
+    wants = [ "sops-install-secrets.service" ];
     environment = systemTrustEnv;
     serviceConfig = skillMounts // {
+      EnvironmentFile = [ config.sops.templates."hermes.env".path ];
       Slice = "hermes.slice";
       UnsetEnvironment = proxy.trustOverrideNames;
       ExecStart = lib.mkForce (trustedStart systemTrustEnv (common.backendArgv { inherit pkgs cfg; }));
@@ -639,4 +655,3 @@ in
     };
   };
 }
-

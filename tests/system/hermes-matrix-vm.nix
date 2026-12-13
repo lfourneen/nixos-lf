@@ -1,0 +1,261 @@
+# Exercise the generated units and private network without a tailnet or real credentials.
+{ self }:
+
+let
+  pkgs = self.nixosConfigurations.lfour.pkgs;
+
+  cfg = self.nixosConfigurations.lfour.config.services.hermes-agent;
+  common = import "${self.inputs.hermes-agent.outPath}/nix/moduleCommon.nix" { inherit (pkgs) lib; };
+  python = "${(common.effectivePackage cfg).hermesVenv}/bin/python3";
+
+  checkHome = pkgs.writeText "matrix-check-home.py" ''
+    import os, pwd, yaml
+    from pathlib import Path
+    from agent.prompt_builder import load_soul_md
+    from gateway.platforms.base import resolve_proxy_url
+    from tools.toolsets import _get_platform_tools
+    home = Path(os.environ["HERMES_HOME"])
+    assert home == Path("/var/lib/hermes/.hermes")
+    assert Path.cwd() == home.parent / "workspace"
+    assert os.geteuid() == pwd.getpwnam("hermes").pw_uid != 0
+    assert "persona-fixture" in load_soul_md()
+    assert not resolve_proxy_url(platform_env_var="MATRIX_PROXY")
+    assert (home/"memories/USER.md").read_text() == "existing profile"
+    assert (home/"memories/MEMORY.md").read_text() == "existing memory"
+    assert not any(k.startswith("QQ_") for k in os.environ)
+    assert (home/".env").is_symlink()
+    assert (home/".env").read_text().strip() == "DEEPSEEK_API_KEY=offline"
+    assert os.environ["DEEPSEEK_API_KEY"] == "offline"
+    config = yaml.safe_load((home/"config.yaml").read_text())
+    assert config["memory"]["memory_enabled"] and config["memory"]["user_profile_enabled"]
+    tools = _get_platform_tools(config, "matrix")
+    assert {"memory", "file", "terminal", "filesystem", "fetch"} <= tools, tools
+    assert all((home/"logs"/log).is_char_device() for log in ("agent.log", "errors.log", "gateway.log"))
+  '';
+
+  prepare = pkgs.writeText "matrix-test-state.py" ''
+    import json, logging, os, pathlib, sys, time
+    p = pathlib.Path("/run/proxy-mode")
+    p.mkdir(exist_ok=True)
+    mode = sys.argv[1]
+    if mode == "setup":
+        sys.path.insert(0, "${../../system/programs/hermes/matrix}")
+        import bootstrap
+        logging.disable(logging.CRITICAL)
+        os.umask(0o077)
+        os.environ.update(HOME="/dev/shm", HERMES_HOME="/dev/shm/.hermes", TMPDIR="/dev/shm")
+        (bootstrap.ROOT / "db").mkdir()
+        data = bootstrap.provision("${pkgs.matrix-conduit}/bin/conduit", "owner", {
+            "addresses": ["100.64.1.2"], "login": "owner@example.test"})
+        for key in ("domain", "policy", "conduit_seed", "crypto_seed", "owner_password"):
+            (p / key).write_text(data["matrix_" + key])
+        for key in ("matrix_user_id", "matrix_access_token"):
+            pathlib.Path("/run/secrets", key).write_text(data[key])
+        (p/"env").write_text("CONDUIT_SERVER_NAME=matrix.test\n")
+        (p/"bot").write_text("\n".join([
+            "MATRIX_HOMESERVER=http://127.0.0.1:6167",
+            "MATRIX_E2EE_MODE=required",
+            "MATRIX_DEVICE_ID=" + bootstrap.DEVICE,
+            "MATRIX_USER_ID=" + data["matrix_user_id"],
+            "MATRIX_ACCESS_TOKEN=" + data["matrix_access_token"],
+            "MATRIX_RECOVERY_KEY=" + data["matrix_recovery_key"],
+            "MATRIX_ALLOWED_USERS=" + data["matrix_owner"],
+            "MATRIX_ALLOWED_ROOMS=" + data["matrix_room"],
+            "MATRIX_HOME_ROOM=" + data["matrix_room"],
+            "MATRIX_REQUIRE_MENTION=false",
+            "MATRIX_REACTIONS=false",
+            "MATRIX_AUTO_THREAD=false",
+        ]) + "\n")
+    elif mode == "profile":
+        import asyncio
+        from aiohttp import ClientSession, UnixConnector
+
+        async def check_profile():
+            policy = json.loads((p/"policy").read_text())
+            headers = {"X-Forwarded-Host": "matrix.test", "X-Forwarded-Proto": "https",
+                       "Tailscale-User-Login": "owner@example.test", "X-Forwarded-For": "100.64.1.2"}
+            base = "http://localhost/_matrix/client/"
+            socket = UnixConnector(path="/run/matrix-ingress/tail.sock")
+            async with ClientSession(connector=socket, headers=headers) as phone:
+                async with phone.post(base + "v3/login", json={
+                        "type": "m.login.password", "identifier": {"type": "m.id.user", "user": policy["owner"]},
+                        "password": (p/"owner_password").read_text()}) as r:
+                    assert r.status == 200
+                    phone.headers["Authorization"] = "Bearer " + (await r.json())["access_token"]
+                async with phone.get(base + "v3/profile/" + policy["bot"]) as r:
+                    data = await r.json()
+                    assert data["displayname"] == "\u5c0f\u8d6b\u30fb\u304b\u306a\u30fb\ud55c\uae00"
+                    assert data["avatar_url"].startswith("mxc://matrix.test/")
+                async with phone.get(base + "v1/media/download/" + data["avatar_url"][6:]) as r:
+                    assert r.status == 200 and (await r.read()).startswith(b"\x89PNG")
+
+        asyncio.run(check_profile())
+    elif mode == "wal":
+        import sqlite3
+        db = sqlite3.connect("/var/lib/hermes/.hermes/platforms/matrix/store/crypto.db")
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        db.execute("CREATE TABLE retained_in_wal(id INTEGER)")
+        db.commit()
+        os._exit(0)  # Leave an uncheckpointed change for the import.
+    elif mode == "missing":
+        (p/"state.json").unlink(missing_ok=True)
+    else:
+        identity = dict(routing_epoch=6, policy_version=17)
+        boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        expiry = time.clock_gettime(time.CLOCK_BOOTTIME) + (240 if mode != "expired" else -1)
+        (p/"authorization.json").write_text(json.dumps(dict(boot_id=boot, until=expiry, **identity)))
+        content = json.dumps(dict(mode="proxy" if mode == "expired" else mode, **identity))
+        (p/"next").write_text("{" if mode == "invalid" else content)
+        (p/"next").replace(p/"state.json")
+  '';
+
+  tail = pkgs.writeShellScriptBin "tailscale" ''
+    case "$*" in
+      "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"matrix.test."},"CurrentTailnet":{"MagicDNSEnabled":true},"CertDomains":["matrix.test"]}' ;;
+      "serve status --json"|"funnel status --json") echo '{}' ;;
+      "serve --https=443 unix:/run/matrix-ingress/tail.sock") exec ${pkgs.coreutils}/bin/sleep infinity ;;
+      *) exit 1 ;;
+    esac
+  '';
+
+in
+pkgs.testers.runNixOSTest {
+  name = "hermes-matrix-gate";
+  node.specialArgs.inputs = self.inputs;
+
+  nodes.machine = { lib, ... }: {
+    imports = [
+      ../../system/config/machine.nix
+      self.inputs.hermes-agent.nixosModules.default
+      ../../system/programs/hermes/hermes.nix
+      ../../system/programs/hermes/matrix
+    ];
+    options.sops = lib.mkOption { type = lib.types.attrs; };
+    options.my.proxy.transparentApplications = lib.mkEnableOption "transparent routing";
+    options.my.proxy.fakeIpNet = lib.mkOption { type = lib.types.str; default = "198.18.0.0/16"; };
+    config = {
+      system.stateVersion = "26.11";
+      virtualisation.memorySize = 3072;
+      environment.systemPackages = [ pkgs.curl pkgs.iproute2 ];
+      services.hermes-agent = {
+        extraPackages = lib.mkForce [ ];
+      };
+      services.tailscale.package = tail;
+
+      sops = {
+        templates."hermes.env".path = "/run/secrets/rendered/hermes.env";
+        templates."hermes-matrix.env".path = "/run/proxy-mode/bot";
+        templates."matrix-conduit.env".path = "/run/proxy-mode/env";
+        secrets = {
+          matrix_policy.path = "/run/proxy-mode/policy";
+          matrix_domain.path = "/run/proxy-mode/domain";
+          matrix_conduit_seed.path = "/run/proxy-mode/conduit_seed";
+          matrix_crypto_seed.path = "/run/proxy-mode/crypto_seed";
+        };
+      };
+      systemd.tmpfiles.rules = [
+        "d /run/secrets/rendered 0755 root root -"
+        "f /run/secrets/rendered/hermes.env 0400 hermes hermes - DEEPSEEK_API_KEY=offline"
+        "f /run/secrets/rendered/SOUL.md 0400 hermes hermes - persona-fixture"
+      ];
+      systemd.services = lib.genAttrs [ "tailscaled" "sops-install-secrets" ] (_: {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+      }) // {
+        hermes-agent.preStart = lib.mkAfter ''
+          if [ ! -e "$HERMES_HOME/tested" ]; then
+            ${python} -B ${checkHome}
+            touch "$HERMES_HOME/tested"
+          fi
+        '';
+      };
+    };
+  };
+
+  testScript = ''
+    machine.start()
+    machine.wait_for_unit("multi-user.target")
+    machine.wait_for_unit("matrix-mode-gate.path")
+    machine.wait_for_unit("hermes-backend")
+    dashboard = machine.succeed("systemctl show -p MainPID --value hermes-backend")
+    def mode(value):
+        machine.succeed("${pkgs.python3}/bin/python3 ${prepare} " + value)
+
+    def closed():
+        machine.wait_until_succeeds("! systemctl is-active --quiet conduit.service matrix-ingress.socket matrix-ingress.service matrix-serve.service hermes-agent.service", timeout=35)
+        machine.wait_until_succeeds("systemctl show hermes-agent -p ActiveState --value | grep -x inactive", timeout=25)
+        machine.fail("curl -fsS --max-time 2 http://127.0.0.1:6167/_matrix/client/versions")
+        assert machine.succeed("systemctl show -p MainPID --value hermes-backend") == dashboard
+
+    def opened():
+        machine.succeed("systemctl is-active --quiet matrix-mode-gate.path")
+        for unit in ("conduit", "matrix-ingress", "hermes-agent", "matrix-serve"):
+            machine.wait_until_succeeds("systemctl is-active --quiet " + unit + ".service", timeout=40)
+        machine.wait_until_succeeds("curl -fsS --max-time 3 http://127.0.0.1:6167/_matrix/client/versions | grep simplified_msc3575")
+        machine.fail("curl -fsS --max-time 2 http://127.0.0.1:6167/_matrix/client/v3/account/whoami")
+
+    machine.succeed("unshare -n sh -c 'ip link set lo up && ${python} -B ${prepare} setup'")
+    closed()
+    mode("proxy")
+    home = "/var/lib/hermes/.hermes"
+    old = "/persist/var/lib/hermes-matrix"
+    live = home + "/platforms/matrix"
+    machine.succeed(f"printf 'existing profile' > {home}/memories/USER.md; "
+                    f"printf 'existing memory' > {home}/memories/MEMORY.md; "
+                    f"chown hermes:hermes {home}/memories/*.md")
+    # Exercise both a clean installation and the existing-device upgrade.
+    machine.succeed("systemctl start matrix-seed-hermes")
+    mode("wal")
+    machine.succeed(f"mkdir -p {old}/.hermes/platforms; mv {live} {old}/.hermes/platforms/matrix; "
+                    f"mv {old}/.hermes/platforms/matrix/.initialized {old}/; "
+                    f"echo '{{}}' > {old}/.hermes/platforms/matrix/store/sync_token.json; "
+                    f"chmod 0700 {old}; chown -R hermes-matrix:hermes-matrix {old}")
+    machine.succeed("systemctl start matrix-seed-conduit matrix-seed-hermes matrix-mode-gate")
+    machine.fail(f"test -e {live}")
+    closed()
+    machine.succeed("systemctl start matrix-import-store")
+    machine.succeed(f"test -s {live}/store/sync_token.json && test -s {old}/.hermes/platforms/matrix/store/crypto.db-wal")
+    machine.succeed(f"${pkgs.sqlite}/bin/sqlite3 -readonly {live}/store/crypto.db 'SELECT * FROM retained_in_wal'")
+    opened()
+    # Active alone also passes when the launcher dies during home initialization.
+    # A retained state file must belong to the currently running process.
+    def connected():
+        machine.wait_until_succeeds(
+            "systemctl is-active --quiet hermes-agent && "
+            "${pkgs.jq}/bin/jq -e --arg pid $(systemctl show hermes-agent -p MainPID --value) "
+            "'(.pid | tostring) == $pid and .platforms.matrix.state == \"connected\" and "
+            ".platforms.qqbot == null' /var/lib/hermes/.hermes/gateway_state.json", timeout=85)
+
+    connected()
+    # No real sudo, user profiles or credentials. Check the installed
+    # operator command, including its unprivileged image decoder.
+    command = "SUDO_UID=$(id -u nobody) hermes-matrix-profile"
+    machine.succeed("echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII= | base64 --decode > /tmp/avatar.png; chmod 0644 /tmp/avatar.png")
+    machine.fail("su -s /bin/sh hermes -c 'hermes-matrix-profile --name denied'")
+    machine.fail(command + " --picture /run/proxy-mode/crypto_seed </dev/null")
+    machine.succeed("truncate -s 20971521 /tmp/oversize.png; chmod 0644 /tmp/oversize.png")
+    # Exercise the actual TTY prompts. No partial update or upload until
+    # both replacements pass validation.
+    reply = machine.succeed(
+        "printf '\u5c0f\u8d6b\u30fb\u304b\u306a\u30fb\ud55c\uae00\\n/tmp/avatar.png\\n' | ${pkgs.util-linux}/bin/script -qec \"" +
+        command + " --name " + "\u6f22" * 33 + " --picture /tmp/oversize.png\" /dev/null", timeout=30)
+    assert "32" in reply and "20 MiB" in reply
+    assert reply.count("Enter a new") == 2
+    machine.succeed("mv /tmp/avatar.png /tmp/original-moved.png")
+    machine.fail(command + " --name denied --picture /tmp/oversize.png </dev/null")
+    machine.succeed("${python} -B ${prepare} profile")
+    tail = ("curl -fsS --max-time 3 --unix-socket /run/matrix-ingress/tail.sock "
+            "-H 'X-Forwarded-Host: matrix.test' -H 'X-Forwarded-Proto: https' "
+            "-H 'Tailscale-User-Login: owner@example.test' http://localhost/_matrix/client/versions ")
+    machine.succeed(tail + "-H 'X-Forwarded-For: 100.64.1.2'")
+    machine.fail(tail + "-H 'X-Forwarded-For: 100.64.1.3'")
+    for state in ("direct", "blocked", "invalid", "unknown", "missing", "expired"):
+        mode(state)
+        closed()
+        mode("proxy")
+        opened()
+    connected()
+    machine.succeed("${python} -B ${prepare} profile")
+    assert machine.succeed("systemctl show -p MainPID --value hermes-backend") == dashboard
+  '';
+}

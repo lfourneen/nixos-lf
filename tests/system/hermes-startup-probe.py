@@ -37,14 +37,14 @@ async def use_time():
         async with ClientSession(reader, writer) as session:
             await session.initialize()
             tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-            assert "Pacific/Auckland" in tools["get_current_time"].inputSchema["properties"]["timezone"]["description"]
+            assert "Pacific/Auckland" in tools["get_current_time"].input_schema["properties"]["timezone"]["description"]
             result = await session.call_tool("get_current_time", {"timezone": "UTC"})
-            assert not result.isError
+            assert not result.is_error
             assert json.loads(result.content[0].text)["timezone"] == "UTC"
             result = await session.call_tool("convert_time", {
                 "source_timezone": "UTC", "time": "12:00", "target_timezone": "Asia/Taipei",
             })
-            assert not result.isError
+            assert not result.is_error
             assert json.loads(result.content[0].text)["target"]["datetime"][11:16] == "20:00"
             Path("time-mcp-ready").touch()
             await asyncio.Event().wait()

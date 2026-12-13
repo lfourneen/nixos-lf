@@ -87,9 +87,6 @@ in
 
       secrets = {
         "hermes_api_key" = {};
-        "qq_app_id" = {};
-        "qq_client_secret" = {};
-        "qq_group_allowed_users" = {};
         "hermes_soul" = { sopsFile = ../secrets/soul.yaml; key = "soul"; };
         "sandbox" = { sopsFile = ../secrets/skill.yaml; };
 
@@ -101,18 +98,43 @@ in
           group = "root";
           mode = "0400";
         };
+      } // lib.genAttrs [
+        "matrix_domain" "matrix_owner" "matrix_room" "matrix_user_id" "matrix_policy"
+        "matrix_access_token" "matrix_recovery_key" "matrix_crypto_seed" "matrix_conduit_seed"
+      ] (_: { sopsFile = ../secrets/matrix-secrets.yaml; mode = "0400"; });
+
+      # Only PID 1 reads Matrix environment files. The local CLI and dashboard
+      # get the model key alone. Provisioning passwords stay encrypted.
+      templates."matrix-conduit.env" = {
+        content = ''CONDUIT_SERVER_NAME="${config.sops.placeholder.matrix_domain}"'';
+        mode = "0400";
+      };
+      templates."hermes-matrix.env" = {
+        content = ''
+          MATRIX_HOMESERVER=http://127.0.0.1:6167
+          MATRIX_E2EE_MODE=required
+          MATRIX_DEVICE_ID=HERMES01
+          MATRIX_USER_ID="${config.sops.placeholder.matrix_user_id}"
+          MATRIX_ACCESS_TOKEN="${config.sops.placeholder.matrix_access_token}"
+          MATRIX_RECOVERY_KEY="${config.sops.placeholder.matrix_recovery_key}"
+          MATRIX_ALLOWED_USERS="${config.sops.placeholder.matrix_owner}"
+          MATRIX_ALLOWED_ROOMS="${config.sops.placeholder.matrix_room}"
+          MATRIX_HOME_ROOM="${config.sops.placeholder.matrix_room}"
+          MATRIX_REQUIRE_MENTION=false
+          MATRIX_REACTIONS=false
+          MATRIX_AUTO_THREAD=false
+          MATRIX_MAX_MEDIA_BYTES=20971520
+        '';
+        mode = "0400";
       };
 
       templates."hermes.env" = {
         content = ''
           DEEPSEEK_API_KEY="${config.sops.placeholder."hermes_api_key"}"
-          QQ_APP_ID="${config.sops.placeholder."qq_app_id"}"
-          QQ_CLIENT_SECRET="${config.sops.placeholder."qq_client_secret"}"
-          QQ_GROUP_ALLOWED_USERS="${config.sops.placeholder."qq_group_allowed_users"}"
         '';
         owner = "hermes";
         group = "hermes";
-        mode = "0600";
+        mode = "0400";
       };
 
       # Persona file: hermes-agent's preStart installs it into HERMES_HOME.
@@ -121,6 +143,7 @@ in
         owner = "hermes";
         group = "hermes";
         mode = "0400";
+        restartUnits = [ "hermes-agent.service" ];
       };
 
       # Skill body: preStart installs it as skills/nix-missing-tool/SKILL.md.
