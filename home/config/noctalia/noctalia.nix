@@ -252,6 +252,9 @@ let
       external_ip_enabled = true;
       font_family = "Maple Mono NF CN";
       lang = "";
+      # Give desktop entries their own app.slice units so the shell's memory
+      # limit and restart lifecycle do not include browsers, editors or copies.
+      launch_apps_as_systemd_services = true;
       umbriel_overview_type_to_launch_enabled = true;
       password_style = "random";
       polkit_agent = true;
@@ -363,6 +366,9 @@ in
       ExecStart = "${noctaliaPackage}/bin/noctalia";
       Restart = "on-failure";
       RestartSec = 3;
+      # A helper's OOM exit must not stop the shell. A failure of the main
+      # process still triggers Restart=on-failure.
+      OOMPolicy = "continue";
       MemoryMax = "4G";
     };
     Install.WantedBy = [ "graphical-session.target" ];

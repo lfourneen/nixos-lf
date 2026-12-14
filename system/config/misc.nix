@@ -130,10 +130,14 @@ in
     r ${mapleFontRule}/etc/fonts/conf.d/54-maple-medium-italic.conf,
   '';
 
-  # Large repos plus editors/browsers can exhaust inotify watches; raise the
-  # per-user budget so recursive watchers do not fail with ENOSPC.
   boot.kernel.sysctl = {
+    # Large repos plus editors/browsers can exhaust inotify watches.
     "fs.inotify.max_user_watches" = 1048576;
     "fs.inotify.max_user_instances" = 1024;
+
+    # Start background writeback early during large file copies. The kernel's
+    # ratio defaults let several GiB accumulate before writers are throttled.
+    "vm.dirty_background_bytes" = 128 * 1024 * 1024;
+    "vm.dirty_bytes" = 512 * 1024 * 1024;
   };
 }
