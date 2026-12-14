@@ -35,6 +35,7 @@
     trash-cli
 
     # Search & files
+    gnome-text-editor
     ripgrep-all
     yazi
 
