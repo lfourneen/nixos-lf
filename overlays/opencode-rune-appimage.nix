@@ -2,10 +2,10 @@
 
 let
   pname = "opencode-rune";
-  version = "0.0.0-dev-597";
+  version = "0.0.0-dev-610";
   src = pkgs.fetchurl {
     url = "https://github.com/anomalyco/opencode-rune/releases/download/v${version}/OpenCode-Rune-${version}-linux-x64.AppImage";
-    hash = "sha256-SY/eWxudHooECfeCNUDRMepnkslZiZ8GUISYAfzxbrg=";
+    hash = "sha256-sqYo5W01lV1n/rBAozbg/sZgKXWHgdXyOTTo+j+Uj3s=";
   };
   appDir = pkgs.appimageTools.extract { inherit pname version src; };
 
