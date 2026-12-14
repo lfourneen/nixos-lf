@@ -81,6 +81,11 @@ pkgs.testers.runNixOSTest {
         machine.succeed(desktop(daily + " --check"))
         machine.fail(desktop(identity + " --check"))
         machine.fail(desktop(portal))
+        publish("rules")
+        for entry in (daily, identity):
+            refused = machine.fail(desktop(entry + " --check") + " 2>&1")
+            assert "listener observation unavailable" in refused, refused
+        machine.succeed("touch /run/fixture-firefox-listeners-ready")
         for name, entry in [("daily", daily), ("identity", identity)]:
             publish("rules")
             machine.succeed(desktop(entry + " --check"))

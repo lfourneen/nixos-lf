@@ -350,6 +350,8 @@ let
         windowsConfig = (self.nixosConfigurations.lfour.extendModules {
           modules = [ ({ lib, ... }: {
             my.proxy.transparentApplications = lib.mkForce false;
+            # Also exercise the supervisor's one-shot listener check.
+            my.proxy.residentChecks = lib.mkForce false;
             home-manager.users.${desktopUser}.my.firefox = {
               videoSiteCompat = false;
               windowsUserAgentDomains = [ "windows-ua.invalid" ];
@@ -362,7 +364,11 @@ let
         fixtureConfig = (self.nixosConfigurations.lfour.extendModules {
           modules = [ ({ lib, ... }: {
             my.proxy.transparentApplications = lib.mkForce false;
-            my.proxy.listenerCheck = lib.mkForce "${pkgs.coreutils}/bin/true";
+            # The VM simulates the controller without starting the proxy core.
+            my.proxy.listenerCheck = lib.mkForce (pkgs.writeShellScript "fixture-firefox-listeners" ''
+              [[ $# == 1 && $1 == core ]] || exit 1
+              [[ -f /run/fixture-firefox-listeners-ready ]] || exit 2
+            '');
           }) ];
         }).config;
         home = fixtureConfig.home-manager.users.${desktopUser};
@@ -746,6 +752,7 @@ let
       } ''
         export PYTHONDONTWRITEBYTECODE=1
         python3 ${repoSource}/scripts/maintainer.py --check --json
+        python3 ${repoSource}/tests/network/maintenance/test_maintenance_inventory.py
         touch "$out"
       '';
 

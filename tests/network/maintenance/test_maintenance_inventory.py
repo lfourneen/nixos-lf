@@ -182,6 +182,32 @@ class MaintenanceInventoryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assert_error(outcome, 'required')
 
+    def test_failed_nix_eval_reports_one_blocker_and_preserves_pins(self):
+        spec = importlib.util.spec_from_file_location('checker', self.root / 'scripts/maintainer.py')
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        inventory = self.inventory()
+        inventory['lock_graph_sha256'] = checker.lock_graph_digest(FIXTURE_LOCK)
+        self.save_inventory(inventory)
+        lock = copy.deepcopy(FIXTURE_LOCK)
+        lock['nodes']['nixpkgs']['locked']['rev'] = 'b' * 40
+        self.write_json('flake.lock', lock)
+        sources = self.root / inventory['network_sources']
+        original = sources.read_bytes()
+
+        failure = subprocess.CalledProcessError(1, ['nix', 'eval'])
+        with patch.object(checker.subprocess, 'check_output', side_effect=failure):
+            for mode in ('--plan-pins', '--sync-pins'):
+                with self.subTest(mode=mode), redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(checker.main([mode, '--json']), 1)
+                    errors = json.loads(output.getvalue())['errors']
+                    self.assertEqual([e['code'] for e in errors], ['pin-update'])
+                    self.assertIn('nix eval', errors[0]['message'])
+        self.assertEqual(self.inventory(), inventory)
+        self.assertEqual(sources.read_bytes(), original)
+        _, outcome = self.run_checker('--check')
+        self.assertEqual({e['code'] for e in outcome['errors']}, {'flake-graph', 'flake-mismatch'})
+
     def test_pin_update_previews_then_refreshes_only_changed_records(self):
         spec = importlib.util.spec_from_file_location('checker', CHECKER)
         checker = importlib.util.module_from_spec(spec)

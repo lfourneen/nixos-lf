@@ -423,6 +423,9 @@ def write_pin_updates(root, original, updates):
 def update_pins(root, outcome, *, write=False):
     if any(error['code'] not in {'flake-graph', 'flake-mismatch'} for error in outcome['errors']):
         return outcome
+    # These differences are the inputs to a sync. If evaluation fails, avoid
+    # reporting them as additional failures and asking the user to sync again.
+    outcome['errors'].clear()
 
     inventory_path = root / INVENTORY
     lock_path = root / FLAKE_LOCK
@@ -441,7 +444,11 @@ def update_pins(root, outcome, *, write=False):
         'nix', 'eval', '--no-update-lock-file', '--json',
         '.#nixosConfigurations.lfour.config.my.proxy.upgradeSources',
     ]
-    selected = json.loads(subprocess.check_output(args, cwd=root, stdin=subprocess.DEVNULL, text=True))
+    try:
+        selected = json.loads(subprocess.check_output(args, cwd=root, stdin=subprocess.DEVNULL, text=True))
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f'nix eval failed to read network fingerprints (exit {error.returncode}). '
+                         'No pins were written.') from error
     plan = runpy.run_path(str(sources_path.with_name('upgrades.py')))['plan'](review, selected)
 
     changed_inputs = []
@@ -584,7 +591,7 @@ def main(argv=None):
     if args.plan_pins or sync_pins:
         try:
             outcome = update_pins(root, outcome, write=sync_pins)
-        except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
+        except (OSError, KeyError, ValueError) as error:
             add_error(outcome['errors'], 'pin-update', str(error))
             outcome['ok'] = False
     if observe_runtime:

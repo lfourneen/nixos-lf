@@ -31,7 +31,7 @@ let
       auto-route = false;
       auto-redirect = false;
       dns-hijack = [ "any:53" ];
-      inet4-address = [ "198.18.0.1/30" ];
+      # Mihomo derives the IPv4 address from dns.fake-ip-range.
       inet6-address = [ "fdfe:dcba:9876::1/126" ];
     };
 
@@ -46,10 +46,9 @@ let
     rules = [ "MATCH,P" ];
   };
 
-  policy = pkgs.writeText "core-netns-policy.json" (builtins.toJSON {
-    "tun.enable" = true;
-    "tun.auto-route" = false;
-    "tun.auto-redirect" = false;
+  # The managed core reconstructs the entire TUN from the system policy.
+  tunPolicy = pkgs.lib.mapAttrs' (key: value: pkgs.lib.nameValuePair "tun.${key}" value) profile.tun;
+  policy = pkgs.writeText "core-netns-policy.json" (builtins.toJSON (tunPolicy // {
     mixed-port = 7897;
     allow-lan = true;
     lf-private-targets = {
@@ -57,7 +56,7 @@ let
       prefixes = [ "10.0.0.0/8" "192.168.0.0/16" "127.0.0.0/8" "fc00::/7" "::1/128" ];
       subscription-trust = "fixed";
     };
-  });
+  }));
 
 in
 pkgs.testers.runNixOSTest {
@@ -146,6 +145,6 @@ pkgs.testers.runNixOSTest {
         print(machine.execute("cat /tmp/core-netns.log; journalctl -u core-netns -u netns-node0 -u netns-node1 --no-pager -n 80; nft list table inet lf_core_prototype"))
         raise
     finally:
-        machine.copy_from_vm("/tmp/core-netns.log")
+        machine.copy_from_machine("/tmp/core-netns.log")
   '';
 }

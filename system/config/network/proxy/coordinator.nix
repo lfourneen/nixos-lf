@@ -194,7 +194,7 @@ let
     snapshot_required = config.my.proxy.managedCoreEnabled;
     digest_file = "/run/proxy-mode/config-digest";
     authorization_file = "/run/proxy-mode/authorized-config";
-    listener_check = if resident then hostCheck else listenerCheck;
+    listener_check = if resident then hostCheck else config.my.proxy.listenerCheck;
     runtime = "/run/proxy-mode";
     budget_seconds = config.my.proxy.healthBudgetSeconds;
     request_timeout_seconds = config.my.proxy.healthRequestTimeoutSeconds;
@@ -293,7 +293,7 @@ let
     (if config.my.proxy.runtimeRouting then [ "rules" "proxy-only" ] else [ "default" ]) (mode:
       pkgs.writeText "proxy-desktop-${mode}-health.json" (builtins.toJSON {
         inherit (healthConfig) budget_seconds;
-        listener_check = listenerCheck;
+        listener_check = config.my.proxy.listenerCheck;
         expected = if mode == "default" then healthConfig.expected else routingExpected mode;
         socket = frontSock;
       }));

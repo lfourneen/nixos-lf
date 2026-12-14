@@ -52,6 +52,6 @@ pkgs.testers.runNixOSTest {
         print(machine.execute("cat /tmp/isolation.log"))
         raise
     finally:
-        machine.copy_from_vm("/tmp/isolation.log")
+        machine.copy_from_machine("/tmp/isolation.log")
   '';
 }

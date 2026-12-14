@@ -17,6 +17,9 @@ let
     rootHealthSettings = config.my.proxy.healthSettings;
     routingHealthSettings = config.my.proxy.routingHealthSettings;
     desktopHealthSettings = config.my.proxy.desktopHealthSettings;
+    inherit (config.my.proxy) listenerCheck listenerSettings;
+    observerCommand = if config.my.proxy.residentChecks
+      then config.systemd.services.proxy-host-checks.serviceConfig.ExecStart else null;
     desktopUid = config.users.users.${config.my.machine.desktopUser}.uid;
     inherit expectVideoCompat;
     policies = home.programs.firefox.policies;

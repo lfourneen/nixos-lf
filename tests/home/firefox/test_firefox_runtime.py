@@ -12,6 +12,7 @@ import select
 import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import struct
 import subprocess
@@ -26,16 +27,29 @@ package = Path(manifest["package"])
 settings = json.loads(Path(manifest["settings"]).read_text())
 windows_domains = manifest["windowsUserAgentDomains"]
 # Browser preflight must not inherit the root-only controller/snapshot inputs.
-# Keep its live policy and passive listener checks identical to the supervisor's.
+# The desktop runs the passive check directly. The supervisor can delegate
+# the same listener configuration to its private, root-only observer.
 assert settings["healthSettings"] == manifest["desktopHealthSettings"]
 root_health = json.loads(Path(manifest["rootHealthSettings"]).read_text())
+listener_args = shlex.split(Path(manifest["listenerCheck"]).read_text(), comments=True)
+assert manifest["listenerSettings"] in listener_args
+if manifest["observerCommand"] is not None:
+    observer_settings = Path(shlex.split(manifest["observerCommand"])[-2])
+    observer = json.loads(observer_settings.read_text())
+    assert observer["listenerSettings"] == manifest["listenerSettings"]
+    assert observer["listeners"] in listener_args
+    assert root_health["listener_check"] != manifest["listenerCheck"]
+else:
+    assert root_health["listener_check"] == manifest["listenerCheck"]
 assert set(settings["healthSettings"]) == {"rules", "proxy-only"}
 for mode, path in settings["healthSettings"].items():
     desktop_health = json.loads(Path(path).read_text())
     mode_health = json.loads(Path(manifest["routingHealthSettings"][mode]).read_text())
     assert set(desktop_health) == {"budget_seconds", "listener_check", "expected", "socket"}
     assert desktop_health["socket"] == f'/run/user/{manifest["desktopUid"]}/mihomo/controller.sock'
-    for key in ("expected", "listener_check", "budget_seconds"):
+    assert desktop_health["listener_check"] == manifest["listenerCheck"]
+    assert mode_health["listener_check"] == root_health["listener_check"]
+    for key in ("expected", "budget_seconds"):
         assert desktop_health[key] == mode_health[key], (mode, key)
 isolated_settings = {name: json.loads(Path(path).read_text()) for name, path in manifest["isolatedSettings"].items()}
 for isolated in isolated_settings.values():

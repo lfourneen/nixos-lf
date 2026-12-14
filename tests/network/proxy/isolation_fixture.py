@@ -222,15 +222,20 @@ for identity in ('second', 'third'):
     assert finding['audit']['verdict'] == 'pass', finding
     stage.remember_settled(runtime, state, (state/'authorized-config').read_text().strip(), time.time(), st)
     print('TLS register/refresh/parser/audit pass and explicit baseline persisted:', identity, flush=True)
-# Mode A can drain the refresh queue without the live proxy supervisor.
+# Mode A prepares the current source without a live proxy supervisor.
+selection = Path(bs['root'], 'selected')
+assert selection.resolve().name == 'third'
 previous_intent = (state / 'intent').read_text()
 previous_mode = (state / 'state.json').read_text()
 (state / 'intent').write_text('direct')
 (state / 'state.json').write_text('{"mode":"direct"}')
-broker('automatic')
+broker('automatic', '--request')
 (state / 'intent').write_text(previous_intent)
 (state / 'state.json').write_text(previous_mode)
-assert selection.resolve().name == 'second'
+attempt = stage.read_record(state / 'source-refresh-attempt.json')
+assert attempt['source'] == 'third' and attempt['result'] == 'prepared', attempt
+assert not (state / 'source-refresh-pending').exists()
+assert selection.resolve().name == 'third'
 select_registered('fixture')
 (state / 'authorize-window').touch()
 stage.stage(st, str(profile_dir/'mihomo.yaml'), validate)
@@ -313,7 +318,22 @@ try:
     while not Path('/run/fixture-core.sock').exists():
         assert core.poll() is None and time.monotonic()<end
         time.sleep(.1)
-    Path('/run/readiness.py').write_text("from pathlib import Path\ndef readiness(**kwargs):\n m=Path('/run/fixture-mode').read_text().strip()\n return {'mode':m,'ready':m=='proxy'}\n")
+    Path('/run/readiness.py').write_text("""import json
+from pathlib import Path
+
+def read(path):
+    return json.loads(path.read_text())
+
+def readiness(**kwargs):
+    mode = Path('/run/fixture-mode').read_text().strip()
+    return dict(mode=mode, ready=mode == 'proxy', policy_version=1, authorization_lease={'required': True})
+""")
+    lease = Path('/run/proxy-mode/authorization.json')
+    lease.parent.mkdir(exist_ok=True)
+    def authorize(seconds):
+        lease.write_text(json.dumps(dict(policy_version=1, boot_id=stage.boot_id(state),
+            until=time.clock_gettime(time.CLOCK_BOOTTIME) + seconds)))
+    authorize(60)
     Path('/run/fixture-mode').write_text('proxy')
     Path('/run/relay-settings.json').write_text(json.dumps(dict(stateModule='/run/readiness.py', port=7898, coreUid=0, maxAge=10, verificationMaxAge=10)))
     command('systemctl','start','fixture-relay.socket')
@@ -321,6 +341,13 @@ try:
     target='http://1.1.1.1:18082/marker'
     client=['ip','netns','exec','browser',s['python'],s['network'],'browser','--socket','/run/fixture-relay.sock','--port','18080','--',
             'curl','--noproxy','','-fsS','--max-time','4','-x','http://127.0.0.1:18080',target]
+    assert command(*client).stdout == 'remote'
+    # An expired authorization must block the relay even in ready mode B.
+    authorize(0)
+    time.sleep(.25)
+    assert subprocess.run(client, capture_output=True).returncode
+    authorize(60)
+    time.sleep(.25)
     assert command(*client).stdout == 'remote'
     # No namespace route, including loopback destinations in the host.
     assert subprocess.run(['ip','netns','exec','browser','curl','--noproxy','*','--max-time','1',target], capture_output=True).returncode

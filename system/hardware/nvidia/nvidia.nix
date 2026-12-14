@@ -4,20 +4,31 @@ let
   nvidiaDriver =
     (pkgs.unstable.linuxPackagesFor config.boot.kernelPackages.kernel).nvidiaPackages.latest;
 
-  # Backport NVIDIA/open-gpu-kernel-modules#1525 for the driver releases that
-  # still allocate the atomic state with nv_drm_calloc. Recheck the allocation
-  # when updating the driver version.
-  nvidiaPackage =
-    if builtins.elem nvidiaDriver.version [ "615.78.08" "620.73.04" ] then
-      nvidiaDriver.overrideAttrs (previous: {
-        passthru = previous.passthru // {
-          open = previous.passthru.open.overrideAttrs (module: {
-            patches = module.patches ++ [ ./nvidia-drm-atomic-state-kvzalloc.patch ];
-          });
-        };
-      })
-    else
-      nvidiaDriver;
+  # Backport NVIDIA/open-gpu-kernel-modules#1525 while the driver still uses
+  # a contiguous allocation for DRM atomic state. Both cleanup paths must
+  # accept the vmalloc fallback, including when initialization fails.
+  nvidiaPackage = nvidiaDriver.overrideAttrs (previous: {
+    passthru = previous.passthru // {
+      open = previous.passthru.open.overrideAttrs (module: {
+        postPatch = (module.postPatch or "") + ''
+          modeset=kernel-open/nvidia-drm/nvidia-drm-modeset.c
+          alloc='nv_drm_calloc(1, sizeof(*nv_state))'
+          if grep -Fq "$alloc" "$modeset"; then
+            if [ "$(grep -Fc 'nv_drm_free(nv_state);' "$modeset")" -ne 2 ]; then
+              echo "NVIDIA DRM atomic state cleanup changed. Review the allocation backport." >&2
+              exit 1
+            fi
+            substituteInPlace "$modeset" \
+              --replace-fail '#include <linux/dma-fence.h>' '#include <linux/dma-fence.h>
+          #include <linux/mm.h>
+          #include <linux/slab.h>' \
+              --replace-fail "$alloc" 'kvzalloc(sizeof(*nv_state), GFP_KERNEL)' \
+              --replace-fail 'nv_drm_free(nv_state);' 'kvfree(nv_state);'
+          fi
+        '';
+      });
+    };
+  });
 
   # Restores the full FP16/BF16/TF32 tensor-core throughput that GeForce cards
   # ship capped. Loaded from the initrd *before* nvidia binds the GPU.

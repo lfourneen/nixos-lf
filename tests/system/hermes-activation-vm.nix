@@ -215,7 +215,7 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     layout = ${builtins.toJSON layout}
 
-    start_all()
+    machine.start()
     machine.wait_for_unit("multi-user.target")
 
     def check_layout():
@@ -263,8 +263,8 @@ pkgs.testers.runNixOSTest {
         check_layout()
         assert len(backups()) == 1, backups()
 
-    with subtest("real time MCP and both launch environments"):
-        for vm in (machine, transparent):
+    def check_launch(vm: BaseMachine):
+        with subtest(f"real time MCP and launch environment on {vm.name}"):
             ready = "/var/lib/hermes/workspace"
             vm.wait_until_succeeds(f"test -f {ready}/time-mcp-ready -a -f {ready}/backend-env-ready", timeout=30)
             vm.succeed("${pkgs.python3}/bin/python3 ${./hermes-time-probe.py} host")
@@ -285,6 +285,8 @@ pkgs.testers.runNixOSTest {
                 bridge=$(pgrep -P \"$(systemctl show hermes-agent -p MainPID --value)\" -x socat)
                 test -z \"$(tr '\\0' '\\n' </proc/$bridge/environ)\"
             """)
+
+    check_launch(machine)
 
     with subtest("managed skill and its parent are pinned inside both units"):
         ready = "/var/lib/hermes/workspace"
@@ -343,5 +345,11 @@ pkgs.testers.runNixOSTest {
         machine.succeed("chown root:hermes /var/lib/hermes/.gitconfig")
         machine.succeed("/run/current-system/activate")
         check_layout()
+
+    # The two routing modes are independent. Keep only one guest in memory.
+    machine.shutdown()
+    transparent.start()
+    transparent.wait_for_unit("multi-user.target")
+    check_launch(transparent)
   '';
 }

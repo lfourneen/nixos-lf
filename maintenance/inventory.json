@@ -27,7 +27,7 @@
       "pins": [],
       "flake": {
         "input": "nixpkgs",
-        "rev": "4d32be5ef474bfdd57d7074c70e61e1f029b62af"
+        "rev": "ff8c1669a92f2e940794464130164ea73ed8c9a6"
       }
     },
     {
@@ -65,7 +65,7 @@
       "pins": [],
       "flake": {
         "input": "home-manager",
-        "rev": "2020811f261f0a8257e5da64fcff740fb11e6b2e"
+        "rev": "3be7d9ff828ecc71ea5f1228ccaa235e59c510a0"
       }
     },
     {
@@ -84,7 +84,7 @@
       "pins": [],
       "flake": {
         "input": "llm-agents",
-        "rev": "78a992339d037294fb0c1672d34cd4c67dd3db77"
+        "rev": "92ed3c3ffc6ce4331415c5167b7f84068b9a4d46"
       }
     },
     {
@@ -103,7 +103,7 @@
       "pins": [],
       "flake": {
         "input": "noctalia",
-        "rev": "5e06dde3a3f668f6861e33b83139c16500642879"
+        "rev": "a7117a5f49069c0f539a000b96eadbd76d655309"
       }
     },
     {
@@ -122,7 +122,7 @@
       "pins": [],
       "flake": {
         "input": "umbriel",
-        "rev": "6d7fedda447450b7bb8e17fa14e301fdf29ff8a7"
+        "rev": "1fe24c1f099e033c2f43f2c97ae8c0adeb1938bd"
       }
     },
     {
@@ -141,7 +141,7 @@
       "pins": [],
       "flake": {
         "input": "xdg-desktop-portal-umbriel",
-        "rev": "605ae52badf5895c9c7d9fc577fb152f2aed5896"
+        "rev": "cec1474cb7f0cdc1ebe1d7087694aeef2d297140"
       }
     },
     {
@@ -160,7 +160,7 @@
       "pins": [],
       "flake": {
         "input": "noctalia-greeter",
-        "rev": "ae4db8dbcc10662e5f63900b781e77905d3f5e61"
+        "rev": "ad1c249d442096dda20fb895782e85ab8b422b15"
       }
     },
     {
@@ -179,7 +179,7 @@
       "pins": [],
       "flake": {
         "input": "luciole",
-        "rev": "f340211d9660e7f456b5d427e2ae3c5f4ef3e91d"
+        "rev": "4a9bc912373868181d128f52607aaf5bc38c50e3"
       }
     },
     {
@@ -255,7 +255,7 @@
       "pins": [],
       "flake": {
         "input": "hermes-agent",
-        "rev": "750c82d8c6ea29fe0d431cd71d4baef86692eb64"
+        "rev": "0d1146454c1f98757ec420f14ab480c29dc8367e"
       }
     },
     {
@@ -747,5 +747,5 @@
       "network_ref": "browser-isolation"
     }
   ],
-  "lock_graph_sha256": "ef50cdc5cab71c29f34a32f7e84d519cb4b09457aa94fe58d2fbbf069269be67"
+  "lock_graph_sha256": "7aea998d3931f6c40efb05bf77ef5b61da9d3799aba6905301e9c93f9638e3cf"
 }

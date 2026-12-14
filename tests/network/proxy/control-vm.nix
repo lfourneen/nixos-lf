@@ -9,6 +9,16 @@ let
   maskSupervisor = "mkdir -p /run/systemd/system.control; ln -s /dev/null /run/systemd/system.control/proxy-mode.service; systemctl daemon-reload; systemctl stop proxy-mode.service; test $(systemctl show -p LoadState --value proxy-mode.service) = masked";
   unmaskSupervisor = "unlink /run/systemd/system.control/proxy-mode.service; systemctl daemon-reload";
 
+  # Stopping the core during first-import probation can reject the only
+  # candidate. Recovery tests need an accepted baseline before that outage.
+  waitForSettledProfile = ''
+    machine.wait_until_succeeds(
+        "jq -e --arg digest \"$(cat /run/proxy-mode/config-digest)\" "
+        "'.result == \"accepted\" and .digest == $digest' /run/proxy-mode/profile-refresh.json && "
+        "test ! -e /run/proxy-mode/profile-refresh-verifying.json", timeout=90,
+    )
+  '';
+
   sourceTls = import ../../home/firefox/tls-fixture.nix {
     inherit pkgs;
     extraDnsNames = [ "source.fixture.example" "dot.fixture.test" "v4.egress.fixture.example" "v6.egress.fixture.example" ]
@@ -531,12 +541,7 @@ pkgs.testers.runNixOSTest {
     check_arp_proxy(machine, ${toString desktop.uid}, wait_proxy)
     ''}
     ${pkgs.lib.optionalString dataplane ''
-    # Exercise recovery of a settled snapshot after first-import probation.
-    machine.wait_until_succeeds(
-        "jq -e --arg digest \"$(cat /run/proxy-mode/config-digest)\" "
-        "'.result == \"accepted\" and .digest == $digest' /run/proxy-mode/profile-refresh.json && "
-        "test ! -e /run/proxy-mode/profile-refresh-verifying.json", timeout=90,
-    )
+    ${waitForSettledProfile}
     with subtest("the production core cannot obtain host network administration"):
         machine.succeed("python3 /etc/netsec-core-network.py confinement", timeout=60)
         wait_proxy()
@@ -976,6 +981,7 @@ pkgs.testers.runNixOSTest {
     except Exception:
         print(machine.execute("cat /run/netsec-ech/events.jsonl; tail -n 40 /run/netsec-ech/dns.log; tail -n 40 /tmp/ech-firefox-*.log"))
         raise
+    ${waitForSettledProfile}
     machine.succeed("systemctl stop mihomo.service")
     machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = blocked")
     machine.fail("setpriv --reuid=${desktop.name} --regid=users --init-groups ${ech.transparent}/bin/firefox --check")
