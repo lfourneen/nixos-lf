@@ -2,11 +2,11 @@
 
 let
   pname = "bilibili";
-  version = "1.21.0";
+  version = "1.21.1";
   # Upstream appends a packaging revision to the release tag.
   src = pkgs.fetchurl {
-    url = "https://github.com/msojocs/bilibili-linux/releases/download/v${version}-2/bilibili-${version}-x86_64.AppImage";
-    hash = "sha256-14zq/aq/bYzkU52qm826nj1OUx/ALogbTrmajzpN8fM=";
+    url = "https://github.com/msojocs/bilibili-linux/releases/download/v${version}-1/bilibili-${version}-x86_64.AppImage";
+    hash = "sha256-3zzTJQ8++NLRHCOchOMqZv6jH0RhkTUnMs/0qMOc7PY=";
   };
   appimageContents = pkgs.appimageTools.extract { inherit pname version src; };
 
