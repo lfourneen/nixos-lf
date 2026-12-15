@@ -5,7 +5,6 @@
     "com.dingtalk.DingTalk"
     "com.discordapp.Discord"
     "com.qq.QQ"
-    "im.riot.Riot"
     "com.tencent.WeChat"
     "com.tencent.wemeet"
     "org.telegram.desktop"
@@ -26,6 +25,5 @@
 
     # Utilities & system tools
     "com.github.tchx84.Flatseal"
-    "org.octave.Octave"
   ];
 }
