@@ -190,6 +190,7 @@ The checks below are exposed as `checks.x86_64-linux.*` in [tests/checks.nix](..
 | `proxy-target-vm` | Real Mihomo core, distinct local/node loopback traps, HTTP/CONNECT/SOCKS, internal-name pinning, scoped remote grant, Rule/Global, and A/C behavior |
 | `proxy-gost` | Patched relay build and vendored HTTP parser tests |
 | `browser-privacy` | Final native browser policy/locks and offline launch behavior |
+| `waywallen-vm` | Default-off behavior, manual start and stop, and persistence across logout and reboot |
 | `browser-sandbox-vm` | Real Wayland Firefox, system-root TLS and invalid-certificate rejection, parent isolation, audio, portal grants, link reuse, generation/restart, and fail-closed proxy lifecycle |
 | `browser-ech-vm` | Confined real Firefox/Mihomo core, native HTTPS discovery, ECH vs. GREASE, key/no-ECH retry, untrusted rejection, certificate errors, cover-name target preservation, and A/C behavior |
 | `browser-ech-uniform-vm` | The same real browser paths and policy consumption with `proxyOnly=true` |

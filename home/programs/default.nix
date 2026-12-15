@@ -12,6 +12,7 @@
     ./opencode.nix
     ./onlyoffice.nix
     ./vscode.nix
+    ./waywallen.nix
     ./zed-editor.nix
   ];
 }

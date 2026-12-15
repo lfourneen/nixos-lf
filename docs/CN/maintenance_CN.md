@@ -190,6 +190,7 @@ python3 tests/deployment/test_deployment.py scripts/push-to-dir.sh
 | `proxy-target-vm` | 真实 Mihomo 核心，宿主与节点 loopback 陷阱，HTTP/CONNECT/SOCKS、内部域名固定 IP、窄远程授权、Rule/Global 与 A/C 行为 |
 | `proxy-gost` | 定制 relay 构建及 vendored HTTP 测试 |
 | `browser-privacy` | 最终原生浏览器 policy lock 与离线启动 |
+| `waywallen-vm` | 默认关闭、手动启停、注销再登录和重启后保留开关状态 |
 | `browser-sandbox-vm` | 真实 Wayland Firefox、系统根 TLS 与无效证书拒绝、父进程隔离、音频、门户授权、链接复用、代次/重启及总线代理故障阻断 |
 | `browser-ech-vm` | 真实 Firefox/Mihomo 核心、原生 HTTPS 发现、ECH 与 GREASE、密钥/无 ECH 重试、不可信拒绝、证书错误、掩护名不改目标及 A/C 行为 |
 | `browser-ech-uniform-vm` | 在 `proxyOnly=true` 下验证相同真实浏览器路径及策略消费 |

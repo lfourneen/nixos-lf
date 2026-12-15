@@ -197,6 +197,7 @@ let
         manager_placement = "attached";
       };
       "lfourneen/waywallen-bridge" = {
+        manage_daemon = false;
         yield_wallpaper = true;
       };
       "lfourneen/netcenter" = {

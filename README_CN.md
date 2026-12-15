@@ -35,7 +35,7 @@
 ## 桌面与系统
 
 - **Wayland 桌面。** Noctalia Greeter 登录后进入 Umbriel，这是本机唯一的桌面会话。Noctalia Shell 提供状态栏、启动器、通知和锁屏。Luciole 是默认文件管理器，也负责应用通过 portal 请求的文件选择框。greetd 的密码登录可解锁 GNOME Keyring，中文输入法使用 Fcitx5 + Rime。
-- **动态壁纸。** Waywallen 负责播放。渲染器运行时，Waywallen Bridge 让 Noctalia 在各显示器上让出背景层，并把视频静帧交给配色和锁屏。如果桌面只显示静帧，检查桥接插件的 `yield_wallpaper` 开关。[桌面 Home 配置](home/config/noctalia)
+- **动态壁纸。** [Waywallen](home/programs/waywallen.nix) 默认关闭。用 `systemctl --user start waywallen` 开启，`systemctl --user stop waywallen` 关闭，注销和重启都会保留上次的选择。用 `systemctl --user is-active waywallen` 查开关状态，用 `systemctl --user status waywallen-daemon` 查渲染进程。Noctalia 的桥接插件只负责让出背景层、同步配色和锁屏静帧。
 - **桌面更新。** Shell、Umbriel、Umbriel Portal、Greeter 和 Luciole 都跟踪各自的官方 `cachix` 分支，具体版本由 `flake.lock` 锁定。[Noctalia 官方二进制缓存](https://app.cachix.org/cache/noctalia)
 - **存储与持久化**：Disko 声明了基于 LUKS2 加密的 Btrfs 布局，每次开机重建根子卷，Impermanence 负责把指定的系统和应用数据留在 `/persist`。
 - **开发环境**：配好了 Brush、带 LSP 的 Neovim、VS Code 和 Zed，外加 rootless Docker、虚拟化工具，以及给传统 Linux 二进制准备的 FHS 环境。

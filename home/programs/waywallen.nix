@@ -1,6 +1,9 @@
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 
 let
+  enabled = "%S/waywallen/enabled";
+  systemctl = "${pkgs.systemd}/bin/systemctl --user";
+
   # waywallen remembers the last wallpaper as a *library item id*
   # (~/.config/waywallen/config.toml `last_wallpaper`). When that item later
   # disappears (its file was renamed or deleted), startup restore aborts with
@@ -69,14 +72,62 @@ in
 {
   home.packages = [ pkgs.waywallen ];
 
-  # Waywallen selects its layer-shell backend in the Umbriel session.
+  # sd-switch would restart an active legacy daemon under the new name's
+  # semantics, turning the old unconditional autostart into a saved opt-in.
+  home.activation.stopLegacyWaywallen = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
+    if [[ -v oldGenPath && -L "$oldGenPath/home-files/.config/systemd/user/graphical-session.target.wants/waywallen.service" ]]; then
+      (
+        export XDG_RUNTIME_DIR="''${XDG_RUNTIME_DIR:-/run/user/$UID}"
+        if ${systemctl} is-active --quiet waywallen.service; then
+          run ${systemctl} stop waywallen.service
+        fi
+      )
+    fi
+  '';
+
+  # Only an explicit stop should forget the choice. Keep this process-free
+  # switch out of both the session teardown and shutdown of the user manager
+  # (including the stop of app.slice). The renderer shuts down normally.
   systemd.user.services.waywallen = {
     Unit = {
-      Description = "waywallen wallpaper daemon (tray, no GUI)";
-      PartOf = [ "graphical-session.target" ];
+      Description = "Waywallen wallpaper switch";
+      DefaultDependencies = false;
+      Wants = [ "waywallen-daemon.service" ];
+    };
+    Service = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      Slice = "-.slice";
+      StateDirectory = "waywallen";
+      ExecStart = "${pkgs.coreutils}/bin/touch ${enabled}";
+      ExecStop = "${pkgs.coreutils}/bin/rm -f ${enabled}";
+    };
+  };
+
+  # Restore the switch even for a text login, and pull the renderer back
+  # in when a new graphical session starts in the same user manager.
+  systemd.user.services.waywallen-restore = {
+    Unit = {
+      Description = "Restore the local Waywallen setting";
+      ConditionPathExists = enabled;
       After = [ "graphical-session.target" ];
     };
     Service = {
+      Type = "oneshot";
+      ExecStart = "${systemctl} start waywallen.service";
+    };
+    Install.WantedBy = [ "default.target" "graphical-session.target" ];
+  };
+
+  systemd.user.services.waywallen-daemon = {
+    Unit = {
+      Description = "Waywallen wallpaper daemon (tray, no GUI)";
+      PartOf = [ "graphical-session.target" "waywallen.service" ];
+      After = [ "graphical-session.target" "waywallen.service" ];
+      ConditionPathExists = enabled;
+    };
+    Service = {
+      ExecCondition = "${systemctl} is-active --quiet graphical-session.target";
       # Best effort: a failed repair must not keep the daemon down, so the
       # leading '-' makes systemd log the exit code but continue.
       ExecStartPre = [ "-${pkgs.python3}/bin/python3 ${waywallenFixRestore}" ];
@@ -84,6 +135,5 @@ in
       Restart = "always";
       RestartSec = 5;
     };
-    Install.WantedBy = [ "graphical-session.target" ];
   };
 }

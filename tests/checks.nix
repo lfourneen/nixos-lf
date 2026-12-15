@@ -331,6 +331,11 @@ let
         } ];
       }).config.my.proxy.expectedRules;
 
+      waywallen-vm = import ./home/waywallen-vm.nix {
+        inherit pkgs;
+        inherit (self.inputs) home-manager;
+      };
+
       browser-privacy = import ./home/firefox/firefox.nix {
         inherit pkgs;
         config = (self.nixosConfigurations.lfour.extendModules {
