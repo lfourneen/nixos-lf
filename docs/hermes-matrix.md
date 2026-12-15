@@ -10,7 +10,22 @@ Hermes accepts messages only in **mode B**. Use the regular proxy switch to ente
 
 `hermes-agent.service` runs as `hermes` with `/var/lib/hermes/.hermes` and `/var/lib/hermes/workspace`. It loads `SOUL.md` from SOPS at startup and uses the existing memory, user profile, sessions and skills. Matrix starts a separate conversation in the same profile. Leaving B stops the messaging gateway and its built-in scheduler. The local dashboard stays available.
 
-**The phone can use the main gateway’s terminal, file access and MCP tools.** Verify both participants and their devices. If the phone is lost, leave B first and revoke both the Tailscale device and Element session. **End-to-end encryption ends at the bot.** Hermes can store conversations and attachments and send decrypted content, memories and tool results to the model provider. Keep credentials out of chat and avoid executing untrusted attachments.
+**The phone can use the main gateway’s terminal, file access and MCP tools.** Verify both participants and their devices. **End-to-end encryption ends at the bot.** Hermes can store conversations and attachments and send decrypted content, memories and tool results to the model provider. Keep credentials out of chat and avoid executing untrusted attachments.
+
+## Manage phone access from the computer
+
+Run `matrix-off` in Brush to close Matrix HTTPS access and disconnect ongoing phone requests, even during a Tailscale coordination outage. The setting survives reboots and proxy mode changes. While mode B remains authorized, the local gateway, scheduler and tasks already handed to Hermes keep running. Leave mode B to stop the gateway as well.
+
+| Brush command | What it does |
+| --- | --- |
+| `matrix-status` | Shows the B lease, phone access setting, service states and coordination status. |
+| `matrix-doctor` | Also matches the login and device addresses, then reports phone connectivity, recent activity, HTTPS mapping and Funnel status. |
+| `matrix-off` | Closes phone access locally and leaves other Tailscale services and device permissions intact. |
+| `matrix-on` | Reopens access with a valid B lease, online coordination and a matching device. Confirm the HTTPS mapping and check that Funnel is off with `matrix-doctor`. |
+
+From other shells, use `hermes-matrix status`, `sudo hermes-matrix doctor`, `sudo hermes-matrix off` or `sudo hermes-matrix on`. The phone can be asleep as long as it still matches a device in the local network map.
+
+An active phone can still be using [cached access rules](https://tailscale.com/docs/reference/coordination-server-down). Online status alone cannot confirm that a specific revocation has reached this computer. Run `matrix-off` before revoking a Tailscale device and its Element session. Verify the updated policy and denial of the old device before reopening access.
 
 ## Upgrade from the separate gateway
 

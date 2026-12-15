@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import ssl
 import sys
@@ -27,9 +28,55 @@ if gateway:
             assert response.read() == b"approved-proxy"
 
 
+async def use_browser(server):
+    if Path("browser-passed").exists():
+        return
+
+    async def sample(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\napproved-page")
+        await writer.drain()
+        writer.close()
+
+    env = {"DEEPSEEK_API_KEY": "fixture", "MATRIX_ACCESS_TOKEN": "fixture", "HOME": os.environ["HOME"]}
+    params = StdioServerParameters(command=server["command"], args=server["args"], env=env)
+    async with await asyncio.start_server(sample, "127.0.0.1", 0) as site:
+        port = site.sockets[0].getsockname()[1]
+        url = "http://gost-fixture.invalid/" if sys.argv[2] == "compat" else f"http://127.0.0.1:{port}/"
+        async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as session:
+            await session.initialize()
+
+            async def call(name, **args):
+                result = await session.call_tool("browser_" + name, args)
+                assert not result.is_error, result.content[0].text
+                return "\n".join(item.text for item in result.content if item.type == "text")
+
+            await call("navigate", url=url)
+            assert "approved-" in await call("evaluate", function="() => document.body.innerText")
+            await call("evaluate", function="""() => {
+                document.body.innerHTML = '<input type="file" aria-label="Attachment">';
+            }""")
+            snapshot = await call("snapshot")
+            target = re.search(r"Attachment.*?\[ref=(\w+)\]", snapshot)
+            assert target, snapshot
+            await call("click", target=target[1])
+            attachment = Path("sample.txt").resolve()
+            attachment.write_text("test attachment")
+            await call("file_upload", paths=[str(attachment)])
+            assert "test attachment" in await call(
+                "evaluate", function="() => document.querySelector('input').files[0].text()")
+            await call("take_screenshot", filename="test.png", scale="css")
+            assert any(p.stat().st_size > 0 for p in Path.cwd().rglob("test.png"))
+            Path("browser-ready").touch()
+            while not Path("browser-passed").exists():
+                await asyncio.sleep(.1)
+
+
 async def use_time():
     config_path = Path(os.environ["HERMES_HOME"]) / "config.yaml"
-    server = yaml.safe_load(config_path.read_text())["mcp_servers"]["time"]
+    servers = yaml.safe_load(config_path.read_text())["mcp_servers"]
+    await use_browser(servers["playwright"])
+    server = servers["time"]
     # Feed the actual stdio command a deliberately contaminated per-tool env.
     env = {key: "fixture" for key in keys + ["DEEPSEEK_API_KEY"]}
     params = StdioServerParameters(command=server["command"], args=server["args"], env=env)

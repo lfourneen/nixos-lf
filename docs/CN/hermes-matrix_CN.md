@@ -10,7 +10,22 @@
 
 `hermes-agent.service` 使用 `hermes` 账号、`/var/lib/hermes/.hermes` 和 `/var/lib/hermes/workspace`。启动时从 SOPS 加载 `SOUL.md`。长期记忆、用户资料、历史会话和技能沿用主目录。Matrix 房间有自己的会话标识，旧平台的聊天不会自动接到当前上下文。离开 B 会停止消息网关及其内置调度，独立的本机仪表板仍可用。
 
-**手机可调用主网关的终端、文件读写和 MCP 工具。** 只在核对身份和设备后使用这个双人加密房间。手机失窃时先退出 B，撤销 Tailscale 设备和 Element 会话。**端到端加密止于 bot**。Hermes 可在本机保存聊天和附件，也可能把解密后的内容、记忆和工具结果交给模型提供商。请勿发送凭据或让它执行来源不明的附件。
+**手机可调用主网关的终端、文件读写和 MCP 工具。** 只在核对身份和设备后使用这个双人加密房间。**端到端加密止于 bot**。Hermes 可在本机保存聊天和附件，也可能把解密后的内容、记忆和工具结果交给模型提供商。请勿发送凭据或让它执行来源不明的附件。
+
+## 在电脑上管理手机入口
+
+想暂时断开手机时，在电脑的 Brush 里运行 `matrix-off`。即使 Tailscale 协调服务失联，这条命令仍能关闭本机的 Matrix HTTPS 入口并断开已经接入的手机请求。关闭状态会跨重启和代理模式切换保留。B 授权有效时，本机网关和调度继续运行，已经交给 Hermes 的任务也会继续。需要停掉网关时再退出 B。
+
+| Brush 命令 | 用途 |
+| --- | --- |
+| `matrix-status` | 查看 B 授权、手机入口开关、服务状态和协调连接。 |
+| `matrix-doctor` | 额外核对登录身份和设备地址，显示手机在线与活动状态、HTTPS 映射和 Funnel。 |
+| `matrix-off` | 在本机关闭手机入口，保留其他 Tailscale 服务和设备授权。 |
+| `matrix-on` | 在 B 授权有效、协调在线且设备匹配时恢复入口。用 `matrix-doctor` 确认 HTTPS 已就绪、Funnel 关闭。 |
+
+其他 shell 可运行 `hermes-matrix status` 或 `sudo hermes-matrix doctor`、`sudo hermes-matrix off`、`sudo hermes-matrix on`。手机休眠时仍可恢复入口，只要本机网络映射中有匹配的设备。
+
+手机显示活动时，双方仍可能在使用[缓存的访问规则](https://tailscale.com/docs/reference/coordination-server-down)。协调在线也无法证明某次撤权已生效。需要撤权时，先运行 `matrix-off`，再撤销 Tailscale 设备和 Element 会话。核对新策略及旧设备拒绝结果后再开放入口。
 
 ## 从独立网关升级
 

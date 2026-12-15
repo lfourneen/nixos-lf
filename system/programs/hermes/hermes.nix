@@ -69,8 +69,11 @@ let
   };
   mcpProxyEnv = lib.optionalAttrs explicitProxy (proxyEnvironment gostHttp);
 
-  systemTrustEnv.SSL_CERT_FILE = config.security.pki.caBundle;
-  gatewayEnv = systemTrustEnv // lib.optionalAttrs explicitProxy (proxyEnvironment gostHttpSlash);
+  serviceEnv = {
+    SSL_CERT_FILE = config.security.pki.caBundle;
+    NIX_PATH = "nixpkgs=${inputs.nixpkgs.outPath}";
+  };
+  gatewayEnv = serviceEnv // lib.optionalAttrs explicitProxy (proxyEnvironment gostHttpSlash);
 
   # systemd strips overrides from all sources first, including EnvironmentFile.
   # Restore only the declared values. Keep them in .environment for posture checks.
@@ -158,7 +161,6 @@ let
     "${stateDir}/.config"
     "${stateDir}/.local"
     "${stateDir}/.cache"
-    "${stateDir}/.playwright-profiles"
     "/nix/var/nix/profiles/per-user/hermes"
   ];
 
@@ -198,7 +200,6 @@ in
         "d ${stateDir}/.config 0700 hermes hermes - -"
         "d ${stateDir}/.local 0700 hermes hermes - -"
         "d ${stateDir}/.cache 0700 hermes hermes - -"
-        "d ${stateDir}/.playwright-profiles 0700 hermes hermes - -"
         "d ${hermesHome}/cron 0700 hermes hermes - -"
         "d ${hermesHome}/sessions 0700 hermes hermes - -"
         "d ${hermesHome}/logs 0700 hermes hermes - -"
@@ -296,18 +297,8 @@ in
           env = mcpProxyEnv;
         };
 
-        filesystem = {
-          command = "${pkgs.mcp-server-filesystem}/bin/mcp-server-filesystem";
-          args = [ "${stateDir}/workspace" "${stateDir}/home" "/tmp" ];
-        };
-
         nixos = {
           command = "${pkgs.mcp-nixos}/bin/mcp-nixos";
-          args = [];
-        };
-
-        sequential-thinking = {
-          command = "${pkgs.mcp-server-sequential-thinking}/bin/mcp-server-sequential-thinking";
           args = [];
         };
 
@@ -317,33 +308,6 @@ in
           args = [ ];
           env = mcpProxyEnv;
         };
-
-        # Convert any document to markdown; may fetch URLs, so needs the proxy.
-        markitdown = {
-          command = "${lib.getExe pkgs.markitdown-mcp}";
-          args = [ ];
-          env = mcpProxyEnv;
-        };
-
-        # Large-PDF chunked search (bundles tesseract for scanned pages).
-        # pdf = {
-        #   command = "${lib.getExe pkgs.unstable.pdf-mcp}";
-        #   args = [ ];
-        # };
-
-        # Knowledge-graph memory (complements the holographic memory plugin).
-        memory = {
-          command = "${lib.getExe pkgs.mcp-server-memory}";
-          args = [ ];
-          env = {
-            MEMORY_FILE_PATH = "${hermesHome}/memory.json";
-          };
-        };
-
-        # git = {
-        #   command = "${lib.getExe pkgs.mcp-server-git}";
-        #   args = [ "--repository" "${stateDir}/workspace" ];
-        # };
 
         # Request mode avoids downloading a Playwright browser.
         open-websearch = {
@@ -356,34 +320,6 @@ in
           } // lib.optionalAttrs explicitProxy {
             USE_PROXY = "true";
             PROXY_URL = gostHttp;
-          };
-        };
-
-        # --no-sandbox is required because the service
-        # sandbox blocks Chrome's setuid/user-namespace sandbox.
-        agent-browser = {
-          command = "${lib.getExe pkgs.unstable.agent-browser}";
-          args = [ "mcp" ];
-          env = {
-            AGENT_BROWSER_EXECUTABLE_PATH = "${lib.getExe pkgs.chromium}";
-            AGENT_BROWSER_ARGS = "--no-sandbox";
-          } // lib.optionalAttrs explicitProxy {
-            AGENT_BROWSER_PROXY = gostHttp;
-            AGENT_BROWSER_PROXY_BYPASS = "localhost,127.0.0.1,::1";
-          };
-        };
-
-        playwright = {
-          command = "${pkgs.playwright-mcp}/bin/playwright-mcp";
-          args = [
-            "--executable-path"
-            "${pkgs.playwright-driver.browsers}/chromium-${pkgs.playwright-driver.passthru.browsersJSON.chromium.revision}/chrome-linux64/chrome"
-          ] ++ lib.optionals explicitProxy [
-            "--proxy-server"
-            "${gostHttp}"
-          ];
-          env = {
-            PWMCP_PROFILES_DIR_FOR_TEST = "${stateDir}/.playwright-profiles";
           };
         };
       };
@@ -451,11 +387,8 @@ in
     extraPackages = with pkgs; [
       # MCP servers
       mcp-server-fetch
-      mcp-server-filesystem
       mcp-nixos
-      mcp-server-sequential-thinking
       mcp-server-time
-      playwright-mcp
 
       # Search & files
       ripgrep
@@ -494,10 +427,6 @@ in
       nodejs
       python313Packages.numpy
       uv
-
-      # Browser automation tooling
-      chromium
-      pkgs.unstable.agent-browser
 
       # Code intelligence
       ast-grep
@@ -545,6 +474,13 @@ in
 
   users.users.hermes.createHome = lib.mkForce false;
 
+  # Hermes snapshots a login shell, which resets the service's NIX_PATH.
+  environment.extraInit = ''
+    if [ "$(id -un)" = ${cfg.user} ]; then
+      export NIX_PATH="${serviceEnv.NIX_PATH}"
+    fi
+  '';
+
   environment.systemPackages = [
     agently-cli
     agently-check
@@ -581,6 +517,7 @@ in
   };
 
   systemd.services.hermes-agent = {
+    path = [ config.nix.package ];
     # SOUL.md comes from sops: copy it in before the gateway reads it. An empty
     # render (secret still unfilled) leaves the existing file untouched.
     # The dbus rebind covers a recreated runtime dir (cron dispatch needs it).
@@ -636,14 +573,15 @@ in
   };
 
   systemd.services.hermes-backend = {
+    path = [ config.nix.package ];
     after = [ "sops-install-secrets.service" ];
     wants = [ "sops-install-secrets.service" ];
-    environment = systemTrustEnv;
+    environment = serviceEnv;
     serviceConfig = skillMounts // {
       EnvironmentFile = [ config.sops.templates."hermes.env".path ];
       Slice = "hermes.slice";
       UnsetEnvironment = proxy.trustOverrideNames;
-      ExecStart = lib.mkForce (trustedStart systemTrustEnv (common.backendArgv { inherit pkgs cfg; }));
+      ExecStart = lib.mkForce (trustedStart serviceEnv (common.backendArgv { inherit pkgs cfg; }));
       ProtectHome = lib.mkForce true;
       ReadWritePaths = lib.mkForce writablePaths;
       RestrictAddressFamilies = [

@@ -9,8 +9,10 @@ import sys
 import time
 
 BASE = Path("/run/proxy-mode")
+PHONE = Path("/var/lib/matrix-gate/phone.json")
+REMOTE = "matrix-serve.service"
 STACK = ("conduit.service", "matrix-ingress.socket", "matrix-ingress.service",
-         "hermes-agent.service", "matrix-serve.service")
+         "hermes-agent.service")
 
 
 def unique(pairs):
@@ -51,18 +53,36 @@ def allowed(root=BASE, uid=0):
         return False
 
 
-def reconcile(control, authorize=allowed):
-    action = "start" if authorize() else "stop"
+def phone_epoch(path=PHONE, uid=0):
+    # Zero closes access. A new generation invalidates old long polls even
+    # when off and on both happen between two ingress checks.
+    try:
+        epoch = read_state(path, uid)
+        return epoch if type(epoch) is int and epoch > 0 else 0
+    except (OSError, ValueError, RecursionError):
+        return 0
+
+
+def reconcile(control, authorize=allowed, phone=phone_epoch):
     # Queue the dependency graph in one transaction. Never block a newer stop
     # on the homeserver becoming ready. The local dashboard is independent.
-    control(action, *STACK)
-    if action == "start" and not authorize():
-        control("stop", *STACK)
+    if not authorize():
+        control("stop", *STACK, REMOTE)
+        return
+    if phone():
+        control("start", *STACK, REMOTE)
+    else:
+        control("stop", REMOTE)
+        control("start", *STACK)
+    if not authorize():
+        control("stop", *STACK, REMOTE)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["check"]:
         sys.exit(0 if allowed() else 1)
+    if sys.argv[1:] == ["check-phone"]:
+        sys.exit(0 if allowed() and phone_epoch() else 1)
     if len(sys.argv) != 3 or sys.argv[1] != "apply":
         sys.exit(2)
     def ready():

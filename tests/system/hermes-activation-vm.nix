@@ -20,6 +20,31 @@ let
   '';
 
   testPython = pkgs.python3.withPackages (p: [ p.mcp p.pyyaml ]);
+  browserCheck = pkgs.writeText "hermes-browser-check.py" ''
+    from pathlib import Path
+
+    servers = renderers = 0
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            cmd = (proc / "cmdline").read_bytes()
+            status = dict(line.split(":", 1) for line in (proc / "status").read_text().splitlines())
+        except FileNotFoundError:
+            continue
+        if b"--type=renderer" in cmd:
+            assert b"--no-sandbox" not in cmd and status["Seccomp"].strip() == "2"
+            assert len(status["NSpid"].split()) >= 3
+            renderers += 1
+        if b"/@playwright/mcp/cli.js" in cmd and b"--sandbox" in cmd:
+            env = (proc / "environ").read_bytes()
+            assert b"DEEPSEEK_API_KEY" not in env and b"MATRIX_ACCESS_TOKEN" not in env
+            root = proc / "root"
+            assert (root / "var/lib/hermes/workspace/sample.txt").is_file()
+            for path in ("var/lib/hermes/.hermes", "run/secrets", "home/lfour",
+                         "run/hermes-containers", "nix/var/nix/daemon-socket"):
+                assert not (root / path).exists(), path
+            servers += 1
+    assert servers == 1 and renderers > 0, (servers, renderers)
+  '';
   proxy = import ../../system/config/network/proxy/env.nix { inherit (pkgs) lib; };
   trustKeys = pkgs.writeText "hermes-trust-keys.json" (builtins.toJSON proxy.trustOverrideNames);
 
@@ -99,7 +124,6 @@ let
     [ "/var/lib/hermes/.local" "700" ]
     [ "/var/lib/hermes/.config" "700" ]
     [ "/var/lib/hermes/.cache" "700" ]
-    [ "/var/lib/hermes/.playwright-profiles" "700" ]
     [ "/var/lib/hermes/.hermes/cron" "700" ]
     [ "/var/lib/hermes/.hermes/sessions" "700" ]
     [ "/var/lib/hermes/.hermes/logs" "700" ]
@@ -138,6 +162,7 @@ let
         ../../system/config/machine.nix
         inputs.hermes-agent.nixosModules.default
         ../../system/programs/hermes/hermes.nix
+        ../../system/programs/hermes/playwright.nix
         ../../system/programs/hermes/time.nix
 
         # Host facts that this repository's configuration normally provides.
@@ -264,6 +289,14 @@ pkgs.testers.runNixOSTest {
         assert len(backups()) == 1, backups()
 
     def check_launch(vm: BaseMachine):
+        with subtest(f"isolated browser, attachment and screenshot on {vm.name}"):
+            ready = "/var/lib/hermes/workspace"
+            socket = "/run/hermes-playwright/mcp.sock"
+            assert vm.succeed(f"stat -c '%a %U' {socket}").strip() == "600 hermes"
+            vm.fail(f"su -s /bin/sh lfour -c '${pkgs.socat}/bin/socat -u /dev/null UNIX-CONNECT:{socket}'")
+            vm.wait_until_succeeds(f"test -f {ready}/browser-ready", timeout=45)
+            vm.succeed("${pkgs.python3}/bin/python3 ${browserCheck}")
+            vm.succeed(f"touch {ready}/browser-passed")
         with subtest(f"real time MCP and launch environment on {vm.name}"):
             ready = "/var/lib/hermes/workspace"
             vm.wait_until_succeeds(f"test -f {ready}/time-mcp-ready -a -f {ready}/backend-env-ready", timeout=30)

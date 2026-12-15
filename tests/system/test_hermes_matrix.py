@@ -35,7 +35,7 @@ class ModeTests(unittest.TestCase):
 
     def action(self):
         calls = []
-        gate.reconcile(lambda *args: calls.append(args), lambda: gate.allowed(self.root, os.getuid()))
+        gate.reconcile(lambda *args: calls.append(args), lambda: gate.allowed(self.root, os.getuid()), lambda: 1)
         self.assertEqual(len(calls), 1)
         self.assertIn("hermes-agent.service", calls[0])
         self.assertNotIn("hermes-backend.service", calls[0])
@@ -73,8 +73,23 @@ class ModeTests(unittest.TestCase):
     def test_revocation_during_start(self):
         calls = []
         values = iter((True, False))
-        gate.reconcile(lambda verb, *_: calls.append(verb), lambda: next(values))
+        gate.reconcile(lambda verb, *_: calls.append(verb), lambda: next(values), lambda: 1)
         self.assertEqual(calls, ["start", "stop"])
+
+    def test_phone_only(self):
+        marker = self.root / "phone.json"
+        phone = lambda: gate.phone_epoch(marker, os.getuid())
+        self.assertFalse(phone())
+        for value in ("", "{", "false", "true", "1.0", "-1", "0", "{}"):
+            marker.write_text(value)
+            self.assertFalse(phone())
+        marker.write_text("42")
+        self.assertEqual(phone(), 42)
+        marker.chmod(0o666)
+        self.assertFalse(phone())
+        calls = []
+        gate.reconcile(lambda *args: calls.append(args), lambda: True, phone)
+        self.assertEqual(calls, [("stop", gate.REMOTE), ("start", *gate.STACK)])
 
     def test_refuse_restore_over_used_profile(self):
         with self.assertRaises(RuntimeError):

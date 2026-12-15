@@ -14,7 +14,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from yarl import URL
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from gate import allowed
+from gate import allowed, phone_epoch
 
 BACKEND = "http://127.0.0.1:6167"
 TAIL = "/run/matrix-ingress/tail.sock"
@@ -307,18 +307,31 @@ async def serve():
             await asyncio.sleep(.1)
         else:
             raise SystemExit(1)
+        epoch = phone_epoch()
+
+        def phone_allowed():
+            return epoch and epoch == phone_epoch() and allowed()
+
         for path in (None, TAIL, PROFILE):
-            app = application(policy, path != TAIL, client, profile=path == PROFILE)
-            runner = web.AppRunner(app, access_log=None)
+            app = application(policy, path != TAIL, client, phone_allowed if path == TAIL else allowed,
+                              profile=path == PROFILE)
+            runner = web.AppRunner(app, access_log=None, handler_cancellation=path == TAIL)
             await runner.setup()
             site = web.SockSite(runner, sock) if path is None else web.UnixSite(runner, path)
             await site.start()
+            if path == TAIL:
+                phone = runner.server
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
             notify.connect(os.environ["NOTIFY_SOCKET"].replace("@", "\0", 1))
             notify.sendall(b"READY=1")
         # Cancel in-flight /sync requests as well as refusing new requests.
         while allowed():
             await asyncio.sleep(.25)
+            current = phone_epoch()
+            if current != epoch:
+                for connection in phone.connections:
+                    connection.force_close()
+                epoch = current
 
 
 if __name__ == "__main__":

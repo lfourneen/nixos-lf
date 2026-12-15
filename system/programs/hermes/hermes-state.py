@@ -31,7 +31,6 @@ LAYOUT = (
     (".local", 0o700),
     (".config", 0o700),
     (".cache", 0o700),
-    (".playwright-profiles", 0o700),
 )
 RUNTIME_SUBDIRS = ("cron", "sessions", "logs", "memories", "plugins", "skills")
 RUNTIME_MODE = 0o700

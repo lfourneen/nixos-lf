@@ -18,6 +18,7 @@ let
     cp ${./ingress.py} "$out/ingress.py"
     cp ${./gate.py} "$out/gate.py"
     cp ${./serve.py} "$out/serve.py"
+    cp ${./control.py} "$out/control.py"
     cp ${./bot_profile.py} "$out/bot_profile.py"
   '';
 
@@ -51,10 +52,20 @@ let
 in
 {
   environment.systemPackages = [
+    (pkgs.writeShellScriptBin "hermes-matrix" ''
+      exec ${py} ${bin}/control.py ${config.systemd.package}/bin/systemctl \
+        ${config.services.tailscale.package}/bin/tailscale ${secrets.matrix_policy.path} "$@"
+    '')
     (pkgs.writeShellScriptBin "hermes-matrix-profile" ''
       export LC_ALL=C.UTF-8 LANGUAGE=C
       exec ${profilePython}/bin/python3 -IB ${bin}/bot_profile.py "$@"
     '')
+  ];
+
+  # Initialize once. Reboots and subsequent activations preserve a local close.
+  systemd.tmpfiles.rules = [
+    "d /var/lib/matrix-gate 0755 root root -"
+    "f /var/lib/matrix-gate/phone.json 0644 root root - 1"
   ];
 
   # Reserve the original UID for the offline archive. No service runs
@@ -192,6 +203,7 @@ in
     bindsTo = [ "matrix-ingress.service" "tailscaled.service" ];
     after = [ "matrix-ingress.service" "tailscaled.service" ];
     serviceConfig = confined // gated // {
+      ExecCondition = "${gate} check-phone";
       SupplementaryGroups = [ "matrix-ingress" ];
       RestrictAddressFamilies = [ "AF_UNIX" ];
       LoadCredential = "domain:${secrets.matrix_domain.path}";

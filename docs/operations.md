@@ -306,6 +306,14 @@ Before starting the new account's user manager, the retirement unit stops Hermes
 
 A recursive `chown` is not a substitute for exporting and restoring. Before rolling back to an older backend setup, stop the dedicated daemon and both API units.
 
+## Hermes browser and terminal
+
+Hermes uses the Playwright MCP for web automation. The `hermes-playwright.socket` unit accepts connections from the `hermes` account and starts a separate `hermes-playwright@.service` instance for each connection. Each instance uses a temporary browser profile with Chromium's sandbox enabled. Bubblewrap exposes `/var/lib/hermes/workspace` as the only writable persistent directory. The browser follows host network policy and has no direct access to gateway credentials, sessions, skills or the Matrix device store.
+
+Ask Hermes to copy selected phone attachments to the workspace before uploading them to a website. Screenshots and other results can go back to the phone from the same workspace. Automatic page snapshots and other artifacts under `.playwright-mcp` in the workspace survive the end of the browser session.
+
+The terminal runs on the host as `hermes` and can use `nix-shell -p` to load tools temporarily. The services default to the repository's pinned nixpkgs. Programs launched separately from the terminal, including browsers, run outside the Playwright sandbox. Matrix transfers and local tools such as Pandoc work independently of the browser.
+
 ## Hermes time MCP
 
 The `time` MCP keeps its stdio interface using the configured NixOS timezone: the stdio bridge clears its environment and connects to `/run/hermes-time/mcp.sock` (accessible to root and `hermes-time-clients`), where each connection spawns a `hermes-time@.service` instance in `untrusted.slice` under `hermes-time` with a read-only Nix store, temporary `/work`, and a private network namespace limited to Unix sockets.

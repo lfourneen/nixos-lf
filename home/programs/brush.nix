@@ -209,6 +209,18 @@ in
       sudo -u hermes -i hermes "$@"
     }
 
+    matrix-status() {
+      [ "$#" -eq 0 ] || { _brush_usage matrix-status "$@"; return; }
+      /run/current-system/sw/bin/hermes-matrix status
+    }
+
+    ${lib.concatMapStringsSep "\n" (action: ''
+      matrix-${action}() {
+        [ "$#" -eq 0 ] || { _brush_usage matrix-${action} "$@"; return; }
+        sudo /run/current-system/sw/bin/hermes-matrix ${action}
+      }
+    '') [ "doctor" "off" "on" ]}
+
     # USBGuard zeroes every root hub's authorized_default and does not restore
     # it on shutdown (RestoreControllerDeviceState=false), so a stopped daemon
     # would still leave hotplugged devices unauthorized.

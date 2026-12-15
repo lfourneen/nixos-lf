@@ -9,11 +9,12 @@ let
   python = "${(common.effectivePackage cfg).hermesVenv}/bin/python3";
 
   checkHome = pkgs.writeText "matrix-check-home.py" ''
-    import os, pwd, yaml
+    import json, os, pwd, yaml
     from pathlib import Path
     from agent.prompt_builder import load_soul_md
     from gateway.platforms.base import resolve_proxy_url
     from tools.toolsets import _get_platform_tools
+    from tools.terminal_tool import terminal_tool
     home = Path(os.environ["HERMES_HOME"])
     assert home == Path("/var/lib/hermes/.hermes")
     assert Path.cwd() == home.parent / "workspace"
@@ -29,8 +30,16 @@ let
     config = yaml.safe_load((home/"config.yaml").read_text())
     assert config["memory"]["memory_enabled"] and config["memory"]["user_profile_enabled"]
     tools = _get_platform_tools(config, "matrix")
-    assert {"memory", "file", "terminal", "filesystem", "fetch"} <= tools, tools
+    servers = {"fetch", "nixos", "context7", "open-websearch", "playwright"}
+    assert set(config["mcp_servers"]) == servers
+    assert {"memory", "file", "terminal"} | servers <= tools, tools
+    assert "browser" not in tools
     assert all((home/"logs"/log).is_char_device() for log in ("agent.log", "errors.log", "gateway.log"))
+    assert config["terminal"]["backend"] == "local"
+    result = json.loads(terminal_tool("nix-shell -p bc --run 'echo 6*7 | bc'", timeout=60))
+    assert result.get("exit_code") == 0 and "42" in result["output"].splitlines(), result
+    doc = json.loads(terminal_tool("echo fixture | pandoc -f markdown -o sample.docx && pandoc sample.docx -t plain"))
+    assert doc.get("exit_code") == 0 and "fixture" in doc["output"], doc
   '';
 
   prepare = pkgs.writeText "matrix-test-state.py" ''
@@ -46,7 +55,7 @@ let
         os.environ.update(HOME="/dev/shm", HERMES_HOME="/dev/shm/.hermes", TMPDIR="/dev/shm")
         (bootstrap.ROOT / "db").mkdir()
         data = bootstrap.provision("${pkgs.matrix-conduit}/bin/conduit", "owner", {
-            "addresses": ["100.64.1.2"], "login": "owner@example.test"})
+            "addresses": ["100.64.1.2", "fd7a::2"], "login": "owner@example.test"})
         for key in ("domain", "policy", "conduit_seed", "crypto_seed", "owner_password"):
             (p / key).write_text(data["matrix_" + key])
         for key in ("matrix_user_id", "matrix_access_token"):
@@ -90,6 +99,10 @@ let
                     assert r.status == 200 and (await r.read()).startswith(b"\x89PNG")
 
         asyncio.run(check_profile())
+    elif mode == "replace-phone":
+        policy = json.loads((p/"policy").read_text())
+        policy["addresses"] = ["100.64.1.3", "fd7a::3"]
+        (p/"policy").write_text(json.dumps(policy))
     elif mode == "wal":
         import sqlite3
         db = sqlite3.connect("/var/lib/hermes/.hermes/platforms/matrix/store/crypto.db")
@@ -111,9 +124,23 @@ let
 
   tail = pkgs.writeShellScriptBin "tailscale" ''
     case "$*" in
-      "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"matrix.test."},"CurrentTailnet":{"MagicDNSEnabled":true},"CertDomains":["matrix.test"]}' ;;
-      "serve status --json"|"funnel status --json") echo '{}' ;;
-      "serve --https=443 unix:/run/matrix-ingress/tail.sock") exec ${pkgs.coreutils}/bin/sleep infinity ;;
+      "status --json")
+        online=true
+        phone=2
+        if [ -e /run/proxy-mode/offline ]; then online=false; fi
+        if [ -e /run/proxy-mode/revoked ]; then phone=3; fi
+        echo '{"BackendState":"Running","Self":{"DNSName":"matrix.test.","Online":'"$online"'},"CurrentTailnet":{"MagicDNSEnabled":true},"CertDomains":["matrix.test"],"User":{"1":{"LoginName":"owner@example.test"}},"Peer":{"key":{"UserID":1,"Online":true,"Active":true,"TailscaleIPs":["100.64.1.'"$phone"'","fd7a::'"$phone"'"]}}}'
+        ;;
+      "serve status --json"|"funnel status --json")
+        if [ -e /run/matrix-serve/serving ]; then
+          echo '{"Foreground":{"session":{"TCP":{"443":{"HTTPS":true}},"Web":{"matrix.test:443":{"Handlers":{"/":{"Proxy":"unix:/run/matrix-ingress/tail.sock"}}}}}}}'
+        else
+          echo '{}'
+        fi
+        ;;
+      "serve --https=443 unix:/run/matrix-ingress/tail.sock")
+        : > /run/matrix-serve/serving
+        exec ${pkgs.coreutils}/bin/sleep infinity ;;
       *) exit 1 ;;
     esac
   '';
@@ -128,6 +155,7 @@ pkgs.testers.runNixOSTest {
       ../../system/config/machine.nix
       self.inputs.hermes-agent.nixosModules.default
       ../../system/programs/hermes/hermes.nix
+      ../../system/programs/hermes/playwright.nix
       ../../system/programs/hermes/matrix
     ];
     options.sops = lib.mkOption { type = lib.types.attrs; };
@@ -136,9 +164,12 @@ pkgs.testers.runNixOSTest {
     config = {
       system.stateVersion = "26.11";
       virtualisation.memorySize = 3072;
+      virtualisation.additionalPaths = [ pkgs.bc pkgs.stdenv pkgs.bashInteractive ];
+      nix.enable = true;
+      nix.settings.substituters = lib.mkForce [ ];
       environment.systemPackages = [ pkgs.curl pkgs.iproute2 ];
       services.hermes-agent = {
-        extraPackages = lib.mkForce [ ];
+        extraPackages = lib.mkForce [ pkgs.pandoc ];
       };
       services.tailscale.package = tail;
 
@@ -162,6 +193,8 @@ pkgs.testers.runNixOSTest {
         wantedBy = [ "multi-user.target" ];
         serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
       }) // {
+        matrix-serve.serviceConfig.RuntimeDirectory = "matrix-serve";
+        hermes-agent.serviceConfig.StandardError = lib.mkForce "journal";
         hermes-agent.preStart = lib.mkAfter ''
           if [ ! -e "$HERMES_HOME/tested" ]; then
             ${python} -B ${checkHome}
@@ -173,6 +206,7 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import time
     machine.start()
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_unit("matrix-mode-gate.path")
@@ -256,6 +290,61 @@ pkgs.testers.runNixOSTest {
         opened()
     connected()
     machine.succeed("${python} -B ${prepare} profile")
+    with subtest("local close during a coordination outage and a phone replacement"):
+        gateway = machine.succeed("systemctl show -p MainPID --value hermes-agent")
+        machine.fail("su -s /bin/sh hermes -c 'hermes-matrix off'")
+        machine.fail("su -s /bin/sh hermes -c 'echo 0 > /var/lib/matrix-gate/phone.json'")
+        assert "Phone access enabled" in machine.succeed("su -s /bin/sh hermes -c 'hermes-matrix status'")
+        # Leave an authenticated-source upload unfinished on a live connection.
+        machine.succeed("${pkgs.python3}/bin/python3 ${./matrix-phone-connection.py} >/tmp/result 2>&1 &")
+        machine.wait_until_succeeds("test -e /tmp/connected")
+        start = time.monotonic()
+        def event(label):
+            print(f"Matrix +{time.monotonic() - start:.3f}s {label}")
+        machine.succeed("touch /run/proxy-mode/offline")
+        event("coordination lost")
+        info = machine.succeed("hermes-matrix doctor")
+        assert "Coordination unconfirmed" in info and "Matched phone online active" in info, info
+        assert "Matrix HTTPS configured" in info and "Funnel off" in info, info
+        assert "matrix.test" not in info and "100.64" not in info and "owner@" not in info
+        event("warning with active phone")
+        machine.succeed("hermes-matrix off")
+        machine.wait_until_succeeds("test -e /tmp/disconnected", timeout=4)
+        machine.fail(tail + "-H 'X-Forwarded-For: 100.64.1.2'")
+        event("closed for existing and new requests")
+        machine.fail("hermes-matrix on")
+        machine.succeed("systemd-tmpfiles --create --prefix=/var/lib/matrix-gate")
+        machine.succeed("systemctl start matrix-mode-gate")
+        machine.fail("systemctl is-active --quiet matrix-serve")
+        machine.succeed("systemctl start matrix-serve")
+        machine.fail("systemctl is-active --quiet matrix-serve")
+        machine.succeed("curl -fsS http://127.0.0.1:6167/_matrix/client/versions")
+        assert machine.succeed("systemctl show -p MainPID --value hermes-agent") == gateway
+        mode("direct")
+        closed()
+        machine.succeed("touch /run/proxy-mode/revoked; rm /run/proxy-mode/offline")
+        assert "Coordination online" in machine.succeed("hermes-matrix doctor")
+        event("new network map without old phone")
+        machine.fail("hermes-matrix on")
+        mode("proxy")
+        machine.wait_until_succeeds("systemctl is-active --quiet hermes-agent", timeout=40)
+        machine.fail("hermes-matrix on")
+        machine.fail("systemctl is-active --quiet matrix-serve")
+        event("old policy cannot reopen access")
+        mode("direct")
+        closed()
+        mode("replace-phone")
+        machine.fail("hermes-matrix on")
+        mode("proxy")
+        machine.wait_until_succeeds("systemctl is-active --quiet matrix-ingress", timeout=40)
+        machine.fail("systemctl is-active --quiet matrix-serve")
+        machine.succeed("hermes-matrix on")
+        opened()
+        for addr in ("100.64.1.2", "fd7a::2"):
+            machine.fail(tail + f"-H 'X-Forwarded-For: {addr}'")
+        for addr in ("100.64.1.3", "fd7a::3"):
+            machine.wait_until_succeeds(tail + f"-H 'X-Forwarded-For: {addr}'")
+        event("new phone accepted over IPv4 and IPv6, old phone denied")
     assert machine.succeed("systemctl show -p MainPID --value hermes-backend") == dashboard
   '';
 }

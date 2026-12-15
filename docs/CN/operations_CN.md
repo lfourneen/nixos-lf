@@ -306,6 +306,14 @@ sudo -u hermes env DOCKER_HOST=unix:///run/hermes-containers/docker.sock docker 
 
 递归改属主代替不了导出恢复；退回旧后端配置前先停掉专用 daemon 和两个 API unit。
 
+## Hermes 浏览器与终端
+
+Hermes 用 Playwright MCP 浏览网页。`hermes-playwright.socket` 只接受 `hermes` 账户的连接，每条连接按需启动一个 `hermes-playwright@.service` 实例。每个实例都使用临时浏览器配置和 Chromium 自身的沙箱，外层的 Bubblewrap 只把 `/var/lib/hermes/workspace` 作为可读写的持久目录。浏览器沿用宿主机的网络策略，无法直接读取网关的密钥、会话、技能或 Matrix 设备库。
+
+需要在网站上上传手机附件时，让 Hermes 把选中的文件复制到工作区。截图等文件也可以从工作区发回手机。默认生成的页面快照等文件会保留在工作区的 `.playwright-mcp` 下，结束浏览器会话时不会随临时配置一起删除。
+
+终端仍以 `hermes` 身份在宿主运行，可以使用 `nix-shell -p` 临时加载工具。服务默认使用仓库锁定的 nixpkgs。通过终端另行启动的程序，包括浏览器，不受 Playwright 这层隔离约束。直接收发 Matrix 文件和使用 Pandoc 等本机工具不需要经过浏览器。
+
 ## Hermes time MCP
 
 `time` MCP 保留 stdio 接口并用 NixOS 配置的时区：stdio 桥接清掉环境后连 `/run/hermes-time/mcp.sock`（仅 root 和 `hermes-time-clients` 可访），每条连接在 `untrusted.slice` 下以 `hermes-time` 账户拉起一个 `hermes-time@.service` 实例，只能看到只读 Nix store、临时 `/work` 和仅限 Unix socket 的私有网络命名空间。

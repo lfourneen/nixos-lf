@@ -27,7 +27,6 @@ LAYOUT = {
     ".local": 0o700,
     ".config": 0o700,
     ".cache": 0o700,
-    ".playwright-profiles": 0o700,
 }
 RUNTIME = ("cron", "sessions", "logs", "memories", "plugins", "skills")
 
