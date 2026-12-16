@@ -27,7 +27,7 @@
       "pins": [],
       "flake": {
         "input": "nixpkgs",
-        "rev": "ff8c1669a92f2e940794464130164ea73ed8c9a6"
+        "rev": "58ac2f0e900fb9d4929b18f4e4c5864aeabeb978"
       }
     },
     {
@@ -46,7 +46,7 @@
       "pins": [],
       "flake": {
         "input": "nixpkgs-unstable",
-        "rev": "a349d4b3ce421fa2a68b233bf13609665ebf0884"
+        "rev": "39b5f66b5e5b20ccd09f8bb68dfb44126068fe94"
       }
     },
     {
@@ -103,7 +103,7 @@
       "pins": [],
       "flake": {
         "input": "noctalia",
-        "rev": "a7117a5f49069c0f539a000b96eadbd76d655309"
+        "rev": "2620481879140a3346a0228abbf736feb42ec338"
       }
     },
     {
@@ -122,7 +122,7 @@
       "pins": [],
       "flake": {
         "input": "umbriel",
-        "rev": "1fe24c1f099e033c2f43f2c97ae8c0adeb1938bd"
+        "rev": "cb1073bddc9d0f3043e954751c61514d3534ce17"
       }
     },
     {
@@ -141,7 +141,7 @@
       "pins": [],
       "flake": {
         "input": "xdg-desktop-portal-umbriel",
-        "rev": "cec1474cb7f0cdc1ebe1d7087694aeef2d297140"
+        "rev": "32e9f220648a35e8571540cbb7e9a54debde71c6"
       }
     },
     {
@@ -160,7 +160,7 @@
       "pins": [],
       "flake": {
         "input": "noctalia-greeter",
-        "rev": "ad1c249d442096dda20fb895782e85ab8b422b15"
+        "rev": "6d716f5026b3144a5e2feeaa246008e8e10dcaa1"
       }
     },
     {
@@ -179,7 +179,7 @@
       "pins": [],
       "flake": {
         "input": "luciole",
-        "rev": "4a9bc912373868181d128f52607aaf5bc38c50e3"
+        "rev": "d13ad929d1667dac562e657e38cfa02c03fdad35"
       }
     },
     {
@@ -217,7 +217,7 @@
       "pins": [],
       "flake": {
         "input": "disko",
-        "rev": "e1bafa5eb173b5449fd61e5cb39ec175418fb15e"
+        "rev": "6a4d8dfe4ae5803b9a16c7312cd37376afe2cdcb"
       }
     },
     {
@@ -739,5 +739,5 @@
       "network_ref": "browser-isolation"
     }
   ],
-  "lock_graph_sha256": "a9a612f967869344956b4aa01a388f5546f45f83a560379ccb8b92b4084f5d7a"
+  "lock_graph_sha256": "f83a9410e12b905e78265e92e13b992a0904aa6fdde5af5c297c83f021ca635d"
 }
