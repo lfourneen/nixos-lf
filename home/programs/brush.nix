@@ -221,6 +221,13 @@ in
       }
     '') [ "doctor" "off" "on" ]}
 
+    ${lib.concatMapAttrsStringSep "\n" (name: action: ''
+      sunshine-${name}() {
+        [ "$#" -eq 0 ] || { _brush_usage sunshine-${name} "$@"; return; }
+        systemctl --user ${action} sunshine.service
+      }
+    '') { on = "start"; off = "stop"; status = "status"; }}
+
     # USBGuard zeroes every root hub's authorized_default and does not restore
     # it on shutdown (RestoreControllerDeviceState=false), so a stopped daemon
     # would still leave hotplugged devices unauthorized.

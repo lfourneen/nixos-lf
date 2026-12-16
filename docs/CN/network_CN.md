@@ -164,7 +164,7 @@ NAT 优先级决定了内核共享 destination-NAT hook 里的查表顺序，soc
 
 Wi-Fi `wlo1` 归 NetworkManager 管，按稳定的 PCI 路径匹配。扫描用随机 MAC，连接默认用 `stable-ssid`，配合持久化的 NetworkManager 状态和 `machine-id`，跨根回滚也能保持这个 MAC 身份不变（profile 显式设置优先于默认值）。另外，NetworkManager 会在每个 profile 里单独存默认路由开关（`ipv4.never-default` 和 `ipv6.never-default`），哪怕开着其中一项，Wi-Fi 依然能连上并拿到地址；如果这个 profile 是唯一上行且需要同时提供 IPv4 和 IPv6 互联网访问，记得把两项都设为 `no`。按 profile 协调 MAC/DHCP/IPv6 迁移、有线选项、持久状态和重新授权见[链路身份](identity_CN.md)，可信网关、应答范围和链路隔离见 [IPv4 ARP 防护](identity_CN.md#ipv4-arp-防护)。
 
-Tailscale 不会自动接受 DNS、子网路由或出口节点，只给当前已认证 tailnet 的 MagicDNS 后缀配条件 DNS 路由。宿主入站默认只放行 Sunshine 串流（TCP 47984/47989/48010 和 UDP 47998/47999/48000/48002/48010），Sunshine 随图形会话启动，管理界面仅本机可访并关闭 UPnP，用法见[远程桌面操作](operations_CN.md#远程桌面)。
+Tailscale 不会自动接受 DNS、子网路由或出口节点，只给当前已认证 tailnet 的 MagicDNS 后缀配条件 DNS 路由。宿主入站默认只放行 Sunshine 串流（TCP 47984/47989/48010 和 UDP 47998/47999/48000/48002/48010），Sunshine 默认关闭，可在 Brush 中用 `sunshine-on` 启动，管理界面仅本机可访并关闭 UPnP，用法见[远程桌面操作](operations_CN.md#远程桌面)。
 
 开机切换网络模式时，Tailscale 与协调服务器的旧连接可能失去响应。[本机的 Tailscale 配置](../../system/config/network/tailscale/package.nix)会在连续 75 秒没收到 HTTP/2 帧时，通过原有加密连接发送一次探测。如果再等 15 秒仍无应答，客户端就会关闭这条连接，下次请求时重新连接。用 `tailscale status --json | jq '.Self.Online, .Health'` 可以检查电脑是否正在接收网络映射。即使手机还能连上，[缓存的规则也可能尚未反映最新的权限变更](https://tailscale.com/docs/reference/coordination-server-down)。
 

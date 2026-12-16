@@ -79,7 +79,9 @@ Because the fixed-exit list only includes nodes from the active subscription tha
 
 ## Remote desktop
 
-Sunshine starts with `graphical-session.target` and exposes the session as **Desktop**. After deploying, log into the desktop, open `https://localhost:47990` locally to set credentials and approve Moonlight's pairing PIN, log both phone and computer into the same permitted tailnet, and add the computer's Tailscale IP manually in Moonlight (discovery isn't needed; `trustedLanCidrs` defaults to empty so physical LAN IPs aren't exposed).
+Sunshine stays off at login. Run `sunshine-on` in Brush to stream the current graphical session as **Desktop**. Use `sunshine-status` to check the service and `sunshine-off` to stop streaming. The service also stops when the graphical session ends. From another shell, use `systemctl --user start sunshine.service` and replace `start` with `status` or `stop` as needed.
+
+For first-time pairing, start Sunshine and open `https://localhost:47990` on the computer to set credentials. Sign the phone and computer into the same permitted tailnet, add the computer's Tailscale IP manually in Moonlight and approve the pairing PIN in the local web UI. The default `trustedLanCidrs` is empty, so physical LAN addresses are unavailable for streaming.
 
 The web UI accepts local clients only, UPnP is off, and streaming uses the explicit tailnet TCP/UDP port lists in [options.nix](../system/config/network/options.nix) (emptying a protocol list closes all incoming services for it; removing a port cuts existing peer connections on that port while leaving other authorized services and outbound connections intact). Configure phone-to-computer grants separately in the Tailscale admin console. **A** and healthy **B** allow remote desktop, whereas **C** cuts the session (including live UDP flows and decrypted tailnet input)—use `mihomo-off` locally if you want direct **A**.
 

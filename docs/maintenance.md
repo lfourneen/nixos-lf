@@ -30,7 +30,7 @@ The network stack carries local patches for Mihomo, `sing-tun`, Gost, and `dnsma
 | Tailscale transport | [transport.nix](../system/config/network/tailscale/transport.nix), [tailscale_contract.py](../system/config/network/tailscale/tailscale_contract.py) | Upstream socket-mark contract enforced by normal system builds; check mark/fallback/socket behavior and run the real CLI VM on upgrades (no Tailscale source patch) |
 | Direct egress | [options.nix](../system/config/network/options.nix), [network.nix](../system/config/network/network.nix), [egress_policy.py](../system/config/network/firewall/egress_policy.py) | Actor/socket identity, pre-NAT grants, canonical CIDR validation, scoped time/DoT, and shared root/desktop private exclusions (compare compatibility and restricted modes) |
 | Guest trust | [policy.nix](../system/config/network/guests/policy.nix), [guest_policy.py](../system/config/network/guests/guest_policy.py), [socket-guest.nix](../system/config/network/dns/socket-guest.nix), [docker.nix](../system/programs/virtualisation/docker.nix) | Interface/source roles, canonical grants, primary/delegated UID ownership, pre-NAT real-address DNS, bidirectional revocation, and rootless launcher |
-| Sunshine | [sunshine.nix](../system/programs/sunshine.nix) | Graphical-session Desktop service, local administration, no UPnP; retain CUDA and verify the exact package in the configured CUDA cache with local builds disabled |
+| Sunshine | [sunshine.nix](../system/programs/sunshine.nix) | On-demand Desktop service, local administration, no UPnP; retain CUDA and verify the exact package in the configured CUDA cache with local builds disabled |
 
 ## Mihomo
 

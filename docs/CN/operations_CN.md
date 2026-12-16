@@ -79,7 +79,9 @@ mihomo-routing rules
 
 ## 远程桌面
 
-Sunshine 随 `graphical-session.target` 启动，把当前会话暴露为 **Desktop**。部署后先在电脑桌面本机打开 `https://localhost:47990` 设好凭据并批准 Moonlight 配对 PIN，手机和电脑登录同一获准 tailnet，然后在 Moonlight 里手动填电脑的 Tailscale IP（不依赖自动发现，默认 `trustedLanCidrs` 为空所以不开放物理 LAN IP 直连）。
+Sunshine 登录后默认关闭。在桌面的 Brush 终端运行 `sunshine-on`，就能把当前会话作为 **Desktop** 串流。用 `sunshine-status` 查看状态，`sunshine-off` 停止串流。退出图形会话时服务也会停止。其他 shell 可用 `systemctl --user start sunshine.service` 启动，把 `start` 换成 `status` 或 `stop` 即可查看状态或停止服务。
+
+首次配对时，启动 Sunshine 后在电脑本机打开 `https://localhost:47990` 设置凭据。手机和电脑登录同一获准 tailnet，在 Moonlight 里手动填入电脑的 Tailscale IP，再到本机管理界面批准配对 PIN。默认 `trustedLanCidrs` 为空，无法通过物理 LAN 地址串流。
 
 管理界面只接本机客户端、关闭 UPnP，串流走 [options.nix](../../system/config/network/options.nix) 里明写的 tailnet TCP/UDP 端口列表（清空某协议列表就关掉该协议全部入站，删掉端口会切断对端已有连接而不影响其他服务和主动出站），手机到电脑的 grants 另在 Tailscale 后台配。**A** 和健康 **B** 允许远控，**C** 会立刻切断会话（包括既有 UDP 流和已解密 tailnet 入站），需要直连就在本机跑 `mihomo-off`。
 

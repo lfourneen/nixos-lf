@@ -4,7 +4,7 @@
   # Stream the current graphical desktop to a paired Moonlight client.
   services.sunshine = {
     enable = true;
-    autoStart = true;
+    autoStart = false;
 
     # Retain global CUDA support. The locked variant is available from the
     # configured cache.nixos-cuda.org; verify substitutes with --max-jobs 0
