@@ -16,6 +16,7 @@ pkgs.testers.runNixOSTest {
       ../../../system/config/network/proxy/options.nix
       ../../../system/config/network/proxy/profile.nix
       ../../../system/config/network/network.nix
+      ../../../system/config/network/hotspot.nix
       ../../../system/config/network/proxy/coordinator.nix
       ../../../system/config/network/firewall/bootstrap.nix
       ../../../system/config/network/firewall/alert.nix
@@ -29,6 +30,7 @@ pkgs.testers.runNixOSTest {
     services.tailscale.package = lib.mkForce tailscale;
     services.tailscale.port = tailPort;
     my.hardening.allowPrivateEgress = !restricted;
+    my.hardening.hotspot = lib.mkIf (!restricted) { managed = true; tailscaleReplies = true; };
     my.proxy.authorizationLeaseSeconds = lib.mkIf (!restricted) 120;
 
     my.hardening.directEgress = lib.mkIf restricted {
@@ -45,7 +47,8 @@ pkgs.testers.runNixOSTest {
 
     services.avahi.enable = lib.mkForce false;
     networking.interfaces.ens1.useDHCP = lib.mkForce false;
-    networking.networkmanager.unmanaged = [ "interface-name:eth*" "interface-name:ens1" "interface-name:wlo1" ];
+    networking.networkmanager.unmanaged = [ "interface-name:eth*" "interface-name:ens1" "interface-name:wlo1"
+      "interface-name:ap0" "interface-name:virbr0" ];
 
     # Exercise the actual production fragments without a proxy core, live
     # tailnet, public control server, or mode supervisor repairing test changes.
@@ -60,7 +63,7 @@ pkgs.testers.runNixOSTest {
       import runpy
       firewall = runpy.run_path('${../../../system/config/network/proxy/routing.py}')['firewall']
       print(firewall(dict(state='/run/synthetic-missing-authorization', topology=dict(core4='169.254.252.2', core6='fd42:72::2'),
-                          interface='mihomo-test', uplinks=['ens1', 'wlo1'], guest_interfaces=[], guests=[],
+                          interface='mihomo-test', uplinks=['ens1', 'wlo1'], guest_interfaces=['ap0'], guests=[],
                           source_recovery_connmark='${config.my.proxy.firewallMarks.sourceRecoveryConnmark}',
                           core_link_connmark_bit=${toString config.my.proxy.coreLinkConnmarkBit},
                           dhcp_uid=${toString config.my.machine.uids.dhcpcd}), 'blocked'))
@@ -201,6 +204,57 @@ pkgs.testers.runNixOSTest {
             start_echo(0)
             observe("lf_tailscale_ingress", "drop", start=43011)
             observe("lf_tailscale_ingress", "drop", start=43012)
+            machine.succeed("systemctl stop tail-echo")
+
+        with subtest("Managed AP accepts only replies to the marked host socket in leased rules B"):
+            for dev, peer, subnet in (("ap0", "ap-peer", "10.42.0"), ("virbr0", "vm-peer", "192.168.122")):
+                machine.succeed(f"ip link add {dev} type veth peer name {peer}; ip link set {peer} netns outside; "
+                                f"ip addr add {subnet}.1/24 dev {dev}; ip link set {dev} up; "
+                                f"ip -n outside addr add {subnet}.8/24 dev {peer}; ip -n outside link set {peer} up")
+            peer_port = 43019
+            machine.succeed(f"systemd-run --unit=ap-echo ip netns exec outside {fixture} transport-server {peer_port} 0")
+            machine.wait_until_succeeds(f"ip netns exec outside ss -lun | grep -q ':{peer_port} '")
+            request = probe("10.42.0.8", peer_port, mark=0x80000)
+            exchange = request + f" --sport {tail_port}"
+            mode("direct")
+            machine.fail(exchange)
+            mode("proxy")
+            machine.succeed(exchange)
+            machine.fail(request + f" --sport {tail_port + 1}")
+            machine.fail(probe("192.168.122.8", peer_port, mark=0x80000) + f" --sport {tail_port}")
+            machine.succeed("systemctl stop ap-echo")
+
+            # Replay the reverse tuple without requiring another host send.
+            # This catches input leaks even when the output guard also drops.
+            def expect_drop(chain, sport=peer_port):
+                previous = count(chain, "drop")
+                machine.succeed(outside("10.42.0.1", sport, send_only=True))
+                assert count(chain, "drop") > previous, chain
+
+            start_echo(0)
+            expect_drop("lf_tailscale_ingress")
+            machine.succeed("systemctl stop tail-echo")
+            start_echo(0x80000)
+            reply = outside("10.42.0.1", peer_port)
+            machine.succeed(reply)
+            expect_drop("lf_guest_from_2", peer_port + 1)
+            machine.succeed("nft -f /etc/tail-strict.nft")
+            expect_drop("lf_routing_input")
+            machine.succeed("nft delete table inet lf_routing")
+            # The independent strict guard survives loss of lf_routing.
+            # A full policy reload releases it while retaining conntrack.
+            mode("direct")
+            mode("proxy")
+            machine.succeed(reply)
+            machine.succeed("nft 'flush set inet lf_filter b_authorization; add element inet lf_filter b_authorization { ipv4 timeout 2s }'")
+            machine.wait_until_succeeds("! nft get element inet lf_filter b_authorization '{ ipv4 }'")
+            expect_drop("lf_guest_from_2")
+            mode("proxy")
+            machine.succeed(reply)
+            mode("blocked")
+            expect_drop("lf_guest_from_2")
+            mode("direct")
+            expect_drop("lf_guest_from_2")
             machine.succeed("systemctl stop tail-echo")
 
     for interface, v4, v6 in (("ens1", "198.51.100", "2001:db8:dead"),

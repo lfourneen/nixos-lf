@@ -187,6 +187,8 @@ Private forwarding defaults to restricted for every role, including hotspots. `g
 
 The desktop host enables `my.hardening.hotspot.managed` to provision a dedicated virtual AP and restricted IPv4 guest gateway. Open, WPA2 Personal, WPA2/WPA3 Personal and WPA3 Personal profiles all use client isolation. WPA2-only mode uses compatibility settings for older clients. Enterprise AP authentication requires a separate RADIUS-capable deployment. **A** forwards through the wired uplink, healthy **B** uses the guest TPROXY inlet, and **C** blocks public forwarding. Profiles and passwords are saved by NetworkManager under its normal session permissions.
 
+When the phone and host both run Tailscale, the desktop lets them try a local path over the hotspot. In **B** with `rules` routing and a valid lease, the gateway accepts IPv4 replies only for a UDP flow the host initiated from its fixed Tailscale port to a hotspot client. The receiving socket must still carry Tailscale's mark. Guests cannot initiate connections to that port, and decrypted traffic remains subject to the tailnet service list and application identity checks. The desktop enables `my.hardening.hotspot.tailscaleReplies`, which defaults to off in the module. Setting it to `false` or setting `services.tailscale.port` to `0` disables the exception.
+
 Create and run a hotspot from a terminal:
 
 ```sh

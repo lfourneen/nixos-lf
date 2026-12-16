@@ -87,6 +87,17 @@ let
   dhcp = n: verdict: lib.optionalString (n.gateway4 != [ ])
     ''ip saddr { 0.0.0.0, ${join n.source4} } ip daddr { 255.255.255.255, ${join n.gateway4} } udp sport 68 udp dport 67 ${verdict}'';
 
+  # Only a host-initiated UDP tuple may cross the AP's private-address guard.
+  # Recheck the live B lease and the receiving socket at local input.
+  tailPort = h.tailscale.ingressPort;
+  hotspotTailscaleReply = if h.hotspot.managed && h.hotspot.tailscaleReplies
+    && tailPort != null && p.authorizationLeaseSeconds != null && !p.proxyOnly
+    then "ip saddr ${m.hotspot.subnet} ip daddr ${m.hotspot.address} udp dport ${toString tailPort}"
+      + " ct direction reply ct state established ct original ip saddr ${m.hotspot.address}"
+      + " ct original ip daddr ${m.hotspot.subnet} ct original proto-src ${toString tailPort}"
+      + " meta nfproto @b_authorization"
+    else null;
+
   sourceCheck = n: lib.concatMapStrings (six: let
     sources = if six then n.source6 else n.source4;
     f = if six then "ip6" else "ip";
@@ -114,6 +125,8 @@ let
       ${sourceCheck n}
       ${protectGuestTargets ""}
       ${gatewayRules n "return"}
+      ${lib.optionalString (n.interface == m.hotspot.interface && hotspotTailscaleReply != null)
+        ''${hotspotTailscaleReply} fib daddr type local counter return''}
       # A live B-only TPROXY grant marks this routing identity at -201.
       ip daddr ${p.fakeIpNet} meta mark ${tproxyMark} meta l4proto { tcp, udp } accept
       ${unsafe (f: "${f} daddr")}
@@ -185,7 +198,7 @@ let
 
 in
 {
-  inherit known networks socketUids socketOwners socketMarks socketMarkValues private4 private6 unsafe4 unsafe6 protected4 protected6 reservedPorts;
+  inherit known networks socketUids socketOwners socketMarks socketMarkValues private4 private6 unsafe4 unsafe6 protected4 protected6 reservedPorts hotspotTailscaleReply;
 
   blockedReplies = lib.concatMapStrings (n: lib.concatMapStrings (six: let
     sources = if six then n.source6 else n.source4;

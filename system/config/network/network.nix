@@ -986,6 +986,8 @@ in
         chain lf_tailscale_ingress {
           ${wiredMartians} counter drop
           iifname { "${wired}", "${wireless}" } socket mark ${tailscaleMark} counter accept
+          ${lib.optionalString (guestPolicy.hotspotTailscaleReply != null)
+            ''iifname "${hotspotIface}" ${guestPolicy.hotspotTailscaleReply} socket mark ${tailscaleMark} counter accept''}
           counter drop
         }
         ''}

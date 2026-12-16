@@ -37,6 +37,7 @@ in
 
   # The desktop session starts a saved hotspot explicitly through NetworkManager.
   my.hardening.hotspot.managed = lib.mkDefault true;
+  my.hardening.hotspot.tailscaleReplies = lib.mkDefault true;
 
   # B validates DNSSEC through the core validators and keeps a domestic split:
   # `geosite:cn` uses 360 DoH over a direct connection, everything else the

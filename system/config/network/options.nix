@@ -178,6 +178,7 @@
     };
 
     hotspot.managed = lib.mkEnableOption "a dedicated NetworkManager AP interface and IPv4 DHCP/DNS gateway";
+    hotspot.tailscaleReplies = lib.mkEnableOption "tracked IPv4 replies to the host's fixed Tailscale UDP socket on the managed AP during leased B rules routing";
 
     hostIngress = lib.mkOption {
       type = lib.types.attrs;

@@ -187,6 +187,8 @@ Avahi 只在 loopback、tailnet 和显式开启的 AP 上广播，外网 Wi-Fi �
 
 桌面主机通过 `my.hardening.hotspot.managed` 启用独立的虚拟 AP 和受限 IPv4 访客网关。开放网络、WPA2 个人版、WPA2/WPA3 个人版和 WPA3 个人版都启用客户端隔离。WPA2 兼容模式供较旧设备使用。企业 AP 认证需要单独部署支持 RADIUS 的后端。**A** 走有线上行，健康的 **B** 走访客 TPROXY，**C** 阻断公网转发。配置和密码由 NetworkManager 通过现有会话权限保存。
 
+手机和宿主都运行 Tailscale 时，桌面配置允许它们尝试走热点内网。只有 **B** 的 `rules` 路由租约有效，且宿主已从固定 UDP 端口向热点客户端发过包，网关才接收同一连接的 IPv4 回包。接收时还会核对 Tailscale 的 socket 标记。访客不能借此主动访问网关端口，解密后的流量仍受 tailnet 服务清单和应用身份校验约束。模块的 `my.hardening.hotspot.tailscaleReplies` 默认关闭，桌面配置开启。设为 `false` 或将 `services.tailscale.port` 设为 `0` 都会停用这条例外。
+
 可以直接在终端创建、修改和启停热点。
 
 ```sh
