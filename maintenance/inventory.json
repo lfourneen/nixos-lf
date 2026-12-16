@@ -255,7 +255,7 @@
       "pins": [],
       "flake": {
         "input": "hermes-agent",
-        "rev": "0d1146454c1f98757ec420f14ab480c29dc8367e"
+        "rev": "3158e0779add50282a6fa69e16e4eb2a26a9a623"
       }
     },
     {
@@ -739,5 +739,5 @@
       "network_ref": "browser-isolation"
     }
   ],
-  "lock_graph_sha256": "b0d287cbf3de67712cd333627550e54b36131e3805101517c27868fdca59d961"
+  "lock_graph_sha256": "a9a612f967869344956b4aa01a388f5546f45f83a560379ccb8b92b4084f5d7a"
 }
