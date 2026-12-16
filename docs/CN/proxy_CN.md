@@ -24,7 +24,7 @@
 
 不支持 `load-balance`、动态 filter、`rule-providers` 以及 provider filter/override。受控来源要求节点的数据通道必须受保护：HTTP 和 SOCKS5 须启用认证 TLS 且仅限 TCP（SOCKS5 的 TLS 保护 TCP 上的 association 协商，原生 UDP 数据报仍是明文）；Shadowsocks 须用允许的 AEAD 算法和共享密钥；VMess 须用认证 TLS 或 VMess AEAD（`alterId: 0`、允许的算法及有效 UUID）；VLESS 须在受支持传输上用认证 TLS；Trojan、Hysteria2、TUIC 和 AnyTLS 使用各自受支持的认证传输。渲染器会剔除不受支持的变体，若删完后没有可用节点或破坏了必要路由/分组就拒绝候选；受管核心也会独立复核实际应用的配置（包括恢复出来的快照）。AnyTLS 既参与 `Rule` 路由，只要节点声明了 `udp: true` 也能拿来做固定出口——它会把应用的 UDP 装进 TCP/TLS 连接里转发，所以宿主传输策略只放行到该节点的 TCP。需要靠 DNS 查 ECH 配置的节点也会排除在 `lf-remote`、受管 DNS 组 `lf-dns` 和固定出口候选之外，免得 DNS 传输叶子拨号时循环解析——它们在订阅分组里仍可使用，内联了 `ech-opts.config` 的节点也可以进受管组。
 
-私有 manifest 会记下来源 ID、版本、响应摘要、转换器、策略、生成的 YAML、丢弃节点数和 geodata，并一起算进快照摘要。登记、候选和批准保存在 root 私有的 `/var/lib/mihomo-source/sources/<id>` 下，由共享 `source.lock` 保护原子的 `selected` 指针（旧的单来源状态会在下次 broker 操作时自动迁过来）。
+私有 manifest 会记下来源 ID、版本、响应摘要、转换器、策略、生成的 YAML、丢弃节点数和 geodata，并一起算进快照摘要。登记、候选和批准保存在 root 私有的 `/var/lib/mihomo-source/sources/<id>` 下，由共享 `source.lock` 保护原子的 `selected` 指针。
 
 已批准的快照跨切换和重启保留。下载失败保留原选择，解析、审计或健康失败则保留此前授权的运行快照——所以在检查跑完之前，`proxy-status` 里的 `Active source` 可能会暂时和请求的选择不一致。
 
@@ -141,7 +141,7 @@ WebUI 的上下行测速经受管节点访问固定的 HTTPS 目标 `speed.cloud
 
 `my.proxy.subscriptionTrust="source"` 把 proxy provider 当作可信的可更新来源，`"fixed"` 则禁用 provider 让内联节点全部进授权 YAML 快照。预检会统计内联节点数、provider 数、来源主机和证书校验选项而不暴露订阅 URL 和凭据（启用受控来源时跑 `sudo proxy-control preflight` 读取 root 所有的来源状态）。
 
-受控来源之外的兼容导入由全局 merge 脚本过滤掉启用 `skip-cert-verify` 的内联节点及分组引用（没了 provider 成员的空组直接终止生成），核心在跑完 per-profile 扩展和 provider override 后也会拒绝绕过证书校验——保持 `my.proxy.insecureProxyExceptions` 为空、给节点配好可信证书或 CA 即可（可变 provider 配 `remoteTargetGrants` 还要开 `allowDynamicRemoteGrants=true`）。预检核对配置、资源和受管解析器，provider 内容则由核心在加载和刷新时校验，快照里的 `proxies/` 链接指向可写的 `/var/lib/mihomo-core/proxies/`（HTTP provider 先读缓存、被拒再拉远端，刷新被拒就留住上次节点和缓存，初始化失败保留 fallback payload，正间隔自动重试）。快照快速检查会比对文件身份、权限、大小和 `ctime`/`mtime`，授权变化、元数据变化、每 60 秒间隔、启动/导入以及看不到启动身份的沙箱都会触发完整 SHA-256 校验，快照文件和验证记录只有 root 能写。
+受控来源之外的兼容导入由全局 merge 脚本过滤掉启用 `skip-cert-verify` 的内联节点及分组引用（没了 provider 成员的空组直接终止生成），核心在跑完 per-profile 扩展和 provider override 后也会拒绝绕过证书校验。请给节点配好可信证书或 CA（可变 provider 配 `remoteTargetGrants` 还要开 `allowDynamicRemoteGrants=true`）。预检核对配置、资源和受管解析器，provider 内容则由核心在加载和刷新时校验，快照里的 `proxies/` 链接指向可写的 `/var/lib/mihomo-core/proxies/`（HTTP provider 先读缓存、被拒再拉远端，刷新被拒就留住上次节点和缓存，初始化失败保留 fallback payload，正间隔自动重试）。快照快速检查会比对文件身份、权限、大小和 `ctime`/`mtime`，授权变化、元数据变化、每 60 秒间隔、启动/导入以及看不到启动身份的沙箱都会触发完整 SHA-256 校验，快照文件和验证记录只有 root 能写。
 
 ## 路由策略
 

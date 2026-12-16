@@ -163,10 +163,6 @@ lib.mkIf h.hotspot.managed {
         fi
         ${iw} dev ${lib.escapeShellArg radio} interface add ${lib.escapeShellArg interface} type __ap addr ${mac}
         read -r ifindex < ${lib.escapeShellArg "${apPath}/ifindex"}
-        # The unprivileged client-control service reads this file, but a
-        # previous generation may have left the directory at 0700 before the
-        # unit was reloaded. Normalize it so a restart is not required.
-        chmod 0755 "$RUNTIME_DIRECTORY"
         printf '%s\n' "$ifindex" > "$RUNTIME_DIRECTORY/ifindex"
         chmod 0644 "$RUNTIME_DIRECTORY/ifindex"
       '';

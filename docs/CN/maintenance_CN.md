@@ -16,7 +16,7 @@ Matrix 管理员可按[设备密钥续期与换机](hermes-matrix_CN.md#设备�
 
 | 对象 | 仓库入口 | 目的 / 升级关注点 |
 |---|---|---|
-| Mihomo parser | [patch_mihomo.py](../../system/programs/mihomo/mihomo/patches/patch_mihomo.py)、[managed_profile.go](../../system/programs/mihomo/mihomo/config/managed_profile.go) | 最终受管策略、摘要、已知旧配置规范化，拒绝无条件 `DIRECT` 兜底 |
+| Mihomo parser | [patch_mihomo.py](../../system/programs/mihomo/mihomo/patches/patch_mihomo.py)、[managed_profile.go](../../system/programs/mihomo/mihomo/config/managed_profile.go) | 最终受管策略、摘要，拒绝无条件 `DIRECT` 兜底 |
 | Mihomo controller | [managed_route.go](../../system/programs/mihomo/mihomo/controller/managed_route.go)、[policy_middleware.go](../../system/programs/mihomo/mihomo/controller/policy_middleware.go) | 静默丢弃 mode/TUN/重载与有限的运行时写白名单 |
 | Mihomo 出站 / DNS / 日志 | [target_guard.go](../../system/programs/mihomo/mihomo/guard/target_guard.go)、`patch_mihomo.py` | 目标验证/固定 IP、本地与远程叶节点授权、可选直拨拒绝、rule DNS metadata、Global 实际链路日志、只用快照 geodata |
 | Vendored `sing-tun` | [patch_sing_tun.py](../../system/programs/mihomo/mihomo/patches/patch_sing_tun.py) | TUN-bound OUTPUT TCP DNAT 与访客 TPROXY socket 保留 |
@@ -26,7 +26,7 @@ Matrix 管理员可按[设备密钥续期与换机](hermes-matrix_CN.md#设备�
 | Firefox 包 | [firefox.nix](../../home/programs/firefox/firefox.nix)、[guard.py](../../home/programs/firefox/guard.py)、[sandbox.py](../../home/programs/firefox/sandbox.py)、[scope.c](../../home/programs/firefox/scope.c) | 不可变 policy/AutoConfig/字体、预检、外层命名空间、过滤总线、门户身份及 Landlock/seccomp（无 Gecko 源码 patch） |
 | Unbound / Chrony / 网络 | [network.nix](../../system/config/network/network.nix)、[time.nix](../../system/config/network/time.nix)、[网络模块](../../system/config/network) | 声明策略和仓库自有协调器（无本地 Unbound/Chrony 源码补丁） |
 | 链路身份 | [link-identity.nix](../../system/config/network/identity/link-identity.nix)、[wired.nix](../../system/config/network/identity/wired.nix)、[link_identity.py](../../system/config/network/identity/link_identity.py)、[partition.nix](../../system/hardware/partition.nix) | 协调 profile 身份、私有迁移/恢复、原生有线生命周期与 DHCPv6 共存（无上游源码 patch） |
-| 防火墙生命周期 | [network.nix](../../system/config/network/network.nix)、[coordinator.nix](../../system/config/network/proxy/coordinator.nix)、[bootstrap.nix](../../system/config/network/firewall/bootstrap.nix) | 精确表归属、持锁原子替换、失败保留和显式表迁移 |
+| 防火墙生命周期 | [network.nix](../../system/config/network/network.nix)、[coordinator.nix](../../system/config/network/proxy/coordinator.nix)、[bootstrap.nix](../../system/config/network/firewall/bootstrap.nix) | 精确表归属、持锁原子替换、失败时保留原规则 |
 | Tailscale 传输 | [transport.nix](../../system/config/network/tailscale/transport.nix)、[tailscale_contract.py](../../system/config/network/tailscale/tailscale_contract.py) | 正常系统构建强制检查上游 socket mark 约定；升级时检查 mark/后备/socket 变化并跑真实 CLI VM（无 Tailscale 源码补丁） |
 | 直连例外 | [options.nix](../../system/config/network/options.nix)、[network.nix](../../system/config/network/network.nix)、[egress_policy.py](../../system/config/network/firewall/egress_policy.py) | 主体/socket 身份、NAT 前授权、规范 CIDR 校验、时间/DoT 范围及 root/desktop 共享私网排除（比较兼容和受限模式） |
 | 访客信任 | [policy.nix](../../system/config/network/guests/policy.nix)、[guest_policy.py](../../system/config/network/guests/guest_policy.py)、[socket-guest.nix](../../system/config/network/dns/socket-guest.nix)、[docker.nix](../../system/programs/virtualisation/docker.nix) | 接口/源角色、规范授权、主/委派 UID 归属、NAT 前真实地址 DNS、双向撤销及 rootless 启动器 |
@@ -91,7 +91,7 @@ Firefox 定制在打包层加不可变 policy、AutoConfig、字体、preflight 
 
 ## 防火墙归属与加载
 
-[防火墙生命周期](network_CN.md#防火墙生命周期)保留精确表 family/name 组合，只有 `proxy-control migrate-firewall` 在操作者确认归属后删 `inet filter`、`ip proxymode_nat` 和 `ip6 proxymode_nat` 并把清理并入同一持锁事务（不留持久清理状态）。保留共享 policy 锁、静态+安全模式单事务加载、失败保留原策略/bootstrap 基线、停 unit 保留保护，以及代理意图在开 **B** 前先过 **C**（重载或迁移时核心存活也一样）。`inet lf_policy_guard` 独立于 `inet lf_filter`（用临时报文 priority 位记经过情况并在受监控 hook 两端清理，与 B/C 链同事务安装）。
+[防火墙生命周期](network_CN.md#防火墙生命周期)保留精确表 family/name 组合。保留共享 policy 锁、静态+安全模式单事务加载、失败保留原策略/bootstrap 基线、停 unit 保留保护，以及代理意图在开 **B** 前先过 **C**（重载时核心存活也一样）。`inet lf_policy_guard` 独立于 `inet lf_filter`（用临时报文 priority 位记经过情况并在受监控 hook 两端清理，与 B/C 链同事务安装）。
 
 本地验证和 HTTP-only 按 `tunProbeNames` 顺序试（纯合成地址 TUN 用新生成名字），客户端 DNS 探针在 20 秒预算内最多三轮（HTTP-only 须解析出 IPv4 答案，不能只认 CNAME 或非空诊断），`degraded` 只留给全硬检通过后的观察性警告。启用授权租约时，四条到期链保留内核超时和 **C** 请求/回包守卫，新鲜完整证明绑定启动/配置/策略代次/休眠 epoch 且单次消费，休眠撤权与关闭清理须对齐就绪检查和 `nft` 事件过滤（`proxy-assurance-vm` 覆盖监督器冻结/停止、双栈已有 TCP/UDP、双向到期和保留恢复）。动 `nftables`、systemd 加载或协调逻辑时，跑 `proxy-firewall-vm`、完整规则变体、`proxy-control-vm` 和 `proxy-network-vm`。
 
@@ -171,14 +171,14 @@ python3 tests/deployment/test_deployment.py scripts/push-to-dir.sh
 | `proxy-single-egress-vm` | 两个可控出口：`rules` 独立选组复现、固定叶子的双栈 TCP/UDP 与 DNS 观测、实际 Firefox 和严格入口、UDP 不支持/故障、旧流、并发刷新、上行/节点故障，以及路由与租约回归 |
 | `proxy-ip-tunnel-vm` | 双栈 WireGuard echo、固定 TCP/UDP 出口、relay 限于所声明对端、来源验收、租约撤销和对端换代 |
 | `proxy-rules`、`proxy-egress-rules` | 构建期 LKL `nft` 解析完整兼容/受限模式规则 |
-| `proxy-firewall-vm` | A/C 表归属、主表或关键链丢失及修复失败时的 C 隔离、外部表保留、加载失败回滚和迁移 |
+| `proxy-firewall-vm` | A/C 表归属、主表或关键链丢失及修复失败时的 C 隔离、外部表保留、加载失败回滚 |
 | `proxy-dns-strict-rules` | LKL 解析完整严格 DNS 防火墙规则 |
 | `proxy-dns-config` | 默认、严格、双栈、IPv6-only 和 HTTP-only 配置中生成的 DNS 与验墙脚本语法 |
 | `proxy-dns-strict-vm` | 真实 Mihomo 核心、共享 DNS/代理过滤、严格故障/override/租约及残留集合拒绝、私网 split 权限与字面门户恢复 |
 | `proxy-assurance-vm` | A/B 本地 DNSSEC、DNS 切换与探测失败、独立 DNS 预算，以及规则丢失、租约到期和休眠时的双栈 B 隔离 |
 | `proxy-guest-config`、`proxy-guest-rules` | 生产/独立账户配置与 rootless 启动器语法；LKL 中的完整混合角色规则（正常系统构建也要求访客校验通过） |
 | `proxy-guest-vm` | 三个真实转发网络、DHCP/DNS、IPv4/ULA、伪造源地址、实际 `pasta`/RootlessKit/subuid socket、fake-IP 拒绝、旧 DNS conntrack、双向撤销以及核心存活时的 C |
-| `proxy-hermes-containers-vm` | 真实旧/新 Docker、socket ACL、离线镜像、账户授权、TCP/UDP、未支持 IPv6 拒绝、Hermes 宿主代理、A/B/C 与恢复 |
+| `proxy-hermes-containers-vm` | 独立 Docker 后端、socket ACL、离线镜像、账户授权、TCP/UDP、未支持 IPv6 拒绝、Hermes 宿主代理、A/B/C 与恢复 |
 | `proxy-core-netns-vm` | 独立核心 namespace 原型：TUN/veth、双栈节点、原生/SOCKS UDP、DNS/fake-IP、mark/raw 包、宿主策略归属、撤权与重启 |
 | `proxy-egress-config` | 规范 CIDR 与授权/时间目标范围（接入正常系统构建） |
 | `proxy-egress-vm` | Tailscale VM 的受限策略版本：双栈私网/多播/DNS/DoT/NTS、UID/接口/端口拒绝、已有连接撤权与 C |

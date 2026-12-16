@@ -28,12 +28,6 @@ def update(root, owner, detail=None):
     flag = root / "failed"
     with (root / "alerts.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        # Preserve an older generation's alert on first use of the new format.
-        if flag.exists() and not list(alerts.glob("*.json")):
-            for line in flag.read_text().splitlines():
-                legacy = line.strip().split(":", 1)[0]
-                if re.fullmatch(r"[A-Za-z0-9_.@-]+", legacy):
-                    (alerts / (legacy + ".json")).write_text(json.dumps({"owner": legacy, "detail": "legacy alarm"}))
         target = alerts / (owner + ".json")
         if detail is None:
             target.unlink(missing_ok=True)

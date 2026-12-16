@@ -23,7 +23,6 @@ let
     assert not resolve_proxy_url(platform_env_var="MATRIX_PROXY")
     assert (home/"memories/USER.md").read_text() == "existing profile"
     assert (home/"memories/MEMORY.md").read_text() == "existing memory"
-    assert not any(k.startswith("QQ_") for k in os.environ)
     assert (home/".env").is_symlink()
     assert (home/".env").read_text().strip() == "DEEPSEEK_API_KEY=offline"
     assert os.environ["DEEPSEEK_API_KEY"] == "offline"
@@ -103,13 +102,6 @@ let
         policy = json.loads((p/"policy").read_text())
         policy["addresses"] = ["100.64.1.3", "fd7a::3"]
         (p/"policy").write_text(json.dumps(policy))
-    elif mode == "wal":
-        import sqlite3
-        db = sqlite3.connect("/var/lib/hermes/.hermes/platforms/matrix/store/crypto.db")
-        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
-        db.execute("CREATE TABLE retained_in_wal(id INTEGER)")
-        db.commit()
-        os._exit(0)  # Leave an uncheckpointed change for the import.
     elif mode == "missing":
         (p/"state.json").unlink(missing_ok=True)
     else:
@@ -232,24 +224,13 @@ pkgs.testers.runNixOSTest {
     closed()
     mode("proxy")
     home = "/var/lib/hermes/.hermes"
-    old = "/persist/var/lib/hermes-matrix"
-    live = home + "/platforms/matrix"
     machine.succeed(f"printf 'existing profile' > {home}/memories/USER.md; "
                     f"printf 'existing memory' > {home}/memories/MEMORY.md; "
                     f"chown hermes:hermes {home}/memories/*.md")
-    # Exercise both a clean installation and the existing-device upgrade.
     machine.succeed("systemctl start matrix-seed-hermes")
-    mode("wal")
-    machine.succeed(f"mkdir -p {old}/.hermes/platforms; mv {live} {old}/.hermes/platforms/matrix; "
-                    f"mv {old}/.hermes/platforms/matrix/.initialized {old}/; "
-                    f"echo '{{}}' > {old}/.hermes/platforms/matrix/store/sync_token.json; "
-                    f"chmod 0700 {old}; chown -R hermes-matrix:hermes-matrix {old}")
-    machine.succeed("systemctl start matrix-seed-conduit matrix-seed-hermes matrix-mode-gate")
-    machine.fail(f"test -e {live}")
     closed()
-    machine.succeed("systemctl start matrix-import-store")
-    machine.succeed(f"test -s {live}/store/sync_token.json && test -s {old}/.hermes/platforms/matrix/store/crypto.db-wal")
-    machine.succeed(f"${pkgs.sqlite}/bin/sqlite3 -readonly {live}/store/crypto.db 'SELECT * FROM retained_in_wal'")
+    machine.fail("systemctl start matrix-seed-hermes")
+    machine.succeed("systemctl reset-failed matrix-seed-hermes; systemctl start matrix-seed-conduit; systemctl start matrix-mode-gate")
     opened()
     # Active alone also passes when the launcher dies during home initialization.
     # A retained state file must belong to the currently running process.
@@ -257,8 +238,7 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(
             "systemctl is-active --quiet hermes-agent && "
             "${pkgs.jq}/bin/jq -e --arg pid $(systemctl show hermes-agent -p MainPID --value) "
-            "'(.pid | tostring) == $pid and .platforms.matrix.state == \"connected\" and "
-            ".platforms.qqbot == null' /var/lib/hermes/.hermes/gateway_state.json", timeout=85)
+            "'(.pid | tostring) == $pid and .platforms.matrix.state == \"connected\"' /var/lib/hermes/.hermes/gateway_state.json", timeout=85)
 
     connected()
     # No real sudo, user profiles or credentials. Check the installed

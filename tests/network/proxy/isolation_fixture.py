@@ -3,7 +3,6 @@
 The small readiness fixture deliberately isolates relay revocation latency.
 Full supervisor A/B/C semantics remain covered by the existing control VMs.
 """
-import grp
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
@@ -282,7 +281,7 @@ shutil.rmtree(state); state.mkdir()
 stage.stage(st, str(profile_dir/'mihomo.yaml'), validate)
 assert (state/'authorized-config').read_text().strip() == baseline
 source['proxies'][0]['server'] = '1.0.0.1'
-print('Actual TLS, root registration, migration digest, profile forgery, exact approval and persistent baseline passed', flush=True)
+print('Actual TLS, registration digest, profile forgery, exact approval and persistent baseline passed', flush=True)
 
 # Core black-box: a strict listener refuses DIRECT even after runtime selection;
 # ordinary Rule routing retains DIRECT, while the isolated client has no uplink.

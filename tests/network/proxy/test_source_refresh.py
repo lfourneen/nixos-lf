@@ -439,24 +439,6 @@ class SourceRefreshTests(unittest.TestCase):
         self.assertNotIn('_accepted_startup', selected)
         self.assertEqual(Path(path).parent, self.candidate)
 
-    def test_accepted_policy_allows_only_the_validated_blocklist_location_change(self):
-        previous = '/nix/store/' + 'a' * 32 + '-dns-blocklist.txt'
-        policy = {'lf-private-targets': {'blocked-domains-file': previous, 'proxy-only': True}}
-        encode = lambda value: json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
-        manifest = dict(policy=hashlib.sha256(encode(policy)).hexdigest())
-        policy['lf-private-targets']['blocked-domains-file'] = '/etc/netsec/dns-blocklist.txt'
-        self.policy.write_bytes(encode(policy))
-        settings = dict(self.settings, yq='/fixed/yq')
-        with patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0,
-                json.dumps(previous), '')):
-            self.assertTrue(stage.accepted_policy(settings, self.baseline, manifest))
-            policy['lf-private-targets']['proxy-only'] = False
-            self.policy.write_bytes(encode(policy))
-            self.assertFalse(stage.accepted_policy(settings, self.baseline, manifest))
-        with patch.object(stage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0,
-                json.dumps('/tmp/untrusted-list'), '')):
-            self.assertFalse(stage.accepted_policy(settings, self.baseline, manifest))
-
     def test_health_rejection_pin_survives_an_explicit_restart_and_cannot_be_auto_approved(self):
         self.enable_automatic()
         digest = stage.snapshot_digest(self.candidate)
@@ -745,7 +727,7 @@ class SourceRefreshTests(unittest.TestCase):
             restart.assert_not_called()
 
 
-class SourceMigrationTests(unittest.TestCase):
+class SourceRoutingTests(unittest.TestCase):
     def setUp(self):
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
@@ -761,9 +743,9 @@ class SourceMigrationTests(unittest.TestCase):
         self.boot = '00000000-1111-2222-3333-444444444444'
         (self.state / 'boot-id').write_text(self.boot)
         (self.state / 'intent').write_text('proxy')
-        self.broker = module('migration_broker', os.environ['SOURCE_BROKER'])
-        self.worker = module('migration_worker', os.environ['SOURCE_WORKER'])
-        self.audit = module('migration_audit', os.environ['SOURCE_AUDIT'])
+        self.broker = module('routing_broker', os.environ['SOURCE_BROKER'])
+        self.worker = module('routing_worker', os.environ['SOURCE_WORKER'])
+        self.audit = module('routing_audit', os.environ['SOURCE_AUDIT'])
         self.policy = self.root / 'policy.json'
         self.audit_settings = self.root / 'audit.json'
         self.routing = self.state / 'routing.json'
@@ -993,7 +975,7 @@ class SourceMigrationTests(unittest.TestCase):
                 manifest.write_text(json.dumps(dict(original, **change)))
                 self.assertIsNone(stage.forwarding_comparison(self.settings, baseline, candidate, compare_names=True))
 
-    def test_probe_migration_from_original_rules_is_idempotent(self):
+    def test_probe_changes_rerender_original_rules_idempotently(self):
         old = self.seed()
         before = self.audit.load(self.runtime / 'effective/mihomo.yaml')
         self.assertEqual(self.audit.route(before, 'connectivity-check.ubuntu.com'), 'unknown')
@@ -1065,20 +1047,12 @@ class SourceMigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'accepted source was modified'):
             self.broker.render_local(self.source_settings, self.source, 'rules', 'rules')
 
-    def test_legacy_render_refuses_an_unrecognized_prefix_without_publishing_source_data(self):
+    def test_local_render_requires_the_original_source_data(self):
         old = self.seed()
-        folder = self.source / 'approved/rules'
-        original = folder / old
+        original = self.source / 'approved/rules' / old
         (original / 'source-data.json').unlink()
-        manifest = stage.read_record(original / 'source-manifest.json')
-        manifest.pop('source_data')
-        (original / 'source-manifest.json').write_text(json.dumps(manifest))
-        legacy = stage.snapshot_digest(original)
-        original.rename(folder / legacy)
-        stage.atomic_record(folder / 'settled.json', dict(digest=legacy, snapshot_at=time.time()), mode=0o600)
         (self.source / 'current').unlink()
-        self.set_domains('connectivity-check.ubuntu.com')
-        with self.assertRaisesRegex(ValueError, 'original Rule data is unavailable'):
+        with self.assertRaisesRegex(ValueError, 'accepted source was modified'):
             self.broker.render_local(self.source_settings, self.source, 'rules', 'rules')
         self.assertFalse((self.source / 'current').is_symlink())
 

@@ -424,10 +424,7 @@ func (p *policy) privateMagicDNS(host string) bool {
 			}
 		}
 	}
-	// Preserve privacy during a live upgrade from the previous bare suffix.
-	legacy, err := os.ReadFile(path)
-	return err == nil && len(legacy) <= 63+len(".ts.net")+1 &&
-		magicDNSMatch(strings.TrimSpace(string(legacy)), host)
+	return false
 }
 
 func MagicDNSPrivate(host string) bool {

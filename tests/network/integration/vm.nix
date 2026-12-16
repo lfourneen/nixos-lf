@@ -176,9 +176,8 @@ pkgs.testers.runNixOSTest {
       bindcmdaddress /run/netsec-nts/untrusted.sock
     '';
 
-    # Exercise the explicit legacy trusted development policy; the dedicated
-    # guest VM covers the restricted default and mixed per-interface roles.
-    my.hardening.guestPrivateEgress = true;
+    my.hardening.guestNetworks.virbr0.trust = "trusted";
+    my.hardening.guestNetworks.waydroid0.trust = "trusted";
     my.hardening.guestNetworks.virbr0.hostTcpPorts = [ 18081 ];
     my.proxy.transparentGuestInterfaces = [ "virbr0" ];
     networking.networkmanager.unmanaged = [
@@ -218,8 +217,7 @@ pkgs.testers.runNixOSTest {
       config = config // {
         my = config.my // {
           hardening = config.my.hardening // {
-            guestPrivateEgress = false;
-            guestNetworks = lib.mapAttrs (_: n: n // { hostTcpPorts = [ ]; hostUdpPorts = [ ]; }) config.my.hardening.guestNetworks;
+            guestNetworks = lib.mapAttrs (_: n: n // { trust = "restricted"; hostTcpPorts = [ ]; hostUdpPorts = [ ]; }) config.my.hardening.guestNetworks;
             guestPrivateExceptions = [ { interface = "virbr0"; cidr = "100.67.0.1/32"; tcpPorts = [ 8080 ]; udpPorts = [ ]; } ];
           };
         };
@@ -285,8 +283,9 @@ pkgs.testers.runNixOSTest {
     environment.etc."netsec-events-test.py".source = ./events_fixture.py;
     environment.etc."netsec-listeners-test.py".source = ./listeners_fixture.py;
     environment.etc."netsec-listener-check".source = config.my.proxy.listenerCheck;
-    environment.etc."netsec-launcher".text = "${core}/bin/mihomo\n";
 
+    # The six listener ownership cases each start a fresh service.
+    systemd.services.mihomo.startLimitBurst = 6;
     systemd.services.mihomo.serviceConfig.ExecStart = pkgs.writeShellScript "test-core-listeners" ''
       if test -e /run/netsec-real-profile.json; then
         install -d -m 0755 /run/mihomo-core/core /run/user/1000/mihomo
@@ -412,6 +411,8 @@ pkgs.testers.runNixOSTest {
 
     # The peer is outside the host network stack, despite living in the VM.
     machine.succeed("ip netns add outside; ip link add ens1 type veth peer name peer0; ip link set peer0 netns outside")
+    # Split DNS checks the Wi-Fi device even while only the wired link is up.
+    machine.succeed("ip link add wlo1 type veth peer name wifi-peer; ip link set wifi-peer netns outside")
     machine.succeed("ip addr add 100.67.0.2/24 dev ens1; ip link set ens1 up")
     # Both hotplug defaults and reapplication to an existing link must work.
     machine.succeed("ip link add hardening0 type dummy; udevadm settle")
@@ -716,7 +717,7 @@ pkgs.testers.runNixOSTest {
     # Wi-Fi is an uplink, including for global v4/v6 replies. A marked fixture
     # models the core's transport without depending on an internet node. The v6
     # prefix must not overlap the test driver's own vlan network (2001:db8:1::/64).
-    machine.succeed("ip link add wlo1 type veth peer name wifi-peer; ip link set wifi-peer netns outside; ip link set wlo1 up")
+    machine.succeed("ip link set wlo1 up")
     machine.succeed("ip addr add 198.51.100.2/24 dev wlo1; ip -6 addr add 2001:db8:dead::2/64 dev wlo1 nodad")
     machine.succeed("ip -n outside link set wifi-peer up; ip -n outside addr add 198.51.100.1/24 dev wifi-peer; ip -n outside -6 addr add 2001:db8:dead::1/64 dev wifi-peer nodad")
     machine.succeed("ip route replace 192.168.1.1/32 via 198.51.100.1 dev wlo1")
@@ -818,18 +819,6 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds("/etc/netsec-mode-script --reload", timeout=60)
     wait_proxy()
 
-    # The launcher is the only root path to the core: it refuses a non-root
-    # caller and a root caller without proxy intent before touching the config.
-    launcher = machine.succeed("cat /etc/netsec-launcher").strip()
-    machine.fail(f"setpriv --reuid=1000 --clear-groups {launcher} -d /tmp -f /tmp/x -ext-ctl-unix /tmp/x.sock")
-    machine.succeed("echo direct >/run/proxy-mode/intent")
-    machine.fail(f"{launcher} -d /tmp -f /tmp/x -ext-ctl-unix /tmp/x.sock")
-    machine.succeed("echo proxy >/run/proxy-mode/intent")
-    machine.wait_until_succeeds("/etc/netsec-mode-script --reload", timeout=60)
-    wait_proxy()
-
-    # Actual launcher/helper credentials are covered by proxy-control-vm;
-    # this broad packet suite deliberately retains its injectable root core.
     # Control-plane policy: reads and proxy selection pass; desktop control writes
     # are discarded by the core itself while configuration replacement and core
     # lifecycle mutations stay forbidden.

@@ -86,7 +86,7 @@ class HermesStateTests(unittest.TestCase):
         root.mkdir()
         return root
 
-    def test_creates_layout_and_marker(self):
+    def test_creates_layout(self):
         result = self.guard()
         self.assertEqual(result.returncode, 0, result.stderr)
         for name, mode in LAYOUT.items():
@@ -97,25 +97,13 @@ class HermesStateTests(unittest.TestCase):
         for name in RUNTIME:
             st = (self.root / ".hermes" / name).lstat()
             self.assertEqual(stat.S_IMODE(st.st_mode), 0o700, name)
-        marker = self.root / ".state-version"
-        self.assertEqual(stat.S_IMODE(marker.lstat().st_mode), 0o644)
-        self.assertEqual(marker.read_text().strip(), "4")
-        backups = list((self.root / ".backup").iterdir())
-        self.assertEqual(len(backups), 1)
-        self.assertEqual(stat.S_IMODE((self.root / ".backup").lstat().st_mode), 0o700)
-        manifest = backups[0] / "manifest.txt"
-        self.assertEqual(stat.S_IMODE(manifest.lstat().st_mode), 0o600)
-        self.assertIn(f"{self.root}\t", manifest.read_text())
 
     def test_rerun_is_idempotent(self):
         self.assertEqual(self.guard().returncode, 0, "first run failed")
-        marker = self.root / ".state-version"
         before = {
             str(path): self.snapshot(path)
             for path in [self.root, *(self.root / name for name in LAYOUT)]
         }
-        marker_mode = marker.stat().st_mtime_ns
-        backups = sorted(path.name for path in (self.root / ".backup").iterdir())
         result = self.guard()
         self.assertEqual(result.returncode, 0, result.stderr)
         after = {
@@ -123,54 +111,30 @@ class HermesStateTests(unittest.TestCase):
             for path in [self.root, *(self.root / name for name in LAYOUT)]
         }
         self.assertEqual(before, after)
-        self.assertEqual(marker.stat().st_mtime_ns, marker_mode)
-        self.assertEqual(sorted(path.name for path in (self.root / ".backup").iterdir()), backups)
 
-    def test_marker_skips_migration(self):
-        self.root.mkdir()
-        marker = self.root / ".state-version"
-        marker.write_text("4\n")
-        os.chmod(marker, 0o644)
-        result = self.guard()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.root / ".backup").exists())
-        self.assertTrue((self.root / ".hermes" / "plugins").is_dir())
-
-    def test_old_marker_runs_migration_once(self):
-        self.root.mkdir()
-        marker = self.root / ".state-version"
-        marker.write_text("1\n")
-        os.chmod(marker, 0o644)
-        result = self.guard()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(list((self.root / ".backup").iterdir())), 1)
-        self.assertEqual(marker.read_text().strip(), "4")
+    def test_rerun_restores_workspace_mode(self):
+        self.assertEqual(self.guard().returncode, 0)
         os.chmod(self.root / "workspace", 0o700)
         self.assertEqual(self.guard().returncode, 0)
         self.assertEqual(
             stat.S_IMODE((self.root / "workspace").lstat().st_mode), 0o2770
         )
-        self.assertEqual(len(list((self.root / ".backup").iterdir())), 1)
 
-    def test_old_marker_restores_owner_access_to_skill_tree(self):
+    def test_guard_restores_owner_access_to_skill_tree(self):
         self.root.mkdir()
         skills = self.root / ".hermes" / "skills"
         skill = skills / "agently-mail"
         skill.mkdir(parents=True)
         payload = skill / "SKILL.md"
-        payload.write_text("legacy\n")
+        payload.write_text("existing\n")
         os.chmod(payload, 0o444)
         os.chmod(skill, 0o555)
         os.chmod(skills, 0o555)
-        marker = self.root / ".state-version"
-        marker.write_text("3\n")
-        os.chmod(marker, 0o644)
         result = self.guard()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(stat.S_IMODE(skill.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(skills.stat().st_mode), 0o700)
-        self.assertEqual(marker.read_text().strip(), "4")
-        self.assertEqual(payload.read_text(), "legacy\n")
+        self.assertEqual(payload.read_text(), "existing\n")
         self.assertEqual(stat.S_IMODE(payload.stat().st_mode), 0o444)
         installed = self.base / "new-skill.md"
         installed.write_text("managed replacement\n")
@@ -178,8 +142,6 @@ class HermesStateTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(payload.read_text(), "managed replacement\n")
-        manifest = next((self.root / ".backup").glob("*/manifest.txt")).read_text()
-        self.assertIn(f"{skill}\t{os.geteuid()}\t{os.getegid()}\t0555", manifest)
 
     def test_unmanaged_state_is_not_traversed_or_reowned(self):
         private = self.root / ".hermes" / "operator-managed"
@@ -205,7 +167,6 @@ class HermesStateTests(unittest.TestCase):
         result = self.guard()
         self.assert_fails(result, "symlinks")
         self.assertEqual(before, (self.snapshot(target), (target / "data").read_text()))
-        self.assertFalse((self.root / ".state-version").exists())
 
     def test_managed_path_traversal_is_refused_before_layout_changes(self):
         for name in ("../outside/file", "/etc/file", "skills/./file", "skills//file", "skills/file\n"):
@@ -237,15 +198,6 @@ class HermesStateTests(unittest.TestCase):
         self.assertTrue(replaced)
         self.assertEqual(before, (self.snapshot(target), (target / "data").read_text()))
 
-    def test_newer_marker_version_aborts(self):
-        self.root.mkdir()
-        marker = self.root / ".state-version"
-        marker.write_text("5\n")
-        os.chmod(marker, 0o644)
-        result = self.guard()
-        self.assert_fails(result, "not supported")
-        self.assertFalse((self.root / ".backup").exists())
-
     def test_directory_symlink_aborts_without_touching_target(self):
         sentinel = self.sentinel_directory()
         before = (
@@ -263,7 +215,6 @@ class HermesStateTests(unittest.TestCase):
             (sentinel / "data").read_text(),
         )
         self.assertEqual(before, after)
-        self.assertFalse((self.root / ".state-version").exists())
 
     def test_nested_runtime_symlink_aborts(self):
         sentinel = self.sentinel_directory()
@@ -276,21 +227,18 @@ class HermesStateTests(unittest.TestCase):
         self.assertEqual(before, (self.snapshot(sentinel), (sentinel / "data").read_text()))
 
     def test_file_symlink_aborts_without_touching_target(self):
-        for name in (".gitconfig", ".state-version"):
-            with self.subTest(name=name):
-                sentinel = self.sentinel_file()
-                before = (self.snapshot(sentinel), sentinel.read_text())
-                root = self.state(f"state{name.replace('.', '-')}")
-                (root / name).symlink_to(sentinel)
-                result = self.guard(root)
-                self.assert_fails(result, "symlink")
-                self.assertEqual(before, (self.snapshot(sentinel), sentinel.read_text()))
-
-    def test_hardlinked_marker_aborts(self):
         sentinel = self.sentinel_file()
         before = (self.snapshot(sentinel), sentinel.read_text())
         self.root.mkdir()
-        os.link(sentinel, self.root / ".state-version")
+        (self.root / ".gitconfig").symlink_to(sentinel)
+        self.assert_fails(self.guard(), "symlink")
+        self.assertEqual(before, (self.snapshot(sentinel), sentinel.read_text()))
+
+    def test_hardlinked_gitconfig_aborts(self):
+        sentinel = self.sentinel_file()
+        before = (self.snapshot(sentinel), sentinel.read_text())
+        self.root.mkdir()
+        os.link(sentinel, self.root / ".gitconfig")
         result = self.guard()
         self.assert_fails(result, "hardlinked")
         self.assertEqual(before, (self.snapshot(sentinel), sentinel.read_text()))
@@ -311,22 +259,6 @@ class HermesStateTests(unittest.TestCase):
         result = self.guard(self.base / "linked-state")
         self.assert_fails(result, "symlink")
         self.assertEqual(before, (self.snapshot(sentinel), (sentinel / "data").read_text()))
-
-    def test_backup_symlink_aborts(self):
-        sentinel = self.sentinel_file()
-        before = (self.snapshot(sentinel), sentinel.read_text())
-        self.root.mkdir()
-        stamp = self.root / ".backup" / "20260101T000000Z"
-        stamp.mkdir(parents=True)
-        os.chmod(self.root / ".backup", 0o700)
-        os.chmod(stamp, 0o700)
-        (stamp / "entry").symlink_to(sentinel)
-        marker = self.root / ".state-version"
-        marker.write_text("3\n")
-        os.chmod(marker, 0o644)
-        result = self.guard()
-        self.assert_fails(result, "symlink")
-        self.assertEqual(before, (self.snapshot(sentinel), sentinel.read_text()))
 
 
 @unittest.skipUnless(
@@ -349,7 +281,6 @@ class HermesIdentityTests(unittest.TestCase):
             target = parent / "SKILL.md"
             os.link(sentinel, target)
             parent.chmod(0o555)
-            (root / ".state-version").write_text("3\n")
             source = base / "replacement"
             source.write_text("new managed skill")
             source.chmod(0o644)
@@ -375,10 +306,6 @@ class HermesIdentityTests(unittest.TestCase):
             self.assertEqual(target.read_text(), "new managed skill")
             self.assertEqual(before, (sentinel.read_text(), HermesStateTests.snapshot(sentinel)))
             self.assertEqual(root.stat().st_uid, 0)
-            marker_time = (root / ".state-version").stat().st_mtime_ns
-            STATE.apply(str(root), user, group, ["skills/agently-mail/SKILL.md"])
-            self.assertEqual((root / ".state-version").stat().st_mtime_ns, marker_time)
-            self.assertEqual(len(list((root / ".backup").iterdir())), 1)
 
 
 if __name__ == "__main__":

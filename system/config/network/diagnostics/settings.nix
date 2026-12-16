@@ -89,7 +89,6 @@ pkgs.writeText "proxy-inspect.json" (builtins.toJSON {
         leafIdentity = builtins.hashString "sha256" grant.proxy;
         inherit (grant) cidr inlets network ports;
       }) config.my.proxy.remoteTargetGrants;
-      insecureCertificateExceptions = builtins.length config.my.proxy.insecureProxyExceptions;
       mutableRemoteIdentities = config.my.proxy.allowDynamicRemoteGrants;
     };
 

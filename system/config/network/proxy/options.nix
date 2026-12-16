@@ -55,9 +55,6 @@ in
     assertion = valid;
     message = "my.proxy.fakeIpRange must be an IPv4 CIDR with prefix length 8..30.";
   } {
-    assertion = config.my.proxy.insecureProxyExceptions == [ ];
-    message = "my.proxy.insecureProxyExceptions cannot authorize unchecked TLS by node name. Configure TLS with a verified peer certificate or a trusted CA.";
-  } {
     assertion = !config.my.proxy.transparentApplications || (config.my.proxy.tunMode && config.my.proxy.coreNetns);
     message = "my.proxy.transparentApplications requires the managed core namespace and TUN.";
   } {
@@ -289,12 +286,6 @@ in
     type = lib.types.enum [ "fixed" "source" ];
     default = "source";
     description = "Fixed refuses proxy providers so node contents belong to the authorized snapshot. Source trusts provider refreshes; certificate checks still apply to each parsed node.";
-  };
-
-  options.my.proxy.insecureProxyExceptions = lib.mkOption {
-    type = lib.types.listOf lib.types.nonEmptyStr;
-    default = [ ];
-    description = "Deprecated. Must be empty. Managed profiles refuse skip-cert-verify regardless of the leaf name.";
   };
 
   options.my.proxy.allowDynamicRemoteGrants = lib.mkOption {

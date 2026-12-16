@@ -617,30 +617,12 @@ def atomic_json(path, value):
             temporary.unlink(missing_ok=True)
 
 
-def route_plan(s, family, current, previous, rule_rows, route_rows, rpdb, legacy):
+def route_plan(family, current, previous, rule_rows, route_rows, rpdb):
     specs = rule_specs(current) if current and (family == 4 or current['ipv6']) else []
     expected = [(rpdb.expected(priority, (*args, 'protocol', ROUTE_PROTOCOL)), args)
                 for priority, args in specs]
     retired = [(rpdb.expected(priority, (*args, 'protocol', ROUTE_PROTOCOL)), args)
                for policy in previous if family == 4 or policy['ipv6'] for priority, args in rule_specs(policy)]
-    if legacy and (family == 4 or s['ipv6']):
-        legacy_rules = rule_specs(s)
-        legacy_direct, legacy_stop = [args for _, args in legacy_rules[:2]]
-        for row in rule_rows:
-            priority = row['priority']
-            if row != rpdb.expected(priority, legacy_direct):
-                continue
-            if rpdb.expected(priority + 1, legacy_stop) not in rule_rows:
-                continue
-            if priority != s['rule']:
-                raise ValueError(f"IPv{family} legacy core routing at priority {priority}; stop the previous configuration first")
-            catchall, _ = legacy_rules[-1]
-            for other in rule_rows:
-                if (other['priority'] == catchall and other.get('table') not in (None, str(s['table']))
-                        and other == rpdb.expected(catchall, ('lookup', other['table']))):
-                    raise ValueError(f"IPv{family} legacy core routing uses table {other['table']}; "
-                                     "stop the previous configuration first")
-        retired += [(rpdb.expected(priority, args), args) for priority, args in legacy_rules]
 
     commands = []
     active_priorities = {rule['priority'] for rule, _ in expected}
@@ -653,24 +635,18 @@ def route_plan(s, family, current, previous, rule_rows, route_rows, rpdb, legacy
         count = rpdb.rule_deletions(family, rule, rule_rows)
         for _ in range(count):
             action = ('type', 'unicast') if 'table' in rule else ()
-            protocol = ('protocol', ROUTE_PROTOCOL) if 'protocol' in rule else ()
-            commands.append(('rule', 'del', 'pref', rule['priority'], *args, *action, *protocol))
+            commands.append(('rule', 'del', 'pref', rule['priority'], *args, *action, 'protocol', ROUTE_PROTOCOL))
             rule_rows.remove(rule)
 
     targets = list(route_specs(current, family)) if specs else []
     old_routes = [(route, args) for policy in previous if family == 4 or policy['ipv6']
                   for route, args in route_specs(policy, family)]
-    # Old versions left the FIB table behind on off. Keep its exact useful
-    # entries and migrate them with the same route replacement as new entries.
-    legacy_targets = [(dict(route, protocol='3'), route) for route, _ in targets]
     route_rows = [route_identity(row, family) for row in route_rows]
     if specs:
         for row in route_rows:
             if row['table'] != str(current['table']):
                 continue
-            legacy_row = dict(row, protocol=row.get('protocol', '3'))
-            if not (any(row == route for route, _ in targets + old_routes)
-                    or any(legacy_row == route for route, _ in legacy_targets)):
+            if not any(row == route for route, _ in targets + old_routes):
                 raise ValueError(f"IPv{family} foreign route in table {current['table']}: {row}")
     for route, args in old_routes:
         if route in route_rows and not any(route == wanted for wanted, _ in targets):
@@ -729,11 +705,7 @@ def reconcile_routes(s, enabled):
         previous = json.loads(ROUTES_OWNER.read_text())
     except FileNotFoundError:
         previous = []
-    try:
-        legacy = TOPOLOGY_OWNER.read_text() == 'fixed core topology\n'
-    except FileNotFoundError:
-        legacy = False
-    if not enabled and not previous and not legacy:
+    if not enabled and not previous:
         return
 
     families = (4, 6) if s['ipv6'] or any(policy['ipv6'] for policy in previous) else (4,)
@@ -747,10 +719,10 @@ def reconcile_routes(s, enabled):
     if enabled:
         tables.add(str(record['table']))
     for family, (routes, rules, _) in observations.items():
-        plans[family] = route_plan(s, family, record if enabled else None, previous,
+        plans[family] = route_plan(family, record if enabled else None, previous,
                                    [rpdb.normalize(rule) for rule in rules],
                                    [route for route in routes if str(route.get('table', 'main')) in tables],
-                                   rpdb, legacy)
+                                   rpdb)
 
     if enabled and record not in previous:
         # Record ownership before the first write so interruption can be

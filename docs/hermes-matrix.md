@@ -2,7 +2,7 @@
 
 English | [Simplified Chinese](CN/hermes-matrix_CN.md) | [Network guides](README.md)
 
-Connect your phone to Tailscale to chat with Hermes in a private encrypted room using Element X. If you already use the separate gateway, [migrate your existing device](#upgrade-from-the-separate-gateway). For a new installation, follow [initial deployment](#initial-deployment) to create the accounts and room.
+Connect your phone to Tailscale to chat with Hermes in a private encrypted room using Element X. For a new installation, follow [initial deployment](#initial-deployment) to create the accounts and room.
 
 Hermes accepts messages only in **mode B**. Use the regular proxy switch to enter B and check readiness with `proxy-control status`. The gateway waits for both databases to be ready. Switching to direct mode A or protective mode C closes the connection, as does invalid or missing state or an expired proxy authorization for this boot.
 
@@ -26,18 +26,6 @@ Run `matrix-off` in Brush to close Matrix HTTPS access and disconnect ongoing ph
 From other shells, use `hermes-matrix status`, `sudo hermes-matrix doctor`, `sudo hermes-matrix off` or `sudo hermes-matrix on`. The phone can be asleep as long as it still matches a device in the local network map.
 
 An active phone can still be using [cached access rules](https://tailscale.com/docs/reference/coordination-server-down). Online status alone cannot confirm that a specific revocation has reached this computer. Run `matrix-off` before revoking a Tailscale device and its Element session. Verify the updated policy and denial of the old device before reopening access.
-
-## Upgrade from the separate gateway
-
-[Back up the databases and the old device directory](#backup-and-recovery) before upgrading. After switching to the new system, confirm that `hermes-matrix.service` has stopped and `proxy-control status` reports mode B is ready. Run the following command once.
-
-```sh
-sudo systemctl start matrix-import-store.service
-```
-
-The importer reads the device keys and sync state from `/persist/var/lib/hermes-matrix` and copies them to `.hermes/platforms/matrix/store` in the main profile. It skips the import if the destination already exists. The old gateway’s transcripts stay in the original directory for offline recovery.
-
-The gateway starts automatically once the import passes verification. [Check the connection](#pairing-and-checks), then send `/new` in the original room to start with the main profile. Keep your login and keys and skip initial deployment. If the import fails, check `systemctl status matrix-import-store` and preserve both directories for diagnosis. Never alternate between current and stale stores after migration.
 
 ## Local access limits
 
@@ -92,7 +80,7 @@ ss -tlnp '( sport = :443 or sport = :6167 )'
 sudo -u hermes jq -er --arg pid "$(systemctl show hermes-agent -p MainPID --value)" 'select((.pid|tostring) == $pid) | .platforms.matrix.state' /var/lib/hermes/.hermes/gateway_state.json
 ```
 
-The last command checks the current process ID and should print `connected` in mode B. If it prints nothing, check the gateway and import status. Serve should be limited to your tailnet with no public Funnel mapping. Port 6167 should listen only on `127.0.0.1`, while userspace Serve may be absent from `ss`.
+The last command checks the current process ID and should print `connected` in mode B. If it prints nothing, check the gateway and database status. Serve should be limited to your tailnet with no public Funnel mapping. Port 6167 should listen only on `127.0.0.1`, while userspace Serve may be absent from `ss`.
 
 Repeat the versions request off the tailnet and from an unauthorized device. Neither should receive version data. An HTTP 403 means the request reached the application, so review your Tailscale grants.
 
@@ -111,6 +99,6 @@ tailscale status --json | jq '[.Self, (.Peer[] | select(.OS=="android"))] | map(
 
 ## Backup and recovery
 
-Leave B using the regular switch and verify all Matrix units and the socket have stopped. Pause local CLI and dashboard writes. Make a paired, encrypted offline backup of `/var/lib/matrix-conduit` including media and `/var/lib/hermes` including memories, workspace and `.hermes/platforms/matrix/store/crypto.db`. Before upgrading, also back up `/persist/var/lib/hermes-matrix`. Preserve ownership, modes and SQLite sidecar files. Keep the SOPS ciphertext, offline Age identity and personal Element recovery key separately. The bot's `matrix_recovery_key` supports cross-signing and cannot recover all history on its own. The initial seeds predate chat history.
+Leave B using the regular switch and verify all Matrix units and the socket have stopped. Pause local CLI and dashboard writes. Make a paired, encrypted offline backup of `/var/lib/matrix-conduit` including media and `/var/lib/hermes` including memories, workspace and `.hermes/platforms/matrix/store/crypto.db`. Preserve ownership, modes and SQLite sidecar files. Keep the SOPS ciphertext, offline Age identity and personal Element recovery key separately. The bot's `matrix_recovery_key` supports cross-signing and cannot recover all history on its own. The initial seeds predate chat history.
 
 Rehearse recovery in isolation. Restore matching database snapshots, server identity and SOPS version with services stopped. Verify `root:hermes 0750` on `/var/lib/hermes` and `hermes:hermes 0700` on its `.hermes` subdirectory. Restore B and check device fingerprints and older encrypted messages. If bot credentials leak, revoke the affected session, close access and rotate the device through a trusted local workflow. Replace the token, device ID, fingerprint, recovery key and `matrix_policy.token_hash` together before reopening. Keep secrets out of arguments, logs and chat.

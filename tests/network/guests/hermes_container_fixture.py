@@ -1,7 +1,6 @@
 """Actual offline Docker image and restricted backend; isolated VM only."""
 import json
 import os
-from pathlib import Path
 import pwd
 import shlex
 import stat
@@ -23,26 +22,10 @@ def docker(*args, okay=True, user='hermes'):
 
 
 def setup():
-    # A runtime-only override permits a genuine legacy daemon in the VM. It
-    # is removed after testing the production stop-before-start barrier.
-    run('systemctl', 'start', 'user@988.service')
-    dropin = Path('/run/user/988/systemd/user/docker.service.d')
-    dropin.mkdir(parents=True)
-    (dropin/'legacy.conf').write_text('[Unit]\nConditionUser=\nConditionUser=!root\n')
+    run('systemctl', 'start', 'user@988.service', 'hermes-containers.service')
     userctl = ['systemctl', '--user', '--machine=hermes@.host']
-    run(*userctl, 'daemon-reload')
-    run(*userctl, 'start', 'docker.service')
-    run(*userctl, 'is-active', 'docker.service')
-    marker = Path('/var/lib/hermes/.local/share/retained-container-data')
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text('synthetic old state')
-    run('systemctl', 'start', 'hermes-containers.service')
-    assert run(*userctl, 'is-active', 'docker.service', okay=False).returncode
-    (dropin/'legacy.conf').unlink()
-    run(*userctl, 'daemon-reload')
     run(*userctl, 'start', 'docker.service')
     assert run(*userctl, 'is-active', 'docker.service', okay=False).returncode
-    assert marker.read_text() == 'synthetic old state'
     owner = pwd.getpwnam('hermes-containers').pw_uid
     value = os.stat('/run/hermes-containers/docker.sock')
     assert value.st_uid == owner and stat.S_IMODE(value.st_mode) == 0o660, value
@@ -51,7 +34,7 @@ def setup():
     assert 'name=rootless' in info['SecurityOptions'], info['SecurityOptions']
     assert info['DockerRootDir'] == '/var/lib/hermes-containers/docker'
     docker('load', '-i', '/etc/hermes-network-image.tar')
-    print('Actual legacy daemon retired; old data retained; dedicated rootless daemon and socket ACL passed')
+    print('Dedicated rootless daemon and socket ACL passed')
 
 
 def probes(mode):

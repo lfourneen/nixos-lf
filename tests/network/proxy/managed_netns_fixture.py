@@ -484,7 +484,6 @@ def recover():
         assert reviewed['nodes'][0]['changes'] == [{'field': 'logical-server', 'hidden': False,
             'before': 'source-node.fixture.example', 'after': 'source-node-updated.fixture.example'}]
         assert not (source / 'approval.json').exists(), 'comparison approved the update'
-        assert not (source / 'review.json').exists(), 'read-only comparison wrote a review'
         assert (state / 'authorized-config').read_text().strip() == baseline
         blocked.unlink()
         rotation_core = stage.core_pid(stage_settings)
@@ -501,7 +500,7 @@ def recover():
         assert imported['last_auto_approval']['nodes'] == 1
         assert (state / 'authorized-config').read_text().strip() != baseline
         assert stage.core_pid(stage_settings) != rotation_core
-        assert not (source / 'approval.json').exists() and not (source / 'review.json').exists()
+        assert not (source / 'approval.json').exists()
         status = run('setpriv', f'--reuid={USER.pw_uid}', '--clear-groups', 'proxy-status', '--plain').stdout
         assert 'Last auto approval:' in status and 'node_identity=1' in status
         browser_request()

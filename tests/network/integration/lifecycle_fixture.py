@@ -36,7 +36,10 @@ def main(hook):
         mutant.chmod(0o700)
 
         def stop():
-            run("systemctl", "stop", "proxy-net-wake.service", "netsec-dispatch.service", "network-online.target")
+            units = ("proxy-net-wake.service", "netsec-dispatch.service", "network-online.target")
+            run("systemctl", "stop", *units)
+            # Keep the deliberate deadlock and each callback's start counts independent.
+            run("systemctl", "reset-failed", *units)
 
         def prepare(script, event):
             stop()
@@ -80,7 +83,6 @@ def main(hook):
             print("Blocking callback deadlocked; all five production NM events completed and woke supervision")
         finally:
             stop()
-            run("systemctl", "reset-failed", "netsec-dispatch.service", "proxy-net-wake.service")
             for path in paths:
                 path.unlink(missing_ok=True)
             run("systemctl", "daemon-reload")

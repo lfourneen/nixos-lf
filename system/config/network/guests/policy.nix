@@ -60,18 +60,13 @@ let
   socketMark = uid: toString (socketMarkValue uid);
   socketMarks = "{ ${join (map socketMark socketUids)} }";
 
-  legacyHostPorts = protocol: iface: lib.optionals (h.guestHostServices && iface == m.vmBridge)
-    (map lib.toInt (if protocol == "tcp" then h.guestTcpPorts else h.guestUdpPorts));
-
   networks = lib.imap0 (index: iface: let
-    n = h.guestNetworks.${iface} or { trust = null; sourceCidrs = [ ]; gateways = [ ]; hostTcpPorts = [ ]; hostUdpPorts = [ ]; };
+    n = h.guestNetworks.${iface} or { trust = "restricted"; sourceCidrs = [ ]; gateways = [ ]; hostTcpPorts = [ ]; hostUdpPorts = [ ]; };
   in n // {
     interface = iface;
     inherit index;
-    trust = if n.trust != null then n.trust else
-      if h.guestPrivateEgress && builtins.elem iface [ m.vmBridge m.waydroidBridge ] then "trusted" else "restricted";
-    hostTcpPorts = lib.unique (n.hostTcpPorts ++ legacyHostPorts "tcp" iface);
-    hostUdpPorts = lib.unique (n.hostUdpPorts ++ legacyHostPorts "udp" iface);
+    hostTcpPorts = lib.unique n.hostTcpPorts;
+    hostUdpPorts = lib.unique n.hostUdpPorts;
     source4 = byFamily false n.sourceCidrs;
     source6 = byFamily true n.sourceCidrs;
     gateway4 = byFamily false n.gateways;

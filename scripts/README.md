@@ -2,7 +2,7 @@
 
 English | [简体中文](README_CN.md)
 
-These helper scripts maintain the repository—syncing and rebuilding the flake, refreshing DNS data, running network checks, benchmarking, validating the maintenance ledger, migrating VM ownership, enrolling TPM2 keyslots, and managing the root-only Age identity.
+These helper scripts maintain the repository—syncing and rebuilding the flake, refreshing DNS data, running network checks, benchmarking, validating the maintenance ledger, enrolling TPM2 keyslots, and managing the root-only Age identity.
 
 Run them from the repository root. They rely on Bash, coreutils, findutils, `rsync`, `util-linux` (`flock`), Nix, and Python 3 (standard library only). Note that `/etc/nixos/scripts` is just a `0600` build-input snapshot, so always invoke scripts from your working checkout instead.
 
@@ -15,10 +15,8 @@ Run them from the repository root. They rely on Bash, coreutils, findutils, `rsy
 | `verify-network.py` | Run component checks and archive exact inputs and outputs |
 | `network-benchmark.py` | Measure controlled HTTP throughput and network latency by layer |
 | `maintainer.py` | Sync pins from `flake.lock` and validate the maintenance inventory |
-| `libvirt-qemu-migrate.sh` | Hand ownership of VM images and state to the unprivileged QEMU user |
 | `system-age-key.py` | Create or adopt the root-only Age identity for system secrets |
 | `tpm2-enroll.sh` | Rebind the root and swap LUKS2 TPM2 keyslots (no PCR binding by default) |
-| `usbguard-policy-migrate.py` | Copy an existing USBGuard policy into private persistent storage |
 
 ## push-to-dir.sh
 
@@ -36,16 +34,6 @@ Set `DEST_DIR` to another absolute path if you want a disposable copy, or set `S
 ## USBGuard policy
 
 USBGuard reads device rules from root-owned `/persist/usbguard/rules.conf` (mode `0600`, inside a `0700` directory). Nix declares the service settings and policy path, while hardware identifiers stay in that private file—keep a private backup outside Git.
-
-### Migrate an existing policy
-
-If an older NixOS setup already supplies store-backed USBGuard rules, copy them over before the first switch:
-
-```sh
-sudo python3 scripts/usbguard-policy-migrate.py
-```
-
-The helper finds the daemon config via `usbguard.service`'s `-c` flag and copies its `RuleFile` without printing any rules (the service can be stopped, as long as its unit is installed, and an existing private policy is left untouched; activation runs this adoption before replacing `/etc`). If USBGuard hasn't been configured yet, follow the fresh setup below instead.
 
 ### Enable USBGuard for the first time
 
@@ -224,17 +212,6 @@ python3 scripts/maintainer.py --online --json
 python3 scripts/maintainer.py --snapshot /private/path/runtime.json
 python3 scripts/maintainer.py --baseline /private/path/runtime.json --json
 ```
-
-## libvirt-qemu-migrate.sh
-
-Transfers ownership of libvirt disk images and persistent QEMU state (`<root>/images` and `<root>/qemu` only, defaulting to `/var/lib/libvirt`) to the unprivileged `qemu-libvirtd` user. Stop `libvirtd` and its guests, preview the changes (which modifies nothing and prints the rollback command), then apply as root:
-
-```sh
-sudo ./scripts/libvirt-qemu-migrate.sh
-sudo ./scripts/libvirt-qemu-migrate.sh --apply
-```
-
-The script refuses symlinked or unsafe root paths (`LIBVIRT_QEMU_MIGRATE_*` overrides exist strictly for tests).
 
 ## system-age-key.py
 

@@ -25,7 +25,7 @@
   system.activationScripts.usbguard-private-policy = {
     deps = [ ];
     text = ''
-      ${pkgs.python3}/bin/python3 ${./policy.py} ${pkgs.systemd}/bin/systemctl
+      ${pkgs.python3}/bin/python3 ${./policy.py}
     '';
   };
 

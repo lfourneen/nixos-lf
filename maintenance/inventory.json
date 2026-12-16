@@ -351,7 +351,7 @@
       "upstream": "Flathub applications and their resolved runtimes",
       "update_mode": "automatic updates are disabled. Use flatpak update --system for applications and runtimes from the Flathub stable channels",
       "current": {
-        "summary": "18 Flathub app ids in system/programs/flatpak/apps.nix; resolved runtime commits are not pinned locally"
+        "summary": "16 Flathub app ids in system/programs/flatpak/apps.nix; resolved runtime commits are not pinned locally"
       },
       "signature": "Flathub GPG-signed OSTree commits; remote verification stays enabled, and mirror transport does not replace it",
       "fallback": "reinstall the previous flatpak commit for one app or switch to the previous NixOS generation; the app id list is repository-owned",
@@ -377,10 +377,6 @@
         {
           "file": "system/programs/flatpak/apps.nix",
           "pattern": "\"com.qq.QQ\"\n"
-        },
-        {
-          "file": "system/programs/flatpak/apps.nix",
-          "pattern": "\"im.riot.Riot\"\n"
         },
         {
           "file": "system/programs/flatpak/apps.nix",
@@ -429,10 +425,6 @@
         {
           "file": "system/programs/flatpak/apps.nix",
           "pattern": "\"com.github.tchx84.Flatseal\"\n"
-        },
-        {
-          "file": "system/programs/flatpak/apps.nix",
-          "pattern": "\"org.octave.Octave\"\n"
         }
       ]
     },

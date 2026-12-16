@@ -1,4 +1,4 @@
-{ lib, pkgs, ... }:
+{ pkgs, ... }:
 
 let
   enabled = "%S/waywallen/enabled";
@@ -71,19 +71,6 @@ let
 in
 {
   home.packages = [ pkgs.waywallen ];
-
-  # sd-switch would restart an active legacy daemon under the new name's
-  # semantics, turning the old unconditional autostart into a saved opt-in.
-  home.activation.stopLegacyWaywallen = lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
-    if [[ -v oldGenPath && -L "$oldGenPath/home-files/.config/systemd/user/graphical-session.target.wants/waywallen.service" ]]; then
-      (
-        export XDG_RUNTIME_DIR="''${XDG_RUNTIME_DIR:-/run/user/$UID}"
-        if ${systemctl} is-active --quiet waywallen.service; then
-          run ${systemctl} stop waywallen.service
-        fi
-      )
-    fi
-  '';
 
   # Only an explicit stop should forget the choice. Keep this process-free
   # switch out of both the session teardown and shutdown of the user manager

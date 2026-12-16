@@ -1,7 +1,6 @@
 """Selection transactions with synthetic root-approved registries and no network."""
 import importlib.util
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -421,54 +420,6 @@ class RegistryTests(unittest.TestCase):
                 b.cached_generation(source, stage_tool, settings)
             self.assertEqual((source / 'current').resolve(), local)
 
-    @staticmethod
-    def legacy_snapshot_digest(directory):
-        document = {}
-        for name in stage_tool.FILES:
-            key = 'clash-verge.yaml' if name == 'mihomo.yaml' else name
-            path = directory / key
-            try:
-                data = path.read_bytes()
-            except FileNotFoundError:
-                if name == 'source-data.json':
-                    continue
-                document[key] = None
-                continue
-            document[key] = hashlib.sha256(data).hexdigest()
-        return hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()
-
-    def test_snapshot_name_migration_rewrites_generation_and_approved_digests(self):
-        self.register('one')
-        source = b.selected(self.root)
-        generation = source / 'generations' / ('a' * 64)
-        generation.mkdir(mode=0o700, parents=True)
-        b.atomic(generation / 'clash-verge.yaml', b'proxies: []\n')
-        b.atomic(generation / 'source-manifest.json', b'{}')
-
-        approved = source / 'approved' / 'rules'
-        approved.mkdir(parents=True)
-        snapshot = approved / 'old'
-        snapshot.mkdir()
-        b.atomic(snapshot / 'clash-verge.yaml', b'proxies: []\n')
-        b.atomic(snapshot / 'source-manifest.json', b'{}')
-        legacy = self.legacy_snapshot_digest(snapshot)
-        snapshot.rename(approved / legacy)
-        b.atomic(approved / 'settled.json',
-                 json.dumps({'digest': legacy, 'snapshot_at': 1}).encode(), 0o600)
-
-        stage_tool.migrate_snapshot_store(source)
-        stage_tool.migrate_snapshot_store(source)
-
-        self.assertTrue((generation / 'mihomo.yaml').is_file())
-        self.assertFalse((generation / 'clash-verge.yaml').exists())
-        directories = [path for path in approved.iterdir() if path.is_dir()]
-        self.assertEqual(len(directories), 1)
-        migrated = directories[0]
-        self.assertEqual(stage_tool.snapshot_digest(migrated), migrated.name)
-        self.assertTrue((migrated / 'mihomo.yaml').is_file())
-        self.assertNotEqual(migrated.name, legacy)
-        self.assertEqual(json.loads((approved / 'settled.json').read_text())['digest'], migrated.name)
-
     def test_cache_status_distinguishes_missing_download_and_broken_record(self):
         self.register('one')
         source = b.selected(self.root)
@@ -480,12 +431,12 @@ class RegistryTests(unittest.TestCase):
             b.cached_generation(source, stage_tool, {}, apply=False)
         self.assertEqual(damaged.exception.code, 'damaged-cache')
 
-    def test_catalog_preserves_legacy_source_revisions(self):
-        legacy = {'id': 'one', 'subscription': {'url': 'https://subscription.example/one'}, 'providers': {}}
-        other = dict(legacy, id='two', subscription={'url': 'https://subscription.example/two'})
-        old = b.canonical(json.dumps(legacy))
-        catalog = json.dumps({'sources': [legacy, other]})
-        self.assertEqual(b.definitions(json.dumps(legacy)), {'one': old})
+    def test_catalog_preserves_individual_source_revisions(self):
+        single = {'id': 'one', 'subscription': {'url': 'https://subscription.example/one'}, 'providers': {}}
+        other = dict(single, id='two', subscription={'url': 'https://subscription.example/two'})
+        old = b.canonical(json.dumps(single))
+        catalog = json.dumps({'sources': [single, other]})
+        self.assertEqual(b.definitions(json.dumps(single)), {'one': old})
         self.assertEqual(b.definitions(catalog, 'one'), {'one': old})
         self.assertEqual(b.registration(b.definitions(catalog, 'one')), old)
         with self.assertRaisesRegex(b.DefinitionError, 'register with --id'):
@@ -508,7 +459,6 @@ class RegistryTests(unittest.TestCase):
         first = self.register('one')
         source = self.root / 'sources/one'
         b.atomic(source / 'approval.json', b'{"fixture":true}')
-        b.atomic(source / 'review.json', b'{"fixture":true}')
         (source / 'approved').mkdir()
         b.atomic(source / 'approved/settled.json', b'{"digest":"fixture"}')
         entries = [json.loads(first), {'id': 'two', 'subscription': {'url': 'https://subscription.example/two'}}]
@@ -518,7 +468,6 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(b.selected(self.root).name, 'one')
         self.assertEqual((source / 'registry.json').read_bytes(), first)
         self.assertTrue((source / 'approval.json').exists())
-        self.assertTrue((source / 'review.json').exists())
         self.assertTrue((source / 'approved/settled.json').exists())
         with self.assertRaises(ValueError):
             b.register(self.root, first, b.digest(data), b.digest(first))
@@ -538,10 +487,8 @@ class RegistryTests(unittest.TestCase):
         a = self.register('one')
         self.register('two')
         self.assertEqual(b.selected(self.root).name, 'one')
-        b.atomic(self.root / 'sources/two/review.json', b'{}')
         b.select(self.root, b.source_path(self.root, 'two'))
         self.assertEqual(b.selected(self.root).name, 'two')
-        self.assertFalse((self.root / 'sources/two/review.json').exists())
         for identity in ('../one', 'missing', '/one', 'ONE'):
             with self.assertRaises(ValueError):
                 b.source_path(self.root, identity)
@@ -592,25 +539,8 @@ class RegistryTests(unittest.TestCase):
             b.refresh_due({}, self.root, refresh_tool, stage_tool, settings)
             self.assertTrue(pending.exists())
 
-    def test_legacy_migration_retains_generations_and_approvals(self):
-        data = b.canonical(json.dumps({'id': 'legacy', 'subscription': {'url': 'https://source.example/'}}))
-        b.atomic(self.root / 'registry.json', data)
-        generation = self.root / 'generations' / ('a' * 64)
-        generation.mkdir(parents=True)
-        b.atomic(generation / 'source-manifest.json', b'{"fixture":true}')
-        (self.root / 'current').symlink_to(generation)
-        (self.root / 'approved').mkdir()
-        b.atomic(self.root / 'approved/settled.json', b'{"digest":"fixture"}')
-        b.migrate(self.root)
-        selected = b.selected(self.root)
-        self.assertEqual((selected / 'current').resolve(), selected / 'generations' / ('a' * 64))
-        self.assertTrue((selected / 'approved/settled.json').is_file())
-        b.migrate(self.root)
-        self.assertEqual(b.selected(self.root), selected)
-
-    def test_revoking_selected_legacy_source_in_a_resumes_retired_directory_cleanup(self):
-        data = b.canonical(json.dumps({'id': 'legacy', 'subscription': {'url': 'https://source.example/'}}))
-        b.atomic(self.root / 'registry.json', data)
+    def test_revoking_selected_source_in_a_resumes_interrupted_cleanup(self):
+        data = self.register('one')
         state, runtime = self.root / 'state', self.root / 'runtime'
         state.mkdir()
         runtime.mkdir()
@@ -620,17 +550,16 @@ class RegistryTests(unittest.TestCase):
                 patch.object(b.subprocess, 'run') as commands:
             with patch.object(b.shutil, 'rmtree', side_effect=OSError('fixture interrupted cleanup')), \
                     self.assertRaisesRegex(OSError, 'interrupted cleanup'):
-                b.revoke_source({}, self.root, 'legacy', b.digest(data))
+                b.revoke_source({}, self.root, 'one', b.digest(data))
             self.assertEqual(b.pending_revocation(self.root)['protect'], False)
-            self.assertTrue((self.root / 'sources/.revoked-legacy/registry.json').is_file())
+            self.assertTrue((self.root / 'sources/.revoked-one/registry.json').is_file())
             self.assertIsNone(b.requested_source(self.root))
-            result = b.revoke_source({}, self.root, 'legacy', b.digest(data))
+            result = b.revoke_source({}, self.root, 'one', b.digest(data))
             self.assertEqual(result['result'], 'revoked')
             self.assertIsNone(result['active_source'])
             commands.assert_not_called()
-        b.migrate(self.root)
         self.assertIsNone(b.requested_source(self.root))
-        self.assertFalse((self.root / 'sources/.revoked-legacy').exists())
+        self.assertFalse((self.root / 'sources/.revoked-one').exists())
         self.assertEqual(b.pending_revocation(self.root), {})
         with self.assertRaisesRegex(ValueError, 'no selected source'):
             stage_tool.source_directory(settings)

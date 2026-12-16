@@ -1,4 +1,4 @@
-{ config, inputs, lib, pkgs, ... }:
+{ config, inputs, pkgs, ... }:
 
 let
   homeDir = config.home.homeDirectory;
@@ -340,8 +340,6 @@ let
     };
   };
 
-  migrationPython = pkgs.python3.withPackages (ps: [ ps.tomlkit ]);
-
   # Generate a read-only config directory in the Nix store
   noctaliaConfigDir = pkgs.runCommand "noctalia-config-dir" { } ''
     mkdir -p $out
@@ -375,17 +373,9 @@ in
     Install.WantedBy = [ "graphical-session.target" ];
   };
 
-  # config.toml is Nix-managed: copy the generated directory on every
-  # activation. Home Manager must remove the old Kitty symlink before
-  # Noctalia's template can create a writable Kitty config.
+  # Refresh the declarative defaults without touching saved user settings.
   home.activation.setupNoctaliaConfig = inputs.home-manager.lib.hm.dag.entryAfter [ "linkGeneration" ] ''
     TARGET_DIR="$HOME/.config/noctalia"
-    STATE_DIR="''${NOCTALIA_STATE_HOME:-''${XDG_STATE_HOME:-$HOME/.local/state}}/noctalia"
-
-    # The saved settings take priority over config.toml. Migrate against the old
-    # base before replacing it so later edits to the new setup are preserved.
-    run ${lib.getExe migrationPython} ${./migrate-settings.py} "$TARGET_DIR/config.toml" "$STATE_DIR/settings.toml"
-
     $DRY_RUN_CMD mkdir -p "$TARGET_DIR"
     $DRY_RUN_CMD cp -r --no-preserve=mode "${noctaliaConfigDir}/." "$TARGET_DIR/"
     $DRY_RUN_CMD chmod 644 "$TARGET_DIR/config.toml"

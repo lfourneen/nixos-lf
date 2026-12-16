@@ -9,26 +9,7 @@ let
   docker = config.virtualisation.docker.rootless.package;
   proxy = import ../../config/network/proxy/env.nix { inherit lib; };
   unsetProxy = proxy.unsetNames;
-  prerequisites = [ "hermes-container-retire.service" "nftables.service" "socket-guest-dns.service" ];
-
-  stopLegacy = pkgs.writeShellScript "stop-hermes-user-docker" ''
-    set -eu
-    old_uid=$(${pkgs.coreutils}/bin/id -u hermes)
-    if ${config.systemd.package}/bin/systemctl is-active --quiet "user@$old_uid.service"; then
-      ${config.systemd.package}/bin/systemctl --user --machine=hermes@.host stop docker.service
-      if [ "$(${config.systemd.package}/bin/systemctl --user --machine=hermes@.host show -p LoadState --value docker.socket)" = loaded ]; then
-        ${config.systemd.package}/bin/systemctl --user --machine=hermes@.host stop docker.socket
-      fi
-    fi
-    if ${pkgs.procps}/bin/pgrep -u "$old_uid" -x dockerd >/dev/null; then
-      echo "Hermes still has an old Docker daemon; refusing the new backend" >&2
-      exit 1
-    else
-      status=$?
-      [ "$status" -eq 1 ] || exit "$status"
-    fi
-    # Old images and volumes remain untouched for an explicit export/import.
-  '';
+  prerequisites = [ "nftables.service" "socket-guest-dns.service" ];
 
 in
 {
@@ -51,13 +32,8 @@ in
   my.hardening.socketGuestUsers = [ account ];
 
   systemd.user.services.docker.unitConfig.ConditionUser = lib.mkForce [ "!root" "!hermes" "!hermes-containers" ];
-  systemd.services.hermes-container-retire = {
-    description = "Stop the previous Hermes user Docker before changing backends";
-    serviceConfig = { Type = "oneshot"; ExecStart = stopLegacy; };
-  };
 
-  # A real user manager supplies Docker's systemd cgroup driver and bus. Start
-  # it only after old backends have stopped and the account policy is installed.
+  # Install the network policy before the backend user manager starts.
   systemd.services."user@${uid}" = {
     overrideStrategy = "asDropin";
     requires = prerequisites;

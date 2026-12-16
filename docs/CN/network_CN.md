@@ -106,7 +106,7 @@ my.proxy.authorizationLeaseSeconds = 60;
 | `arp lf_arp` | 在声明的链路上检查 IPv4 ARP 帧的可选策略 |
 | `inet lf_bootstrap` | 早期入站/转发基线，由成功的完整加载移除 |
 
-开机启动、重载和漂移修复都走同一套归属范围。共享的 iptables-nft 表（如 `ip nat`、`ip6 nat`、`ip mangle`、`ip`/`ip6 filter`）以及 `inet mihomo` 这类服务原生表都不在里面——外部服务应该用自己的表，往本仓库自有表里插规则会被整体替换或漂移修复清掉。日常运行也不会动 `inet filter`、`ip proxymode_nat` 和 `ip6 proxymode_nat`；显式执行[表迁移](operations_CN.md#防火墙表迁移)时才会在同一持锁事务里删掉目标表并重装完整策略（事务被拒绝则保留现有表和规则）。
+开机启动、重载和漂移修复都走同一套归属范围。共享的 iptables-nft 表（如 `ip nat`、`ip6 nat`、`ip mangle`、`ip`/`ip6 filter`）以及 `inet mihomo` 这类服务原生表都不在里面——外部服务应该用自己的表，往本仓库自有表里插规则会被整体替换或漂移修复清掉。
 
 ### 规则优先级
 
@@ -183,7 +183,7 @@ Avahi 只在 loopback、tailnet 和显式开启的 AP 上广播，外网 Wi-Fi �
 
 `my.proxy.guestInterfaces` 默认包含 `virbr0` 和 `waydroid0`，开启独立 AP 后也会加进来。`my.hardening.guestNetworks.<接口>` 用来声明信任级别、规范且互不重叠的 `sourceCidrs`、网关地址和宿主服务端口（内建角色默认取 `machine` 里的 IPv4 子网/网关，IPv6 需要显式 ULA 源子网，所有模式都拒绝访客 IPv6 公网，Wi-Fi 客户端上行也不能充当访客角色）。创建 AP、DHCP 服务和网桥与安装防火墙策略依然是两步独立操作。
 
-所有角色的私网转发默认都是受限的，热点也不例外。`guestPrivateExceptions` 按精确入口接口、私网目标 CIDR 和 TCP/UDP 端口放行；开发网络可以设 `trust="trusted"` 来放开私网路由，但不会顺便开放任意宿主服务或公网 B/C 转发（兼容选项 `guestPrivateEgress=true` 只信任未明确设置 `trust` 的 libvirt/Waydroid 角色，逐接口设置优先）。
+所有角色的私网转发默认都是受限的，热点也不例外。`guestPrivateExceptions` 按精确入口接口、私网目标 CIDR 和 TCP/UDP 端口放行；开发网络可以设 `trust="trusted"` 来放开私网路由，但不会顺便开放任意宿主服务或公网 B/C 转发。
 
 桌面主机通过 `my.hardening.hotspot.managed` 启用独立的虚拟 AP 和受限 IPv4 访客网关。开放网络、WPA2 个人版、WPA2/WPA3 个人版和 WPA3 个人版都启用客户端隔离。WPA2 兼容模式供较旧设备使用。企业 AP 认证需要单独部署支持 RADIUS 的后端。**A** 走有线上行，健康的 **B** 走访客 TPROXY，**C** 阻断公网转发。配置和密码由 NetworkManager 通过现有会话权限保存。
 
@@ -202,7 +202,7 @@ hotspotctl stop
 
 `hotspotctl client-policy` 显示已保存的接入策略。`hotspotctl client-policy FILE` 应用含 `allow_only`、`allowed`、`denied`、`max_clients`、`upload_mbps` 和 `download_mbps` 的 JSON 配置。规则作用于该接口上的所有热点。设备上限限制同时可传输数据的活跃设备，90 秒无活动的名额会释放。设备可以先完成 Wi‑Fi 关联，再等待网络名额。上下行分别限制热点的总带宽，0 表示不限。现有访客路由权限仍适用。
 
-网关 DHCP/DNS 和宿主 loopback 解析器分开，`hostTcpPorts`/`hostUdpPorts` 只在对应角色声明的网关地址开放服务（旧 `guestHostServices` 和端口清单合并进同一策略）。源检查先于重定向，宿主访问检查先于 established 入站放行，且当前授权同时约束已有转发连接的双向流量与宿主服务回包，因此撤销授权也会切断服务端主动推送。不同信任级别要建独立网桥：这套策略认的是网络而不是隔离同桥二层流量，也不认证具体访客。
+网关 DHCP/DNS 和宿主 loopback 解析器分开，`hostTcpPorts`/`hostUdpPorts` 只在对应角色声明的网关地址开放服务。源检查先于重定向，宿主访问检查先于 established 入站放行，且当前授权同时约束已有转发连接的双向流量与宿主服务回包，因此撤销授权也会切断服务端主动推送。不同信任级别要建独立网桥：这套策略认的是网络而不是隔离同桥二层流量，也不认证具体访客。
 
 `transparentGuestInterfaces` 默认为空，只在健康 **B** 中为显式选定的接口开放 IPv4 TPROXY 入口（有效 fake-IP 映射依赖这个入口，其余合成地址、选定元数据端点和已知转换/过渡网段仍被拒绝；**C** 会切断已代理访客的回包同时保留核心恢复路径）。桥接私网授权与公网模式守卫各自独立。
 

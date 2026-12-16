@@ -1,20 +1,5 @@
 { pkgs, home-manager }:
 
-let
-  legacy = home-manager.lib.homeManagerConfiguration {
-    inherit pkgs;
-    modules = [ {
-      home = { username = "alice"; homeDirectory = "/home/alice"; stateVersion = "26.11"; };
-      systemd.user.services.waywallen = {
-        Unit.PartOf = [ "graphical-session.target" ];
-        Unit.After = [ "graphical-session.target" ];
-        Service.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
-        Install.WantedBy = [ "graphical-session.target" ];
-      };
-    } ];
-  };
-
-in
 pkgs.testers.runNixOSTest {
   name = "waywallen-switch";
   # Exercise the real Home Manager units without needing a Wayland display.
@@ -26,7 +11,6 @@ pkgs.testers.runNixOSTest {
 
   nodes.machine = {
     imports = [ home-manager.nixosModules.home-manager ];
-    virtualisation.additionalPaths = [ legacy.activationPackage ];
     users.users.alice = { isNormalUser = true; uid = 1000; linger = true; };
     home-manager.useGlobalPkgs = true;
     home-manager.useUserPackages = true;
@@ -54,13 +38,6 @@ pkgs.testers.runNixOSTest {
     login()
     inactive("waywallen.service")
     inactive("waywallen-daemon.service")
-
-    with subtest("The legacy autostart does not count as a manual start"):
-        machine.succeed(alice + "${legacy.activationPackage}/activate --driver-version 1 2>&1")
-        machine.wait_for_unit("waywallen.service", "alice")
-        machine.succeed("systemctl restart home-manager-alice.service")
-        inactive("waywallen.service")
-        inactive("waywallen-daemon.service")
 
     machine.succeed(ctl + "start waywallen")
     machine.wait_for_unit("waywallen-daemon.service", "alice")

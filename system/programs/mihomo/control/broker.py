@@ -243,12 +243,9 @@ class SourceControl:
         spec.loader.exec_module(self.broker)
         self.root = Path(self.settings['root'])
         self.broker.state_root(self.root)
+        (self.root / 'sources').mkdir(mode=0o700, exist_ok=True)
         self.manual, self.stage, self.stage_settings = self.broker.refresh_context(self.settings)
         self.state = Path(self.stage_settings['state'])
-
-    def prepare(self, lock):
-        self.broker.acquire(lock)
-        self.broker.migrate(self.root)
 
     def registered(self, identity):
         try:
@@ -258,7 +255,7 @@ class SourceControl:
 
     def list(self):
         with (self.root / 'source.lock').open('a') as lock:
-            self.prepare(lock)
+            self.broker.acquire(lock)
             return self.broker.list_sources(self.settings, self.root)
 
     def import_source(self, request, approve):
@@ -281,12 +278,12 @@ class SourceControl:
         except (KeyError, ValueError, TypeError):
             raise Refused('invalid-source') from None
         with (self.root / 'source.lock').open('a') as lock:
-            self.prepare(lock)
+            self.broker.acquire(lock)
             if self.broker.review_definitions(self.root, {identity: data})[0]['previous'] != previous:
                 raise Refused('source-changed')
         confirmed = approve('register-source')
         with (self.root / 'source.lock').open('a') as lock:
-            self.prepare(lock)
+            self.broker.acquire(lock)
             if self.broker.review_definitions(self.root, {identity: data})[0]['previous'] != previous:
                 raise Refused('source-changed')
             confirmed()
@@ -304,7 +301,7 @@ class SourceControl:
         identity = identifier(request, 'id', SOURCE_ID)
         revision = identifier(request, 'revision', DIGEST, required=False)
         with (self.root / 'source.lock').open('a') as lock:
-            self.prepare(lock)
+            self.broker.acquire(lock)
             pending = self.broker.pending_revocation(self.root)
             expected = (pending['revision'] if pending.get('source_id') == identity else
                         self.broker.digest(self.broker.read_private(self.registered(identity) / 'registry.json')))
@@ -339,7 +336,7 @@ class SourceControl:
         identity = identifier(request, 'id', SOURCE_ID)
         revision = identifier(request, 'revision', DIGEST, required=False)
         with (self.root / 'source.lock').open('a') as lock:
-            self.prepare(lock)
+            self.broker.acquire(lock)
             path = self.registered(identity)
             if revision is not None and self.broker.digest(self.broker.read_private(path / 'registry.json')) != revision:
                 raise Refused('source-changed')
@@ -359,7 +356,7 @@ class SourceControl:
 
     def refresh(self):
         with (self.root / 'source.lock').open('a') as lock:
-            self.prepare(lock)
+            self.broker.acquire(lock)
             if self.broker.requested_source(self.root) is None:
                 raise Refused('source-not-selected')
             if not self.queue_refresh():
@@ -369,7 +366,7 @@ class SourceControl:
 
     def recovery_target(self):
         with (self.root / 'source.lock').open('a') as lock:
-            self.prepare(lock)
+            self.broker.acquire(lock)
             path = self.broker.recovery_source(self.root)
             revision = self.broker.digest(self.broker.read_private(path / 'registry.json'))
         return path.name, revision

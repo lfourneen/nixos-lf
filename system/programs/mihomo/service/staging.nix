@@ -29,7 +29,6 @@ let
     routing_state = if config.my.proxy.runtimeRouting then "/run/proxy-mode/routing.json" else null;
     audit_settings = if config.my.proxy.runtimeRouting then "/run/proxy-mode/routing-active/audit.json" else pkgs.writeText "subscription-audit-settings.json" (builtins.toJSON {
       strict_semantics = config.my.proxy.controlledSources;
-      insecure_exceptions = config.my.proxy.insecureProxyExceptions;
       subscription_trust = config.my.proxy.subscriptionTrust;
       sensitive_domains = config.my.proxy.sensitiveDomains;
       allowed_hosts = config.my.proxy.subscriptionAuditAllowedHosts;

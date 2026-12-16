@@ -8,14 +8,6 @@ let
   blockedRules = pkgs.writeText "blockedmode-rules.nft" config.my.proxy.blockedModeRules;
   staticRules = pkgs.writeText "lf-static-rules.nft" config.networking.nftables.ruleset;
 
-  # These unnamespaced names belonged to older generations, but can now belong
-  # to other software. Only an explicit operator migration may delete them.
-  legacyRules = pkgs.writeText "lf-legacy-firewall-migration.nft" ''
-    destroy table inet filter
-    destroy table ip proxymode_nat
-    destroy table ip6 proxymode_nat
-  '';
-
   verifyRequest = pkgs.writeShellScript "netsec-request" ''
     umask 022
     mkdir -p /run/netsec/requests
@@ -348,7 +340,6 @@ let
     INTENT=/run/proxy-mode/intent
     VERSION=/run/proxy-mode/version
     STATIC_RULES=${staticRules}
-    LEGACY_RULES=${legacyRules}
     AUTHORIZATION=${config.my.proxy.authorizationCommand}
     AUTHORIZATION_ENABLED=${if config.my.proxy.authorizationLeaseSeconds == null then "0" else "1"}
     LEASE_SECONDS=${builtins.toJSON config.my.proxy.authorizationLeaseSeconds}
@@ -387,15 +378,7 @@ let
     ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/mihomo-stage.py} initialize-boot /run/proxy-mode || exit 1
     lock_state() { $FLOCK -x -w 10 9 || exit 1; }
     unlock_state() { forget_snapshot; $FLOCK -u 9; }
-    read_intent() {
-      local requested
-      requested=$($CAT "$INTENT" 2>/dev/null) || requested=auto
-      ${lib.optionalString config.my.proxy.runtimeRouting ''
-      # An interrupted recovery from an older generation retains proxy intent.
-      if [ "$requested" = source-recovery ]; then requested=proxy; fi
-      ''}
-      echo "$requested"
-    }
+    read_intent() { $CAT "$INTENT" 2>/dev/null || echo auto; }
     ${lib.optionalString config.my.proxy.controlledSources ''
     source_schedule() {
       ${pkgs.python3}/bin/python3 ${../../../programs/mihomo/service/source_refresh.py} schedule \
@@ -549,10 +532,6 @@ let
         blocked) sources+=("$B_RULES") ;;
         proxy) sources+=("$RULES") ;;
       esac
-      # Never persist migration intent: later reloads/repairs must not remove a
-      # foreign table that happens to reuse an old name. Cleanup and replacement
-      # policy commit together, so rejection retains both the old and owned rules.
-      if [ "''${2:-}" = migrate-legacy ]; then sources+=("$LEGACY_RULES"); fi
       if $CAT "''${sources[@]}" > "$transaction"; then
         commit_rules "$target" "$transaction" || rc=$?
       else
@@ -1128,12 +1107,10 @@ let
     }
 
     case "''${1:-}" in
-      --reload|--migrate-legacy)
+      --reload)
         lock_state
         mode=$(safety_mode); reason=reload
-        migration=""
-        if [ "$1" = --migrate-legacy ]; then migration=migrate-legacy; fi
-        if ! load_complete "$mode" "$migration"; then
+        if ! load_complete "$mode"; then
           unlock_state
           exit 1
         fi
@@ -1572,8 +1549,8 @@ let
           echo "Routing switch succeeded: $2"
           ;;
         ''}
-        ${lib.optionalString (!config.my.proxy.runtimeRouting) "on|"}off|migrate-firewall)
-          if [ "$EUID" != 0 ]; then echo 'Use sudo proxy-control on|off|migrate-firewall' >&2; exit 1; fi
+        ${lib.optionalString (!config.my.proxy.runtimeRouting) "on|"}off)
+          if [ "$EUID" != 0 ]; then echo 'Use sudo proxy-control on|off' >&2; exit 1; fi
           # Serialize the whole operation, including service start/stop. This is
           # separate from the short policy commit lock used by the loop.
           mkdir -p /run/proxy-mode
@@ -1583,9 +1560,6 @@ let
           if [ "$1" = on ] && [ -n "''${LF_SOURCE_GENERATION:-}" ] && [ "$(cat /run/proxy-mode/status)" != direct ]; then
             echo 'Prepared source startup requires Mode A' >&2
             exit 1
-          fi
-          if [ "$1" = migrate-firewall ]; then
-            exec ${modeScript} --migrate-legacy
           fi
           if [ "$1" = on ]; then
             ${lib.optionalString config.my.proxy.managedCoreEnabled ''
@@ -1672,7 +1646,7 @@ let
           cat /run/proxy-mode/reason /run/dns-upstream/reason 2>/dev/null || true
           exit 1
           ;;
-        *) echo 'Usage: proxy-control on|off${lib.optionalString config.my.proxy.runtimeRouting "|recover [--cached]|routing rules|proxy-only"}|migrate-firewall|status [proxy|direct]|wait [proxy|direct]' >&2; exit 2 ;;
+        *) echo 'Usage: proxy-control on|off${lib.optionalString config.my.proxy.runtimeRouting "|recover [--cached]|routing rules|proxy-only"}|status [proxy|direct]|wait [proxy|direct]' >&2; exit 2 ;;
       esac
     '';
   };
@@ -1796,9 +1770,6 @@ in
         # as a crash (block), not as a fresh boot (direct).
         RuntimeDirectoryPreserve = true;
 
-        # /run is writable under ProtectSystem=strict. Do not list
-        # /run/user/<uid>: that path does not exist at boot, and a
-        # ReadWritePaths entry on a missing path fails the unit.
         ReadWritePaths = [ "/run/netsec" ];
 
         # The loop synchronizes before its first sleep; nftables has already
@@ -1810,9 +1781,7 @@ in
 
         # Only nft needs NET_ADMIN; DAC_READ_SEARCH traverses the core's 0750
         # socket directory. Read-only cgroup/sysctl mounts permit all live
-        # checks without granting write access. ProtectHome stays off so
-        # the operator CLI can remove the old desktop forward socket under
-        # /run/user/<uid>/ outside this unit's sandbox.
+        # checks without granting write access.
         NoNewPrivileges = true;
         CapabilityBoundingSet = [ "CAP_NET_ADMIN" "CAP_DAC_READ_SEARCH" ];
         ProtectSystem = "strict";

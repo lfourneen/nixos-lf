@@ -29,24 +29,6 @@ let
   # Persona lives in sops (system/secrets/soul.yaml) and is installed by
   # hermes-agent's preStart; nothing in this file is world-readable.
 
-  # Schema version is owned by the packaged hermes, not user config; read it
-  # from the flake source so it tracks upgrades instead of going stale.
-  hermesConfigDefaults = builtins.readFile (
-    inputs.hermes-agent.outPath + "/hermes_cli/config_defaults.py"
-  );
-  hermesConfigVersionLine = lib.findFirst
-    (l: builtins.match ".*\"_config_version\".*" l != null)
-    ""
-    (lib.splitString "\n" hermesConfigDefaults);
-  hermesConfigVersion =
-    let
-      m = builtins.match ".*\"_config_version\"[[:space:]]*:[[:space:]]*([0-9]+).*" hermesConfigVersionLine;
-    in
-    if m == null then
-      throw "hermes.nix: cannot parse _config_version from inputs.hermes-agent/hermes_cli/config_defaults.py"
-    else
-      lib.toInt (builtins.head m);
-
   proxy = import ../../config/network/proxy/env.nix { inherit lib; };
   gostHttp = proxy.gostHttp config.my.machine.ports.gostHttp;
   gostHttpSlash = proxy.gostHttpSlash config.my.machine.ports.gostHttp;
@@ -147,13 +129,11 @@ let
     }}
 
     # Keep the CLI on the same API key after a rotation, even when activation
-    # precedes sops-install-secrets. Replace the old managed .env as hermes.
+    # precedes sops-install-secrets.
     ln -sfnT ${config.sops.templates."hermes.env".path} ${hermesHome}/.env
   '';
 
-  # Writable state for the service. The state root, the backup directory and
-  # the version marker stay read-only, so the service cannot rename or replace
-  # the entries that activation verifies.
+  # Only the declared subdirectories are writable by the service.
   writablePaths = [
     "${stateDir}/.hermes"
     "${stateDir}/home"
@@ -240,10 +220,6 @@ in
     };
 
     settings = {
-      # hermes doctor flags config.yaml as outdated without this; the module
-      # deep-merges settings but never migrates. Auto-derived above.
-      _config_version = hermesConfigVersion;
-
       file_read_max_chars = 200000;
 
       model = {
@@ -338,14 +314,9 @@ in
           lib.optional config.my.proxy.transparentApplications config.my.proxy.fakeIpNet;
       };
 
-      # Activation deep-merges the saved profile. Explicitly turn off the old
-      # adapter so an earlier enabled flag cannot survive that merge.
-      platforms = {
-        qqbot.enabled = false;
-        matrix = {
-          enabled = true;
-          typing_indicator = false;
-        };
+      platforms.matrix = {
+        enabled = true;
+        typing_indicator = false;
       };
 
       # The owner's private room uses the full gateway toolset and configured MCPs.
@@ -388,7 +359,6 @@ in
       # MCP servers
       mcp-server-fetch
       mcp-nixos
-      mcp-server-time
 
       # Search & files
       ripgrep

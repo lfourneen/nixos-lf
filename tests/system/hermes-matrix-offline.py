@@ -191,9 +191,9 @@ async def run(data, binary, config):
                 record = json.loads(state.read_bytes()) if state.exists() else {}
                 matrix = record.get("platforms", {}).get("matrix", {})
                 print("Gateway", record.get("gateway_state"), "Matrix", matrix.get("state"),
-                      "QQ present", "qqbot" in record.get("platforms", {}), "HTTP status codes",
+                      "HTTP status codes",
                       sorted(set(statuses)), flush=True)
-                assert matrix.get("state") == "connected" and "qqbot" not in record["platforms"]
+                assert matrix.get("state") == "connected"
                 for log in (HOME / "logs").glob("*.log"):
                     assert b"recovery key verification failed" not in log.read_bytes()
                 active = False

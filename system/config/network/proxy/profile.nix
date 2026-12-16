@@ -147,7 +147,7 @@ in
         };
         strict-inlets = lib.optional p.strictBrowser "lf-strict";
         subscription-trust = p.subscriptionTrust;
-        insecure-proxy-exceptions = p.insecureProxyExceptions;
+        insecure-proxy-exceptions = [ ];
         allow-dynamic-remote-grants = p.allowDynamicRemoteGrants;
         blocked-domains-file = if p.dnsBlocklistFile == null then "" else "/etc/netsec/dns-blocklist.txt";
         blocked-domains = map lib.toLower p.blockedDomains;

@@ -192,25 +192,6 @@ sudo systemctl start nftables-verify.service
 
 Restart/reload 原子重装所属静态策略和安全模式（代理意图先过 **C** 再由健康门开 **B**，主表丢失时 `inet lf_policy_guard` 继续阻断代理意图下的流量——若要热回滚到引入 `inet lf_policy_guard` 之前的代次，先 `mihomo-off` 切进 **A** 清掉逐包要求）。停掉 `nftables` 会保留已装规则，`nftables-verify-repair.service` 显式修复并复验，`nftables-recover` 重试失败的 `nftables` unit 并拉起首启时因防火墙依赖被取消的网络和时间服务。别清空全局 ruleset。
 
-## 防火墙表迁移
-
-`proxy-control migrate-firewall` 会显式删掉 `inet filter`、`ip proxymode_nat` 和 `ip6 proxymode_nat` 并装上[保留表](network_CN.md#防火墙生命周期)（普通启动、重载和修复不动这三个名字）。动手前先确认它们归本配置所有：
-
-```sh
-sudo nft list table inet filter
-sudo nft list table ip proxymode_nat
-sudo nft list table ip6 proxymode_nat
-```
-
-确认后执行迁移并复验：
-
-```sh
-sudo proxy-control migrate-firewall
-sudo systemctl start nftables-verify.service
-```
-
-这条 root 命令持有 operator 和 policy 锁，用一次 `nft` 事务提交三个删表、静态规则和安全模式（事务被拒就保留原规则和目标表，也允许目标表缺失以支持重复执行）。代理意图或核心仍在跑时先装 **C** 再等健康开 **B**，直连意图且无核心时直接装 **A**，整个过程保留意图、授权和运行中的核心，也不碰其他服务的表。
-
 ## 核心命名空间恢复
 
 宿主的 `Mihomo` 接口是受管 `veth`，看实际核心 TUN 和 `auto-redirect` 表用 `sudo ip -n lf-mihomo-core link` 和 `sudo ip netns exec lf-mihomo-core nft list table inet mihomo`，完整就绪看 `proxy-control status proxy --check`（光有宿主接口不算就绪）。
@@ -239,7 +220,7 @@ sudo systemctl start nftables-verify.service
 
 TUN 默认值（`Mihomo`、表 2022、规则优先级 9000、内部 mark 8227/8228、fallback 优先级 32768、fd 0）由 parser、模板和健康检查共用；`tunMode=false` 切到 HTTP-only/`redir-host` 不再要 TUN，fake-IP 网络从 `fakeIpRange` 推导，别单独改消费者。
 
-`runtimeRouting` 模块默认 `false`、本机已开，要求受控来源、本地 DNSSEC、严格加密 DNS、隔离 TUN、内核授权租约和作为 `rules` 开机默认的 `proxyOnly=false`（旧 `proxyOnly` 留给不开运行时切换的配置）。`proxyOnlyDnsUpstreams` 接认证字面地址 HTTPS 解析器且始终走远程组。已接受快照分存在 `approved/rules` 和 `approved/proxy-only` 下，带着探测参数变化时本地重渲染所需的原始 `Rule` 数据和固定节点（旧格式快照恢复不了原始规则时，刷新来源并导入新下载代）。
+`runtimeRouting` 模块默认 `false`、本机已开，要求受控来源、本地 DNSSEC、严格加密 DNS、隔离 TUN、内核授权租约和作为 `rules` 开机默认的 `proxyOnly=false`（旧 `proxyOnly` 留给不开运行时切换的配置）。`proxyOnlyDnsUpstreams` 接认证字面地址 HTTPS 解析器且始终走远程组。已接受快照分存在 `approved/rules` 和 `approved/proxy-only` 下，带着探测参数变化时本地重渲染所需的原始 `Rule` 数据和固定节点。若缺少原始数据，请刷新来源并导入新下载的配置。
 
 核心内部服务访问由[目标授权](proxy_CN.md#域名目标)独立管理（`localTargetCidrs` 管本地 `DIRECT`，`remoteTargetGrants` 按叶节点、核心入口、协议和端口授权远程内部地址，`nat64Prefixes` 声明已知翻译前缀；内部后缀只放行本地解析私网答案，不授节点代解析或拨号；Gost CONNECT 在核心里是 `HTTPS`，改完策略需重建并重启核心；**A** 留字面门户，**C** 阻断，原生[直连授权](egress_CN.md)各自独立）。
 
@@ -289,13 +270,7 @@ sudo systemctl --user --machine=hermes-containers@.host status hermes-docker.ser
 sudo -u hermes env DOCKER_HOST=unix:///run/hermes-containers/docker.sock docker info --format '{{.DockerRootDir}}'
 ```
 
-专用账户 user manager 启动前，retirement unit 会先停 Hermes 旧 user Docker（仍有旧 `dockerd` 就拒绝启动；全局 Docker user unit 排除 Hermes 和专用后端，后者用独立 unit 并继承 `user.slice` 的保留端口 bind 限制）。`/var/lib/hermes` 的 agent 数据和旧账户的 Docker 镜像卷都留在原位、不会自动导入。迁移容器数据按这三步走：
-
-1. 激活前停止写入，按旧账户 UID 映射导出镜像和卷。
-2. 通过新 Docker 入口加载镜像并恢复卷。
-3. 确认恢复无误后再清理旧数据和 UID 映射。
-
-递归改属主代替不了导出恢复；退回旧后端配置前先停掉专用 daemon 和两个 API unit。
+全局 Docker 用户服务排除 Hermes 和专用后端账户。专用后端继承 `user.slice` 的保留端口绑定限制。
 
 ## Hermes 浏览器与终端
 

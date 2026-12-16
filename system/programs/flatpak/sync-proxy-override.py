@@ -1,4 +1,4 @@
-"""Retract the legacy Gost environment from the system Flatpak override."""
+"""Reconcile Flatpak overrides when switching from explicit to transparent proxying."""
 
 import configparser
 import json
@@ -12,8 +12,6 @@ import tempfile
 
 STORE_ITEM = r'[0-9a-z]{32}-'
 STATE_NAME = re.compile(STORE_ITEM + r'flatpak-state\.json')
-GENERATION = re.compile(r'system-(\d+)-link')
-RECEIPT = '.nixos-lf-flatpak-proxy-migrated'
 LIMIT = 1024 * 1024
 
 
@@ -50,53 +48,6 @@ def recorded_environment(record, store, owner):
     if not stat.S_ISLNK(info.st_mode) or info.st_uid != owner or not private_directory(record.parent, owner):
         raise ValueError('invalid Flatpak state root')
     return declared_environment(record.readlink(), store, owner)
-
-
-def deployed_environment(profiles, current_system, store, owner, keys):
-    """Follow the newest retained system deployment that declared proxy keys."""
-    if not private_directory(profiles, owner):
-        return {}
-    active_info = current_system.lstat()
-    if not stat.S_ISLNK(active_info.st_mode) or active_info.st_uid != owner:
-        return {}
-    active = current_system.resolve(strict=True)
-    prefix = re.escape(str(store) + '/')
-    exec_start = re.compile(r'^ExecStart=(' + prefix + STORE_ITEM + r'flatpak-managed-install)$', re.M)
-    new_state = re.compile(r'^NEW_STATE=\$\(' + prefix + STORE_ITEM + r'coreutils[^/\s]*/bin/cat '
-                           r'(' + prefix + STATE_NAME.pattern + r')\)$', re.M)
-    roots = []
-    for path in profiles.iterdir():
-        number = GENERATION.fullmatch(path.name)
-        if not number:
-            continue
-        try:
-            info = path.lstat()
-            target = path.readlink()
-            if (stat.S_ISLNK(info.st_mode) and info.st_uid == owner and target.parent == store
-                    and re.fullmatch(STORE_ITEM + r'nixos-system-.+', target.name)):
-                roots.append((int(number[1]), target))
-        except OSError:
-            continue
-    # If this is a temporary activation, its next normal boot may point at a
-    # different system profile. In that case history cannot establish order.
-    ceiling = max((number for number, path in roots if path == active), default=-1)
-    for number, target in sorted(roots, reverse=True):
-        if number > ceiling:
-            continue
-        try:
-            unit = store_text(target / 'etc/systemd/system/flatpak-managed-install.service', store, owner)
-            installers = exec_start.findall(unit)
-            if len(installers) != 1:
-                continue
-            declarations = new_state.findall(store_text(Path(installers[0]), store, owner))
-            if len(declarations) != 1:
-                continue
-            environment = declared_environment(Path(declarations[0]), store, owner)
-            if keys & environment.keys():
-                return environment
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-    return {}
 
 
 def read_override(path, owner):
@@ -136,12 +87,12 @@ def prune_environment(content, expected, owned):
             remaining.append(line)
     preserved = (expected.keys() & live.keys()) - removed
     if preserved:
-        print('Flatpak proxy migration preserved unverified or edited keys: ' + ', '.join(sorted(preserved)),
+        print('Flatpak proxy sync preserved unverified or edited keys: ' + ', '.join(sorted(preserved)),
               file=sys.stderr)
     return ''.join(remaining).encode(), removed
 
 
-def migrate(path, record, profiles, current_system, store, expected, owner=0):
+def reconcile(path, record, store, expected, owner=0):
     if not expected or not path.parent.exists():
         return
     if not private_directory(path.parent, owner) or not private_directory(path.parent.parent, owner):
@@ -150,11 +101,8 @@ def migrate(path, record, profiles, current_system, store, expected, owner=0):
         content, original = read_override(path, owner)
     except FileNotFoundError:
         return
-    receipt = path.parent.parent / RECEIPT
     try:
         environment = recorded_environment(record, store, owner)
-        if (not expected.keys() & environment.keys() and not os.path.lexists(receipt)):
-            environment = deployed_environment(profiles, current_system, store, owner, expected.keys())
     except (OSError, ValueError, KeyError, TypeError):
         environment = {}
     updated, removed = prune_environment(content, expected, environment)
@@ -168,27 +116,20 @@ def migrate(path, record, profiles, current_system, store, expected, owner=0):
                 output.write(updated)
                 output.close()
                 if read_override(path, owner) != (content, original):
-                    raise ValueError('global override changed before migration')
+                    raise ValueError('global override changed during sync')
                 temporary.replace(path)
             finally:
                 temporary.unlink(missing_ok=True)
-        print('Flatpak proxy migration retracted: ' + ', '.join(sorted(removed)))
-    # A known transition consumes historical ownership even if the operator
-    # had already edited the conflicting values. A later explicit deployment
-    # still takes precedence over this receipt and can transition again.
-    if any(environment.get(key) == value for key, value in expected.items()):
-        try:
-            fd = os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(fd)
+        print('Flatpak proxy sync retracted: ' + ', '.join(sorted(removed)))
 
 
 if __name__ == '__main__':
     try:
-        migrate(Path('/var/lib/flatpak/overrides/global'), Path('/nix/var/nix/gcroots/flatpak-state.json'),
-                Path('/nix/var/nix/profiles'), Path('/run/current-system'), Path('/nix/store'),
-                json.loads(Path(sys.argv[1]).read_text()))
+        reconcile(
+            Path('/var/lib/flatpak/overrides/global'),
+            Path('/nix/var/nix/gcroots/flatpak-state.json'),
+            Path('/nix/store'),
+            json.loads(Path(sys.argv[1]).read_text()),
+        )
     except (OSError, ValueError, configparser.Error):
-        print('Flatpak proxy migration could not complete for the system override', file=sys.stderr)
+        print('Flatpak proxy sync could not complete for the system override', file=sys.stderr)

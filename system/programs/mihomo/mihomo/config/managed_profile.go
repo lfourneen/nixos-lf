@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"os"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 
@@ -75,23 +74,6 @@ func lfCanonical(value any) any {
 		return values
 	}
 	return value
-}
-
-// lfCanonicalSubset reports whether every element of actual also appears in
-// expected, comparing the same canonical form lfCanonical uses elsewhere.
-func lfCanonicalSubset(actual, expected []any) bool {
-	available := make(map[string]struct{}, len(expected))
-	for _, value := range expected {
-		data, _ := json.Marshal(lfCanonical(value))
-		available[string(data)] = struct{}{}
-	}
-	for _, value := range actual {
-		data, _ := json.Marshal(lfCanonical(value))
-		if _, ok := available[string(data)]; !ok {
-			return false
-		}
-	}
-	return true
 }
 
 func lfValidate(document map[string]any, partial bool) (string, error) {
@@ -310,9 +292,7 @@ func lfApplySystemControls(raw *RawConfig, policy map[string]any) error {
 	return nil
 }
 
-// Upgrade only known older managed values before the final policy check, on
-// every full-config path. Controller PATCH remains strict; no caller-supplied
-// value may weaken the resulting policy.
+// Apply system-owned settings before validating a complete configuration.
 func lfManagedProfileDefaults(raw *RawConfig) error {
 	policy, _, err := lfManagedPolicy()
 	if err != nil || policy == nil {
@@ -332,13 +312,7 @@ func lfManagedProfileDefaults(raw *RawConfig) error {
 	if value, ok := policy["geodata-mode"].(bool); ok {
 		raw.GeodataMode = value
 	}
-	// A cached profile can predate the system's first TPROXY guest interface.
-	if port, ok := policy["tproxy-port"].(float64); ok && raw.TProxyPort == 0 &&
-		port >= 1 && port <= 65535 && port == float64(int(port)) {
-		raw.TProxyPort = int(port)
-	}
-	// Adopt only the known old empty-listener form. Foreign listeners still
-	// fail exact policy validation, and PATCH never performs this upgrade.
+	// Inject the managed listeners only when the profile supplies none.
 	if len(raw.Listeners) == 0 {
 		if value, ok := policy["listeners"]; ok {
 			encoded, err := json.Marshal(value)
@@ -351,16 +325,9 @@ func lfManagedProfileDefaults(raw *RawConfig) error {
 		}
 	}
 	if value, ok := policy["geo-auto-update"].(bool); ok {
-		// The core runs as a service identity; it must not download geodata on
-		// its own schedule. PATCH cannot reach this field anyway, but a cached
-		// profile or a GUI profile extension may still carry the old value.
 		raw.GeoAutoUpdate = value
 	}
 	if value, ok := policy["lf-private-targets"].(map[string]any); ok {
-		// Entirely derived from the root policy: a cached profile may predate
-		// this generation or carry an older prefix list, and refusing to start
-		// over a field the policy already owns is a lockout, not a defence.
-		// PATCH (ValidateManagedPatch) stays strict.
 		raw.LFPrivateTargets = value
 	}
 	if enabled, ok := policy["dns.ipv6"].(bool); ok {
@@ -370,60 +337,12 @@ func lfManagedProfileDefaults(raw *RawConfig) error {
 		// The strict system policy owns sniffing, including cached profiles.
 		raw.Sniffer.Enable = enabled
 	}
-	if err := lfUpgradeMagicDNS(raw, policy); err != nil {
-		return err
-	}
-	if err := lfUpgradeLocalDNSSEC(raw, policy); err != nil {
-		return err
-	}
-	if len(raw.Tun.ExcludeUID) == 0 {
-		if value, ok := policy["tun.exclude-uid"]; ok {
-			data, err := json.Marshal(value)
-			if err != nil {
-				return err
-			}
-			if err = json.Unmarshal(data, &raw.Tun.ExcludeUID); err != nil {
-				return err
-			}
-		}
-	}
-	if err := lfApplyTunExcludes(raw, policy); err != nil {
-		return err
-	}
-	defaults := map[string]any{}
-	for _, key := range []string{"iproute2-rule-index", "auto-redirect-input-mark",
-		"auto-redirect-output-mark", "auto-redirect-iproute2-fallback-rule-index"} {
-		if value, exists := policy["tun."+key]; exists {
-			defaults[key] = value
-		}
-	}
-	data, err := json.Marshal(defaults)
-	if err != nil {
-		return err
-	}
-	var tun RawTun
-	if err := json.Unmarshal(data, &tun); err != nil {
-		return err
-	}
-	if raw.Tun.IPRoute2RuleIndex == 0 {
-		raw.Tun.IPRoute2RuleIndex = tun.IPRoute2RuleIndex
-	}
-	if raw.Tun.AutoRedirectInputMark == 0 {
-		raw.Tun.AutoRedirectInputMark = tun.AutoRedirectInputMark
-	}
-	if raw.Tun.AutoRedirectOutputMark == 0 {
-		raw.Tun.AutoRedirectOutputMark = tun.AutoRedirectOutputMark
-	}
-	if raw.Tun.AutoRedirectIPRoute2FallbackRuleIndex == 0 {
-		raw.Tun.AutoRedirectIPRoute2FallbackRuleIndex = tun.AutoRedirectIPRoute2FallbackRuleIndex
-	}
-	return nil
+	return lfApplyLocalDNSSEC(raw, policy)
 }
 
-// A generated profile can outlive the Nix generation that produced it. The
-// local validator replaces only exact, root-described predecessor DNS values.
-// Foreign resolver maps still fail validation and PATCH never upgrades them.
-func lfUpgradeLocalDNSSEC(raw *RawConfig, policy map[string]any) error {
+// When local validation is enabled, replace only the exact upstream DNS
+// settings declared by the system. Other resolver maps must pass validation.
+func lfApplyLocalDNSSEC(raw *RawConfig, policy map[string]any) error {
 	targets, _ := policy["lf-private-targets"].(map[string]any)
 	if endpoint, _ := targets["local-dnssec"].(string); endpoint == "" {
 		return nil
@@ -443,17 +362,7 @@ func lfUpgradeLocalDNSSEC(raw *RawConfig, policy map[string]any) error {
 		if !pinned {
 			continue
 		}
-		matches := reflect.DeepEqual(lfCanonical(actual[key]), lfCanonical(legacy))
-		if key == "nameserver-policy" {
-			withoutMagic := map[string]any{}
-			for name, value := range legacy.(map[string]any) {
-				if name != "+.ts.net" {
-					withoutMagic[name] = value
-				}
-			}
-			matches = matches || reflect.DeepEqual(lfCanonical(actual[key]), lfCanonical(withoutMagic))
-		}
-		if matches {
+		if reflect.DeepEqual(lfCanonical(actual[key]), lfCanonical(legacy)) {
 			upgrade[key] = expected
 		}
 	}
@@ -465,110 +374,6 @@ func lfUpgradeLocalDNSSEC(raw *RawConfig, policy map[string]any) error {
 		raw.DNS.NameServerPolicy = nil
 	}
 	return json.Unmarshal(data, &raw.DNS)
-}
-
-// A generated profile can outlive the Nix generation that produced it. The
-// tunnel exclusion list is derived from machine.privateV4, so a newer
-// generation may add an entry an older profile cannot know about, and an older
-// profile may carry one this policy no longer lists. The policy owns the list,
-// so apply it verbatim: a stale profile still starts, a missing entry is added,
-// and an extra entry is dropped instead of honoured, since an extra exclusion
-// would move traffic out of the tunnel. The final check then sees exactly the
-// policy list rather than refusing to start.
-func lfApplyTunExcludes(raw *RawConfig, policy map[string]any) error {
-	expected, ok := policy["tun.route-exclude-address"].([]any)
-	if !ok || len(expected) == 0 {
-		return nil
-	}
-	want := make([]any, 0, len(expected))
-	for _, item := range expected {
-		if _, ok := item.(string); !ok {
-			return nil
-		}
-		want = append(want, item)
-	}
-	data, err := json.Marshal(raw.Tun.RouteExcludeAddress)
-	if err != nil {
-		return err
-	}
-	var actual []any
-	if err = json.Unmarshal(data, &actual); err != nil {
-		return err
-	}
-	if reflect.DeepEqual(lfCanonical(actual), lfCanonical(want)) {
-		return nil
-	}
-	// Replace only the owned field. Re-encoding the whole RawConfig through
-	// JSON used to turn every number in the untyped proxy and listener maps
-	// into a float64, and the inbound structure decoder then rendered a
-	// listener port as "7.898E+03", rejecting the entire profile.
-	prefixes := make([]netip.Prefix, 0, len(want))
-	for _, item := range want {
-		prefix, err := netip.ParsePrefix(item.(string))
-		if err != nil {
-			return nil
-		}
-		prefixes = append(prefixes, prefix)
-	}
-	raw.Tun.RouteExcludeAddress = prefixes
-	return nil
-}
-
-// Older generated profiles used a blanket MagicDNS entry. Remove only that
-// managed entry before comparing the remaining settings with the root policy.
-func lfUpgradeMagicDNS(raw *RawConfig, policy map[string]any) error {
-	data, err := json.Marshal(raw.DNS)
-	if err != nil {
-		return err
-	}
-	var actual map[string]any
-	if err := json.Unmarshal(data, &actual); err != nil {
-		return err
-	}
-	upgrade := map[string]any{}
-	// A generated profile can outlive the generation that produced it: its
-	// filter list may only lack entries that later generations added. Adopt the
-	// managed list when the actual one is a subset of it; a list carrying
-	// anything the policy does not describe is foreign drift and is still
-	// rejected by the final check. Runtime PATCH never reaches this path, so a
-	// PATCH with an old value stays rejected.
-	if expected, ok := policy["dns.fake-ip-filter"].([]any); ok {
-		actualList, _ := actual["fake-ip-filter"].([]any)
-		size := len(actualList)
-		actualList = slices.DeleteFunc(actualList, func(entry any) bool { return entry == "+.ts.net" })
-		if (size != len(actualList) || !reflect.DeepEqual(lfCanonical(actualList), lfCanonical(expected))) &&
-			lfCanonicalSubset(actualList, expected) {
-			upgrade["fake-ip-filter"] = expected
-		}
-	}
-	if _, pinned := policy["dns.nameserver-policy"]; pinned {
-		targets, _ := policy["lf-private-targets"].(map[string]any)
-		address, _ := targets["magic-dns-resolver"].(string)
-		nameservers, _ := actual["nameserver-policy"].(map[string]any)
-		legacy := []any{"udp://" + address + ":53#DIRECT"}
-		if address != "" && reflect.DeepEqual(nameservers["+.ts.net"], legacy) {
-			delete(nameservers, "+.ts.net")
-			upgrade["nameserver-policy"] = nameservers
-		}
-	}
-	if len(upgrade) == 0 {
-		return nil
-	}
-	data, err = json.Marshal(upgrade)
-	if err != nil {
-		return err
-	}
-	var updated RawDNS
-	if err := json.Unmarshal(data, &updated); err != nil {
-		return err
-	}
-	if _, ok := upgrade["fake-ip-filter"]; ok {
-		raw.DNS.FakeIPFilter = updated.FakeIPFilter
-	}
-	if _, ok := upgrade["nameserver-policy"]; ok {
-		raw.DNS.NameServerPolicy = updated.NameServerPolicy
-	}
-	return nil
 }
 
 // Validate PATCH before the controller can create or change any listeners.

@@ -1,4 +1,4 @@
-"""Read-only source diagnostics, credential hiding and retired-command refusal."""
+"""Read-only source diagnostics and credential hiding."""
 import contextlib
 import hashlib
 import importlib.util
@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -65,8 +64,7 @@ class ComparisonTests(unittest.TestCase):
     def compare(self):
         return r.compare(self.settings, self.source, lambda path, *_: path.read_bytes())
 
-    def test_comparison_leaves_snapshots_mode_and_old_records_untouched(self):
-        (self.source / 'review.json').write_text('{"retired":"review"}')
+    def test_comparison_leaves_snapshots_mode_and_approval_untouched(self):
         (self.source / 'approval.json').write_text('{"old":"approval"}')
         before = {str(p): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
         report = self.compare()
@@ -125,13 +123,6 @@ class ComparisonTests(unittest.TestCase):
         self.stage.source_directory = lambda _: self.root / 'other'
         with self.assertRaisesRegex(r.ReviewError, 'Source changed'):
             self.compare()
-
-    def test_retired_approval_commands_are_rejected_before_reading_private_state(self):
-        for command in ('approve', 'apply-reviewed'):
-            result = subprocess.run([sys.executable, str(broker_path), '/nonexistent/settings', command],
-                capture_output=True, text=True, timeout=5)
-            self.assertEqual(result.returncode, 2)
-            self.assertIn('invalid choice', result.stderr)
 
     def test_cli_only_dispatches_read_only_comparison(self):
         self.settings.update(python=sys.executable, broker=str(broker_path))

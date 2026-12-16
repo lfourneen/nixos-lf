@@ -2,7 +2,7 @@
 
 [English](../hermes-matrix.md) | 简体中文 | [网络文档](README_CN.md)
 
-手机连上 Tailscale 后，就能用 Element X 在专属的加密房间里和电脑上的 Hermes 聊天。如果你已经在用独立网关，请先[迁移现有设备](#从独立网关升级)。第一次搭建时再按[首次部署](#首次部署)创建账号和房间。
+手机连上 Tailscale 后，就能用 Element X 在专属的加密房间里和电脑上的 Hermes 聊天。第一次搭建时按[首次部署](#首次部署)创建账号和房间。
 
 电脑只在 **B 模式**下接收消息。用平时的代理开关进入 B，再用 `proxy-control status` 确认代理可用。网关会等两份数据库都就绪后再启动。如果切回直连 A、进入保护状态 C、读不到有效状态或本次开机的代理授权过期，入口就会关闭。
 
@@ -26,18 +26,6 @@
 其他 shell 可运行 `hermes-matrix status` 或 `sudo hermes-matrix doctor`、`sudo hermes-matrix off`、`sudo hermes-matrix on`。手机休眠时仍可恢复入口，只要本机网络映射中有匹配的设备。
 
 手机显示活动时，双方仍可能在使用[缓存的访问规则](https://tailscale.com/docs/reference/coordination-server-down)。协调在线也无法证明某次撤权已生效。需要撤权时，先运行 `matrix-off`，再撤销 Tailscale 设备和 Element 会话。核对新策略及旧设备拒绝结果后再开放入口。
-
-## 从独立网关升级
-
-升级前先[备份数据库和旧设备目录](#备份与恢复)。切换到新系统后，确认旧的 `hermes-matrix.service` 已停止，等 `proxy-control status` 显示 B 已就绪，再运行一次下面的命令。
-
-```sh
-sudo systemctl start matrix-import-store.service
-```
-
-导入服务会从 `/persist/var/lib/hermes-matrix` 只读复制设备加密库和同步进度，保存到主目录的 `.hermes/platforms/matrix/store`。如果目标目录已存在，服务会跳过导入。旧网关的本地会话仍保存在原目录里，供离线恢复使用。
-
-校验通过后网关会自动启动。确认[网关已连接](#手机配对与检查)后，在原房间发 `/new` 即可使用主配置。保留现有登录和密钥，跳过首次部署。如果导入失败，用 `systemctl status matrix-import-store` 查看原因，保留两份目录以便排查。迁移后旧库会过时，不能与新库交替启动。
 
 ## 本机入口限制
 
@@ -92,7 +80,7 @@ ss -tlnp '( sport = :443 or sport = :6167 )'
 sudo -u hermes jq -er --arg pid "$(systemctl show hermes-agent -p MainPID --value)" 'select((.pid|tostring) == $pid) | .platforms.matrix.state' /var/lib/hermes/.hermes/gateway_state.json
 ```
 
-最后一条命令会核对进程编号。B 模式下应看到 `connected`，如果没有输出，先检查网关状态和导入结果。Serve 应仅对你的 Tailscale 网络开放，Funnel 不得有公开映射。用 `ss` 检查时，6167 只应监听 `127.0.0.1`，在用户空间运行的 Serve 则可能不会显示。
+最后一条命令会核对进程编号。B 模式下应看到 `connected`，如果没有输出，先检查网关和数据库状态。Serve 应仅对你的 Tailscale 网络开放，Funnel 不得有公开映射。用 `ss` 检查时，6167 只应监听 `127.0.0.1`，在用户空间运行的 Serve 则可能不会显示。
 
 断开手机的 Tailscale 连接，或换一台未授权的设备，再试一次版本查询，两种情况下都应无法取得版本信息。如果收到 HTTP 403，说明连接仍能到达应用，需要复查 Tailscale 的授权规则。
 
@@ -111,6 +99,6 @@ tailscale status --json | jq '[.Self, (.Peer[] | select(.OS=="android"))] | map(
 
 ## 备份与恢复
 
-先用平时的代理开关退出 B，确认上述 Matrix 服务和套接字全部停止。暂停本机仪表板和命令行写入，成对加密备份 `/var/lib/matrix-conduit`（数据库和媒体）与 `/var/lib/hermes`（含 `.hermes/platforms/matrix/store/crypto.db`、记忆和工作区），保留权限、所有者和 SQLite 附属文件。升级前的备份还要包含旧目录 `/persist/var/lib/hermes-matrix`。另存 SOPS 密文、离线 Age 身份和个人 Element 恢复密钥。bot 的 `matrix_recovery_key` 用于交叉签名，无法单独恢复全部历史消息。初始密文只包含首次建房时的数据。
+先用平时的代理开关退出 B，确认上述 Matrix 服务和套接字全部停止。暂停本机仪表板和命令行写入，成对加密备份 `/var/lib/matrix-conduit`（数据库和媒体）与 `/var/lib/hermes`（含 `.hermes/platforms/matrix/store/crypto.db`、记忆和工作区），保留权限、所有者和 SQLite 附属文件。另存 SOPS 密文、离线 Age 身份和个人 Element 恢复密钥。bot 的 `matrix_recovery_key` 用于交叉签名，无法单独恢复全部历史消息。初始密文只包含首次建房时的数据。
 
 在隔离环境试恢复。停服后还原同一时间点的两份目录、对应的 SOPS 版本和原服务器名，确认 `/var/lib/hermes` 为 `root:hermes 0750`，其 `.hermes` 子目录为 `hermes:hermes 0700`。恢复 B 后核对设备指纹并试读历史密文。若怀疑 bot 凭据泄漏，先撤销设备、关闭入口，在受控本地环境用新设备重新完成密钥和身份验证，更新令牌、设备标识、指纹、恢复密钥及 `matrix_policy.token_hash`。保持入口关闭直至验证通过。不要向聊天、日志或命令参数复制密码和令牌。

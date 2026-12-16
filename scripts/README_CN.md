@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-这个目录放着仓库自用的辅助脚本，涵盖 flake 同步与重建、DNS 黑名单刷新、网络策略验证、基准测试、维护台账校验、虚拟机属主迁移、TPM2 密钥槽重绑以及系统 Age 密钥管理。
+这个目录放着仓库自用的辅助脚本，涵盖 flake 同步与重建、DNS 黑名单刷新、网络策略验证、基准测试、维护台账校验、TPM2 密钥槽重绑以及系统 Age 密钥管理。
 
 请在仓库根目录执行它们。脚本依赖 Bash、coreutils、findutils、`rsync`、`util-linux`（`flock`）、Nix 和 Python 3（只用标准库）。部署到 `/etc/nixos/scripts` 里的只是一份 `0600` 权限的构建输入快照，平时跑脚本直接用你本地仓库里的副本就行。
 
@@ -15,10 +15,8 @@
 | `verify-network.py` | 运行组件检查并记录准确的输入与输出 |
 | `network-benchmark.py` | 测量受控 HTTP 吞吐与网络各层时延 |
 | `maintainer.py` | 按 `flake.lock` 同步维护指纹并校验台账 |
-| `libvirt-qemu-migrate.sh` | 把 VM 镜像和状态的属主交给非特权 QEMU 用户 |
 | `system-age-key.py` | 创建或接管用于系统秘密的 root 专属 Age 身份 |
 | `tpm2-enroll.sh` | 重新绑定 root 与 swap 的 LUKS2 TPM2 keyslot，默认不绑定 PCR |
-| `usbguard-policy-migrate.py` | 把已安装的 USBGuard 策略复制到私有持久目录 |
 
 ## push-to-dir.sh
 
@@ -36,16 +34,6 @@ sudo bash scripts/rebuild-deployed.sh switch
 ## USBGuard 策略
 
 USBGuard 从 `/persist/usbguard/rules.conf` 读取设备规则（要求 root 属主、`0600` 权限，父目录 `0700`）。Nix 只声明服务参数和策略路径，具体的设备标识都在这份私有文件里——记得在 Git 之外做好私密备份。
-
-### 迁移已有策略
-
-如果原来的 NixOS 配置里已经有放在 Nix store 里的 USBGuard 规则，第一次切换前先跑一遍迁移：
-
-```sh
-sudo python3 scripts/usbguard-policy-migrate.py
-```
-
-脚本会顺着 `usbguard.service` 的 `-c` 参数找到配置文件，再把里面的 `RuleFile` 复制出来（不打印规则内容；服务停着也能跑，只要 unit 装了就行，已有私有策略不会被覆盖；activation 在替换 `/etc` 前也会自动跑一次接管）。如果之前压根没配过 USBGuard，直接按下面流程初始化。
 
 ### 首次启用 USBGuard
 
@@ -224,17 +212,6 @@ python3 scripts/maintainer.py --online --json
 python3 scripts/maintainer.py --snapshot /private/path/runtime.json
 python3 scripts/maintainer.py --baseline /private/path/runtime.json --json
 ```
-
-## libvirt-qemu-migrate.sh
-
-把 libvirt 磁盘镜像和持久 QEMU 状态（只动 `<root>/images` 和 `<root>/qemu`，默认根目录 `/var/lib/libvirt`）的属主交给非特权用户 `qemu-libvirtd`。先停掉 `libvirtd` 和虚拟机，预览确认（预览不改文件且会打出回退命令），再以 root 执行：
-
-```sh
-sudo ./scripts/libvirt-qemu-migrate.sh
-sudo ./scripts/libvirt-qemu-migrate.sh --apply
-```
-
-脚本会拒绝符号链接或不安全的根路径（`LIBVIRT_QEMU_MIGRATE_*` 变量专供测试覆盖使用）。
 
 ## system-age-key.py
 

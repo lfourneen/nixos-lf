@@ -109,36 +109,6 @@ func TestLFManagedAutomaticGroupStartup(t *testing.T) {
 	}
 }
 
-func TestLFManagedRemovesLegacyMagicDNS(t *testing.T) {
-	policy := map[string]any{
-		"lf-private-targets":    map[string]any{"magic-dns-resolver": "100.100.100.100"},
-		"dns.fake-ip-filter":    []any{"*.home.arpa"},
-		"dns.nameserver-policy": map[string]any{},
-	}
-	const previous = `{"fake-ip-filter":["*.home.arpa","+.ts.net"],
-		"nameserver-policy":{"+.ts.net":["udp://100.100.100.100:53#DIRECT"]}}`
-	for _, test := range []struct {
-		profile string
-		removed bool
-	}{
-		{previous, true},
-		{strings.Replace(previous, "100.100.100.100", "192.0.2.53", 1), false},
-	} {
-		var raw RawConfig
-		if err := json.Unmarshal([]byte(test.profile), &raw.DNS); err != nil {
-			t.Fatal(err)
-		}
-		if err := lfUpgradeMagicDNS(&raw, policy); err != nil {
-			t.Fatal(err)
-		}
-		fields, err := json.Marshal(raw.DNS)
-		if err != nil || strings.Contains(string(fields), "+.ts.net") == test.removed ||
-			!reflect.DeepEqual(raw.DNS.FakeIPFilter, []string{"*.home.arpa"}) {
-			t.Fatal("unexpected legacy MagicDNS normalization", string(fields), err)
-		}
-	}
-}
-
 func TestLFManagedEmptyPolicyFailsClosed(t *testing.T) {
 	for _, policy := range []string{"null", "{}"} {
 		t.Run(policy, func(t *testing.T) {
@@ -422,34 +392,6 @@ func TestLFManagedTunRouting(t *testing.T) {
 		}
 		object[parts[len(parts)-1]] = value
 	}
-	// Upgrade a pre-pin generated profile without waiting for the GUI to run.
-	keys := []string{"iproute2-rule-index", "auto-redirect-input-mark",
-		"auto-redirect-output-mark", "auto-redirect-iproute2-fallback-rule-index"}
-	for _, zero := range []bool{false, true} {
-		for _, key := range keys {
-			if zero {
-				document["tun"].(map[string]any)[key] = 0
-			} else {
-				delete(document["tun"].(map[string]any), key)
-			}
-		}
-		for _, marshal := range []func(any) ([]byte, error){json.Marshal, yaml.Marshal} {
-			data, err := marshal(document)
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err := UnmarshalRawConfig(data)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := lfValidateRaw(raw); err != nil {
-				t.Fatalf("legacy generated profile, zero=%v: %v", zero, err)
-			}
-		}
-	}
-	for _, key := range keys {
-		document["tun"].(map[string]any)[key] = policy["tun."+key]
-	}
 	for key, value := range map[string]any{
 		"iproute2-rule-index":                        40000,
 		"auto-redirect-input-mark":                   6666,
@@ -585,6 +527,8 @@ func testLFManagedNixConfig(t *testing.T, path string) {
 		}
 	}
 	for key, value := range map[string]any{
+		"fake-ip-filter":                  []any{"+.example.com"},
+		"nameserver-policy":               map[string]any{"+.example.com": []any{"udp://192.0.2.53:5353"}},
 		"direct-nameserver":               []any{"udp://192.0.2.53:5353"},
 		"direct-nameserver-follow-policy": true,
 		"proxy-server-nameserver-policy":  map[string]any{"+.example.com": []any{"udp://192.0.2.53:5353"}},
@@ -639,142 +583,6 @@ func testLFManagedNixConfig(t *testing.T, path string) {
 	}
 }
 
-// Captured managed fields from the generation before MagicDNS/target guarding.
-// No subscriptions or credentials are needed to reproduce the upgrade failure.
-func TestLFManagedPreviousGeneration(t *testing.T) {
-	path := os.Getenv("LF_MANAGED_TEST_POLICY")
-	fixture := os.Getenv("LF_MANAGED_TEST_LEGACY_PROFILE")
-	if path == "" || fixture == "" {
-		t.Skip("Nix upgrade fixture not supplied")
-	}
-	t.Setenv("LF_MANAGED_PROXY_POLICY", path)
-	policy, _, err := lfManagedPolicy()
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, marshal := range []func(any) ([]byte, error){json.Marshal, yaml.Marshal} {
-		var document map[string]any
-		if err := json.Unmarshal(data, &document); err != nil {
-			t.Fatal(err)
-		}
-		encoded, err := marshal(document)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := UnmarshalRawConfig(encoded)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := lfValidateRaw(raw); err != nil {
-			t.Fatalf("previous generation cannot start: %v", err)
-		}
-		// Full-config callers that construct RawConfig directly must also receive
-		// defaults, rather than depending on one specific YAML entry point.
-		direct := DefaultRawConfig()
-		if err := json.Unmarshal(data, direct); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := lfValidateRaw(direct); err != nil {
-			t.Fatalf("direct RawConfig: %v", err)
-		}
-	}
-	for _, field := range []string{"fake-ip-filter", "nameserver-policy"} {
-		var document map[string]any
-		if err := json.Unmarshal(data, &document); err != nil {
-			t.Fatal(err)
-		}
-		dns := document["dns"].(map[string]any)
-		expected := policy["dns."+field]
-		err := ValidateManagedPatch(map[string]any{"dns": map[string]any{field: dns[field]}})
-		if (err == nil) != reflect.DeepEqual(lfCanonical(expected), lfCanonical(dns[field])) {
-			t.Fatalf("runtime PATCH accepted a non-current value or rejected the current %s: %v", field, err)
-		}
-		if field == "fake-ip-filter" {
-			dns[field] = append(dns[field].([]any), "+.attacker.example")
-		} else {
-			dns[field].(map[string]any)["+.attacker.example"] = []any{"udp://192.0.2.53"}
-		}
-		encoded, err := json.Marshal(document)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := UnmarshalRawConfig(encoded)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := lfValidateRaw(raw); err == nil {
-			t.Fatalf("upgrade concealed arbitrary %s drift", field)
-		}
-	}
-}
-
-// The exclusion list is derived from machine.privateV4, so an older profile may
-// omit an entry a newer generation added, or carry one the policy no longer
-// lists. The policy owns the list: a stale profile still starts, and an entry
-// the policy does not list is dropped instead of honoured, since an extra
-// exclusion would move traffic out of the tunnel.
-func TestLFManagedPreviousGenerationAppliesPolicyExclusions(t *testing.T) {
-	path := os.Getenv("LF_MANAGED_TEST_POLICY")
-	fixture := os.Getenv("LF_MANAGED_TEST_LEGACY_PROFILE")
-	if path == "" || fixture == "" {
-		t.Skip("Nix upgrade fixture not supplied")
-	}
-	t.Setenv("LF_MANAGED_PROXY_POLICY", path)
-	data, err := os.ReadFile(fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var document map[string]any
-	if err := json.Unmarshal(data, &document); err != nil {
-		t.Fatal(err)
-	}
-	tun, _ := document["tun"].(map[string]any)
-	if tun == nil {
-		t.Skip("fixture has no tun section")
-	}
-	list, _ := tun["route-exclude-address"].([]any)
-	if list == nil {
-		t.Skip("fixture has no tunnel exclusion list")
-	}
-	tun["route-exclude-address"] = append(list, "203.0.113.0/24")
-	encoded, err := json.Marshal(document)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := UnmarshalRawConfig(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := lfValidateRaw(raw); err != nil {
-		t.Fatalf("stale profile with an extra exclusion failed to start: %v", err)
-	}
-	applied, err := json.Marshal(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var result map[string]any
-	if err := json.Unmarshal(applied, &result); err != nil {
-		t.Fatal(err)
-	}
-	resultTun, _ := result["tun"].(map[string]any)
-	if resultTun == nil {
-		t.Fatal("policy application dropped the tun section")
-	}
-	final, _ := resultTun["route-exclude-address"].([]any)
-	if len(final) == 0 {
-		t.Fatal("policy application dropped the exclusion list")
-	}
-	for _, item := range final {
-		if item == "203.0.113.0/24" {
-			t.Fatal("kept an exclusion the policy does not list")
-		}
-	}
-}
-
 func TestLFManagedSubscriptionTrust(t *testing.T) {
 	document := map[string]any{"proxy-providers": map[string]any{"source": map[string]any{"url": "https://example.invalid/private?token=secret"}}}
 	if lfValidateSubscription(document, map[string]any{"subscription-trust": "fixed"}) == nil {
@@ -796,11 +604,8 @@ func TestLFManagedSubscriptionTrust(t *testing.T) {
 	}
 }
 
-// A stale profile that only needs the tunnel exclusion upgrade must still start
-// when it carries typed listener ports. Re-encoding the whole RawConfig through
-// JSON turned "port: 7898" into a float64, which the inbound structure decoder
-// then rendered as "7.898E+03" and rejected as an invalid range.
-func TestLFManagedExclusionUpgradeKeepsListenerPorts(t *testing.T) {
+// Applying a tunnel policy must preserve the integer port type used by the listener parser.
+func TestLFManagedTunnelPolicyKeepsListenerPorts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "policy.json")
 	policy := `{"listeners":[{"listen":"127.0.0.1","name":"lf-strict","port":7898,"type":"mixed","udp":false}],` +
 		`"tun.route-exclude-address":["10.0.0.0/8"]}`
@@ -825,16 +630,16 @@ func TestLFManagedExclusionUpgradeKeepsListenerPorts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := lfValidateRaw(raw); err != nil {
-		t.Fatalf("stale profile failed to start: %v", err)
+		t.Fatalf("profile failed to start: %v", err)
 	}
 	if len(raw.Listeners) != 1 {
-		t.Fatalf("policy upgrade changed the listener count: %d", len(raw.Listeners))
+		t.Fatalf("tunnel policy changed the listener count: %d", len(raw.Listeners))
 	}
 	if port := raw.Listeners[0]["port"]; port != int(7898) {
 		t.Fatalf("listener port lost its integer type: %T %v", port, port)
 	}
 	if _, err := parseListeners(raw); err != nil {
-		t.Fatalf("policy upgrade broke listener parsing: %v", err)
+		t.Fatalf("tunnel policy broke listener parsing: %v", err)
 	}
 }
 
@@ -865,15 +670,16 @@ func TestLFManagedInjectedListenerPort(t *testing.T) {
 	}
 }
 
-func TestLFManagedTProxyPortUpgrade(t *testing.T) {
+func TestLFManagedTProxyPort(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "policy.json")
 	if err := os.WriteFile(path, []byte(`{"tproxy-port":7896}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("LF_MANAGED_PROXY_POLICY", path)
 	raw := DefaultRawConfig()
-	if _, err := lfValidateRaw(raw); err != nil || raw.TProxyPort != 7896 {
-		t.Fatalf("managed TPROXY upgrade selected port %d: %v", raw.TProxyPort, err)
+	raw.TProxyPort = 7896
+	if _, err := lfValidateRaw(raw); err != nil {
+		t.Fatal(err)
 	}
 	raw.TProxyPort = 18080
 	if _, err := lfValidateRaw(raw); err == nil {

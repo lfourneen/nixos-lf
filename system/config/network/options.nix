@@ -86,34 +86,10 @@
       };
     };
 
-    guestHostServices = lib.mkOption {
-      type = lib.types.bool;
-      default = false;
-      description = "Explicitly enable the selected host-service ports for libvirt guests; DHCP/DNS remain separate.";
-    };
-
-    guestTcpPorts = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      default = [ ];
-      description = "Explicit desktop TCP services available to libvirt guests.";
-    };
-
-    guestUdpPorts = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      default = [ ];
-      description = "Explicit desktop UDP services available to libvirt guests.";
-    };
-
     tailscale.magicDns = lib.mkOption {
       type = lib.types.bool;
       default = true;
       description = "Route only the authenticated tailnet's MagicDNS suffix through its resolver; public DNS stays managed.";
-    };
-
-    guestPrivateEgress = lib.mkOption {
-      type = lib.types.bool;
-      default = false;
-      description = "Legacy compatibility: trust libvirt/Waydroid private forwarding when guestNetworks.<interface>.trust is unset. Hotspots and additional interfaces stay restricted. Prefer explicit per-interface trust.";
     };
 
     guestNetworks = lib.mkOption {
@@ -121,9 +97,9 @@
       type = lib.types.attrsOf (lib.types.submodule {
         options = {
           trust = lib.mkOption {
-            type = lib.types.nullOr (lib.types.enum [ "restricted" "trusted" ]);
-            default = null;
-            description = "Unset means restricted, except the explicit legacy libvirt/Waydroid compatibility switch. Trust permits private routed destinations, never public B/C forwarding or arbitrary host services.";
+            type = lib.types.enum [ "restricted" "trusted" ];
+            default = "restricted";
+            description = "Trust permits private routed destinations, never public B/C forwarding or arbitrary host services.";
           };
 
           sourceCidrs = lib.mkOption {

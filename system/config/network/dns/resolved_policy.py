@@ -198,10 +198,6 @@ def reconcile_tailnet(settings, check=False, run=subprocess.run, clock=boottime)
 
     index = ifindex()
     old = read_object(path)
-    # Upgrade the previous plain-suffix file as a local-only rule. It lacks an
-    # interface and expiration, so it cannot authorize traffic.
-    legacy = read(path).strip()
-    legacy = legacy if TAILNET_SUFFIX.fullmatch(legacy) else ""
     epoch = sleep_epoch(settings)
     candidate = None
     if tailnet["enabled"] and index is not None and not Path(settings["sleeping"]).exists():
@@ -226,14 +222,12 @@ def reconcile_tailnet(settings, check=False, run=subprocess.run, clock=boottime)
         for k in ("suffix", "scope", "ifindex", "sleep_epoch")) and old.get("until", 0) > clock()
     domains = private_suffixes(history)
     if check:
-        if legacy or old.get("suffix", "") != expected or expected and not same_scope:
+        if old.get("suffix", "") != expected or expected and not same_scope:
             raise ValueError("tailnet DNS differs from the authenticated lease")
     else:
         if old and not same_scope:
             path.unlink(missing_ok=True)
             network_lease(settings, clock=clock, run=run)
-        if legacy:
-            domains.add(legacy)
         if expected:
             if expected not in domains and len(domains) >= MAX_PRIVATE_SUFFIXES:
                 raise ValueError("private tailnet suffix history is full")
@@ -256,7 +250,7 @@ def reconcile_tailnet(settings, check=False, run=subprocess.run, clock=boottime)
                 publish_servers(settings, read(base), private_suffixes(history), False, run)
         if not same_scope and not old:
             path.unlink(missing_ok=True)
-            if legacy or candidate:
+            if candidate:
                 network_lease(settings, clock=clock, run=run)
 
     if index is None:
@@ -282,7 +276,7 @@ def reconcile_tailnet(settings, check=False, run=subprocess.run, clock=boottime)
         if candidate:
             command(settings["resolvectl"], "domain", link, expected)
             command(settings["resolvectl"], "dns", link, tailnet["resolver"])
-    if dirty or not same_scope and (old or legacy or candidate):
+    if dirty or not same_scope and (old or candidate):
         command(settings["resolvectl"], "flush-caches")
     if candidate and ifindex() == index and network_lease(
             settings, index, candidate["until"], epoch, clock, run):

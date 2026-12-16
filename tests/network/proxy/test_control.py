@@ -61,9 +61,19 @@ class ControlledPreflightTests(unittest.TestCase):
 
     def test_registered_source_uses_existing_root_checks(self):
         self.root.mkdir(mode=0o700)
-        (self.root / 'registry.json').write_text('{}')
+        source_dir = self.root / 'sources/one'
+        source_dir.mkdir(mode=0o700, parents=True)
+        (source_dir / 'registry.json').write_text('{"id":"one"}')
+        (self.root / 'selected').symlink_to('sources/one')
         expected = {'ready': True, 'phase': 'prepared'}
+        # Only substitute the root ownership of the fixture directory and file.
+        stat = os.stat
+        fstat = os.fstat
+        def owned(info):
+            return os.stat_result((*info[:4], 0, *info[5:]))
         with patch.object(preflight.os, 'geteuid', return_value=0), \
+                patch.object(Path, 'stat', lambda path, **kwargs: owned(stat(path, **kwargs))), \
+                patch.object(os, 'fstat', lambda fd: owned(fstat(fd))), \
                 patch.object(preflight, 'inspect_unlocked', return_value=expected) as inspect:
             self.assertEqual(preflight.inspect(self.settings), expected)
         inspect.assert_called_once_with(self.settings)
@@ -72,7 +82,6 @@ class ControlledPreflightTests(unittest.TestCase):
         remaining = self.root / 'sources' / 'other'
         remaining.mkdir(parents=True)
         (remaining / 'registry.json').write_text('{"id":"other"}')
-        (self.root / 'registry-migrated').touch()
         with patch.object(preflight.os, 'geteuid', return_value=0):
             self.assertEqual(preflight.inspect(self.settings)['issues'], ['No registered source is selected'])
             (self.root / 'selected').symlink_to('sources/gone')
@@ -208,6 +217,8 @@ class SnapshotTests(unittest.TestCase):
         self.config.write_text(self.config.read_text() + 'log-level: debug\n')
         with self.assertRaisesRegex(ValueError, 'configuration changed'):
             self.restart()
+        self.assertEqual(stage.read_record(self.state / 'profile-refresh.json')['reason'],
+                         'operator authorization required')
         self.assertEqual(self.verify(), old)
         self.authorize()
         self.assertNotEqual(self.verify(), old)

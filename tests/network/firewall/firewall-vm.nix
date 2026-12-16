@@ -124,7 +124,7 @@ let
 
 in
 pkgs.testers.runNixOSTest {
-  name = "firewall-ownership-and-migration";
+  name = "firewall-ownership";
   node.pkgs = pkgs.lib.mkForce (pkgs.extend (_final: prev: { unstable = prev; }));
   nodes.direct = node "direct" false;
   nodes.blocked = node "proxy" false;
@@ -134,10 +134,10 @@ pkgs.testers.runNixOSTest {
     import json
     import shlex
 
-    legacy = [("inet", "filter"), ("ip", "proxymode_nat"), ("ip6", "proxymode_nat")]
     # Shared iptables-nft and native service tables, with sets and ordered rules.
     # These are sentinels, not substitutes for the real services in other VMs.
-    foreign = [("ip", "nat"), ("ip6", "nat"), ("ip", "mangle"),
+    foreign = [("inet", "filter"), ("ip", "proxymode_nat"), ("ip6", "proxymode_nat"),
+               ("ip", "nat"), ("ip6", "nat"), ("ip", "mangle"),
                ("ip", "filter"), ("ip6", "filter"), ("inet", "mihomo"),
                ("ip", "libvirt_network"), ("ip6", "libvirt_network"),
                ("ip", "nm-shared-ap0"), ("inet", "external_policy")]
@@ -207,36 +207,34 @@ pkgs.testers.runNixOSTest {
             machine.wait_for_unit("nftables.service", timeout=60)
             assert_mode(machine, mode)
             machine.fail("nft list table inet lf_bootstrap")
-            seed(machine, legacy + foreign)
-            original = snapshot(machine, legacy + foreign)
+            seed(machine, foreign)
+            original = snapshot(machine, foreign)
             machine.fail("/etc/firewall-mode --unknown-command", timeout=10)
             for command in ["systemctl reload nftables", "systemctl restart nftables",
                             "systemctl stop nftables", "systemctl start nftables",
                             "/etc/firewall-mode --once"]:
                 machine.succeed(command, timeout=30)
-                assert snapshot(machine, legacy + foreign) == original, command
+                assert snapshot(machine, foreign) == original, command
                 assert_mode(machine, mode)
             machine.succeed("nft add rule inet lf_filter input tcp dport 65432 accept; /etc/firewall-mode --once")
             assert_mode(machine, mode)
-            assert snapshot(machine, legacy + foreign) == original
+            assert snapshot(machine, foreign) == original
 
         if mode == "direct":
             with subtest("tailnet port reload revokes only denied peer-initiated services"):
                 machine.succeed("python3 /etc/tailnet-fixture.py")
                 assert_mode(machine, mode)
 
-        with subtest(f"{machine.name}: failed reload and migration retain the complete old policy"):
+        with subtest(f"{machine.name}: failed reload preserves the active policy"):
             before = machine.succeed("nft -s -j list ruleset")
             state = machine.succeed("cat /run/proxy-mode/state.json")
-            # A valid batch with a nonexistent chain rejects the entire load,
-            # including the attempted owned-table replacements and old-name cleanup.
+            # A nonexistent chain rejects the entire batch.
             machine.succeed("cat /etc/firewall-static >/tmp/invalid.nft; echo 'add rule inet lf_filter nonexistent_chain counter drop' >>/tmp/invalid.nft")
             machine.succeed("mount --bind /tmp/invalid.nft $(readlink -f /etc/firewall-static)")
             try:
-                for command in ["systemctl reload nftables", "proxy-control migrate-firewall"]:
-                    machine.fail(command)
-                    assert json.loads(machine.succeed("nft -s -j list ruleset")) == json.loads(before)
-                    assert machine.succeed("cat /run/proxy-mode/state.json") == state
+                machine.fail("systemctl reload nftables")
+                assert json.loads(machine.succeed("nft -s -j list ruleset")) == json.loads(before)
+                assert machine.succeed("cat /run/proxy-mode/state.json") == state
             finally:
                 machine.succeed("umount $(readlink -f /etc/firewall-static)")
             machine.succeed("systemctl reload nftables")
@@ -261,7 +259,7 @@ pkgs.testers.runNixOSTest {
                 guard = "nft -s -j list table inet lf_policy_guard"
                 wire = "ip netns exec guard-peer nft list chain inet guard_receipts wire"
                 independent = json.loads(machine.succeed(guard))
-                support = snapshot(machine, legacy + foreign)
+                support = snapshot(machine, foreign)
 
                 def refuses_drift():
                     counters = ("nft -j list chain inet lf_policy_guard lf_guard_require_output | "
@@ -283,41 +281,13 @@ pkgs.testers.runNixOSTest {
                         machine.succeed("jq -e '.mode == \"unenforced\" and .reason == \"policy-repair-failed\"' /run/proxy-mode/state.json")
                         machine.fail("nft list table inet lf_filter")
                         refuses_drift()
-                        assert snapshot(machine, legacy + foreign) == support, attempt
+                        assert snapshot(machine, foreign) == support, attempt
                     finally:
                         machine.succeed("umount $(readlink -f /etc/firewall-static)")
                     machine.succeed("systemctl reload nftables")
                     assert_mode(machine, mode)
                     independent = json.loads(machine.succeed(guard))
                 machine.succeed("ip link delete guard-host; ip netns delete guard-peer")
-
-        with subtest(f"{machine.name}: migration requires root and the shared policy lock"):
-            machine.fail("setpriv --reuid=1000 --clear-groups proxy-control migrate-firewall")
-            assert snapshot(machine, legacy + foreign) == original
-            machine.succeed("systemd-run --unit=test-policy-lock flock /run/proxy-mode/lock ${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/touch /run/policy-lock-held; ${pkgs.coreutils}/bin/sleep 30'")
-            machine.wait_until_succeeds("test -e /run/policy-lock-held", timeout=10)
-            machine.succeed("systemd-run --no-block --unit=test-migration --property=Type=oneshot --property=RemainAfterExit=yes proxy-control migrate-firewall")
-            machine.wait_until_succeeds("pgrep -f '[/]bin/flock -x -w 10 9'", timeout=5)
-            assert snapshot(machine, legacy + foreign) == original
-            machine.succeed("systemctl stop test-policy-lock")
-            machine.wait_for_unit("test-migration.service", timeout=10)
-            machine.succeed("test $(systemctl show -p ExecMainStatus --value test-migration) = 0")
-            for family, name in legacy:
-                machine.fail(f"nft list table {family} {name}")
-            assert snapshot(machine, foreign) == {key: value for key, value in original.items()
-                                                if key not in {f"{f} {n}" for f, n in legacy}}
-            assert_mode(machine, mode)
-
-        with subtest(f"{machine.name}: migration is idempotent and never arms later cleanup"):
-            machine.succeed("proxy-control migrate-firewall")
-            assert_mode(machine, mode)
-            seed(machine, legacy)
-            reused = snapshot(machine, legacy + foreign)
-            for command in ["systemctl reload nftables", "systemctl restart nftables",
-                            "nft add rule inet lf_filter input tcp dport 65432 accept; /etc/firewall-mode --once"]:
-                machine.succeed(command)
-                assert snapshot(machine, legacy + foreign) == reused
-                assert_mode(machine, mode)
 
         if mode == "direct":
             with subtest("live TCP/22 and unknown listeners are refused across ingress roles"):

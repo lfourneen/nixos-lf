@@ -38,7 +38,6 @@ let
 
   auditSettings = mode: pkgs.writeText "routing-${mode}-audit.json" (builtins.toJSON {
     strict_semantics = true;
-    insecure_exceptions = p.insecureProxyExceptions;
     subscription_trust = p.subscriptionTrust;
     sensitive_domains = p.sensitiveDomains;
     allowed_hosts = p.subscriptionAuditAllowedHosts;

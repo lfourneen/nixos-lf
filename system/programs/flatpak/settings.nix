@@ -7,7 +7,7 @@ let
     privateV4 = config.my.machine.privateV4;
     extra = [ "192.168.1.1" "*.local" ];
   };
-  legacyProxy = {
+  explicitProxy = {
     HTTP_PROXY = gostHttp;
     HTTPS_PROXY = gostHttp;
     http_proxy = gostHttp;
@@ -15,8 +15,8 @@ let
     NO_PROXY = noProxy;
   };
   currentEnvironment = config.services.flatpak.overrides.settings.global.Environment or { };
-  migrationSettings = pkgs.writeText "flatpak-legacy-proxy.json" (builtins.toJSON
-    (lib.filterAttrs (name: _: !builtins.hasAttr name currentEnvironment) legacyProxy));
+  proxyOverrides = pkgs.writeText "flatpak-explicit-proxy.json" (builtins.toJSON
+    (lib.filterAttrs (name: _: !builtins.hasAttr name currentEnvironment) explicitProxy));
 
 in
 {
@@ -35,7 +35,7 @@ in
         # Do not bridge Flatpak Qt apps through GTK; Qt falls back to its
         # own light style instead.
         QT_QPA_PLATFORMTHEME = "";
-      } // lib.optionalAttrs (!config.my.proxy.transparentApplications) legacyProxy;
+      } // lib.optionalAttrs (!config.my.proxy.transparentApplications) explicitProxy;
 
       Context = {
         filesystems = [ "xdg-run/dconf" ];
@@ -85,7 +85,7 @@ in
     })
     (lib.mkIf config.my.proxy.transparentApplications {
       serviceConfig.ExecStartPre = lib.mkBefore [
-        "${pkgs.python3}/bin/python3 -I ${./migrate-proxy-override.py} ${migrationSettings}"
+        "${pkgs.python3}/bin/python3 -I ${./sync-proxy-override.py} ${proxyOverrides}"
       ];
     })
   ];

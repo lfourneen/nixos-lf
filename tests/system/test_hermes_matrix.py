@@ -39,7 +39,6 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("hermes-agent.service", calls[0])
         self.assertNotIn("hermes-backend.service", calls[0])
-        self.assertNotIn("hermes-matrix.service", calls[0])
         self.assertIn("conduit.service", calls[0])
         return calls[0][0]
 

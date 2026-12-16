@@ -12,7 +12,7 @@ let
   sops = "sops-install-secrets.service";
   home = "${cfg.stateDir}/.hermes";
   matrix = "${home}/platforms/matrix";
-  legacy = "/persist/var/lib/hermes-matrix";
+  archive = "/persist/var/lib/hermes-matrix";
   bin = pkgs.runCommand "matrix-entrypoints" { } ''
     mkdir "$out"
     cp ${./ingress.py} "$out/ingress.py"
@@ -103,7 +103,7 @@ in
     description = "Install a new Matrix device in an unused Hermes profile";
     requires = [ sops ];
     after = [ sops ];
-    unitConfig.ConditionPathExists = "!${legacy}";
+    unitConfig.ConditionPathExists = "!${archive}";
     serviceConfig = confined // {
       Type = "oneshot";
       User = cfg.user;
@@ -113,22 +113,6 @@ in
       LoadCredential = "seed:${secrets.matrix_crypto_seed.path}";
       ReadWritePaths = [ home ];
       ExecStart = "${py} ${./seed.py} new ${matrix}";
-    };
-  };
-
-  systemd.services.matrix-import-store = {
-    description = "Import the existing Matrix device into the main Hermes profile once";
-    conflicts = [ "hermes-matrix.service" ];
-    after = [ "hermes-matrix.service" ];
-    onSuccess = [ "matrix-mode-gate.service" ];
-    unitConfig.ConditionPathExists = "!${matrix}";
-    serviceConfig = confined // {
-      Type = "oneshot";
-      PrivateNetwork = true;
-      ExecCondition = check;
-      CapabilityBoundingSet = "CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID";
-      ReadWritePaths = [ home ];
-      ExecStart = "${py} ${./seed.py} import ${legacy} ${matrix} ${cfg.user}";
     };
   };
 

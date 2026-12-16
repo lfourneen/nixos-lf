@@ -111,15 +111,15 @@ let
 
     in
     {
-      flatpak-proxy-migration = let
+      flatpak-proxy-sync = let
         c = self.nixosConfigurations.lfour.config;
-      in assert pkgs.lib.any (pkgs.lib.hasInfix "migrate-proxy-override.py")
+      in assert pkgs.lib.any (pkgs.lib.hasInfix "sync-proxy-override.py")
         c.systemd.services.flatpak-managed-install.serviceConfig.ExecStartPre;
-      pkgs.runCommand "flatpak-proxy-migration" {
+      pkgs.runCommand "flatpak-proxy-sync" {
         nativeBuildInputs = [ pkgs.flatpak pkgs.python3 ];
       } ''
         export PYTHONDONTWRITEBYTECODE=1
-        python3 ${./system/test_flatpak_proxy_migration.py} ${../system/programs/flatpak/migrate-proxy-override.py}
+        python3 ${./system/test_flatpak_proxy.py} ${../system/programs/flatpak/sync-proxy-override.py}
         touch "$out"
       '';
 
@@ -291,7 +291,8 @@ let
       assert pkgs.lib.sort builtins.lessThan c.users.groups.hermes-container-clients.members == [ "hermes" "hermes-containers" ];
       assert service.serviceConfig.User == "hermes-containers";
       assert builtins.elem "HTTP_PROXY" service.serviceConfig.UnsetEnvironment;
-      assert builtins.elem "hermes-container-retire.service" service.requires;
+      assert builtins.elem "nftables.service" service.requires;
+      assert builtins.elem "socket-guest-dns.service" service.requires;
       assert c.systemd.services.hermes-agent.environment.DOCKER_HOST == "unix:///run/hermes-containers/docker.sock";
       assert c.systemd.services.hermes-backend.environment.DOCKER_HOST == c.systemd.services.hermes-agent.environment.DOCKER_HOST;
       pkgs.runCommand "guest-policy-config" { } ''
@@ -786,13 +787,6 @@ let
         inherit pkgs;
         ports = self.nixosConfigurations.lfour.config.my.machine.ports;
       };
-
-      libvirt-qemu-migration = pkgs.runCommand "libvirt-qemu-migration" {
-        nativeBuildInputs = [ pkgs.python3 pkgs.bash pkgs.coreutils pkgs.util-linux pkgs.glibc.getent ];
-      } ''
-        python3 ${repoSource}/tests/system/test_libvirt_migration.py
-        touch "$out"
-      '';
 
       system-age-key = pkgs.runCommand "system-age-key" {
         nativeBuildInputs = [ pkgs.python3 pkgs.age ];

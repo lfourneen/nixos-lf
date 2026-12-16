@@ -18,10 +18,7 @@
 
   systemd.services.hermes-agent.enable = false;
   systemd.services.hermes-backend.enable = false;
-  systemd.services.hermes-containers.wantedBy = lib.mkForce [ ];
 
-  # Exercise legacy retirement explicitly before starting this manager.
-  users.users.hermes-containers.linger = lib.mkForce false;
   environment.etc."hermes-container.py".source = ./hermes_container_fixture.py;
   environment.etc."hermes-network-image.tar".source = pkgs.dockerTools.buildImage {
     name = "network-fixture";

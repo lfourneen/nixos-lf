@@ -1459,8 +1459,8 @@ class TailnetDnsTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertIn('server=/tailfixture.ts.net/', self.servers.read_text())
 
-    def test_absent_interface_migrates_legacy_suffix_as_local_only(self):
-        self.path.write_text('tailfixture.ts.net\n')
+    def test_absent_interface_keeps_private_suffix_local_only(self):
+        self.reconcile()
         self.link = None
         self.reconcile()
         self.assertFalse(self.path.exists())
@@ -1706,9 +1706,8 @@ class CoreRoutesTests(unittest.TestCase):
         return [self.rpdb.expected(priority, (*args, 'protocol', self.network.ROUTE_PROTOCOL))
                 for priority, args in self.network.rule_specs(settings)]
 
-    def plan(self, family, current, previous, rules, routes, legacy=False):
-        return self.network.route_plan(self.settings, family, current, previous,
-                                       list(rules), routes, self.rpdb, legacy)
+    def plan(self, family, current, previous, rules, routes):
+        return self.network.route_plan(family, current, previous, list(rules), routes, self.rpdb)
 
     def test_missing_rules_and_fib_are_restored_in_both_families(self):
         settings = self.settings
@@ -1743,20 +1742,13 @@ class CoreRoutesTests(unittest.TestCase):
         self.assertEqual([item[3] for item in next_commands if item[:2] == ('rule', 'del')],
                          [row['priority'] for row in rules])
 
-    def test_untagged_older_rules_require_exact_legacy_ownership(self):
+    def test_untagged_rules_are_foreign(self):
         settings = self.settings
         priority, args = self.network.rule_specs(settings)[0]
         rule = self.rpdb.expected(priority, args)
         self.assertEqual(self.plan(4, None, [], [rule], []), [])
-        self.assertEqual(self.plan(4, None, [], [rule], [], legacy=True),
-                         [('rule', 'del', 'pref', priority, *args, 'type', 'unicast')])
-        other_source = dict(rule, src='192.0.2.0', srclen=24)
-        self.assertRaisesRegex(ValueError, 'ambiguous policy rule',
-                               self.plan, 4, None, [], [other_source, rule], [], True)
-        retired = dict(settings, rule=9010)
-        old_rules = [self.rpdb.expected(pref, selector) for pref, selector in self.network.rule_specs(retired)]
-        self.assertRaisesRegex(ValueError, 'legacy core routing at priority 9010',
-                               self.plan, 4, None, [], old_rules, [], True)
+        self.assertRaisesRegex(ValueError, 'foreign policy rule',
+                               self.plan, 4, settings, [], [rule], [])
 
     def test_interrupted_application_keeps_ownership_for_the_next_run(self):
         network = self.network

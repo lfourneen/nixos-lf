@@ -35,10 +35,6 @@ def prepare():
         # adapter refusal; health and ordinary application targets use Choice.
         profile['rules'] = ['DOMAIN,application-direct.fixture.example,DIRECT', 'MATCH,Choice']
     profile['tun']['auto-detect-interface'] = True
-    # Boot an older generated profile without relying on desktop profile regeneration.
-    for key in ('iproute2-rule-index', 'auto-redirect-input-mark',
-                'auto-redirect-output-mark', 'auto-redirect-iproute2-fallback-rule-index'):
-        profile['tun'].pop(key)
     node = {
         'mixed-port': 18080, 'allow-lan': True, 'bind-address': '100.67.0.1',
         'ipv6': True, 'log-level': 'info', 'mode': 'rule', 'rules': ['MATCH,DIRECT'],

@@ -56,7 +56,7 @@
 | `firefox-identity` | 严格入口就绪的 **B** | 独立 profile、缓存和下载目录，配有 uBlock Origin |
 | `firefox-portal URL` | 仅显式 **A** | 临时 profile，只能通过 relay 连接一个字面 IP 的 80/443 端口，最多运行 15 分钟 |
 
-保持 `my.firefox.dailyRequireProxy=false` 时，日常 Firefox 在 **A** 下直连，在 **B** 下按订阅 `Rule` 分流，其中可以包含 `DIRECT`。在已验证的 **C** 下，或 **B** 的远程路径恢复期间，日常浏览器可以用单个字面回环 HTTP(S) URL 打开 WebUI。使用可选的 Gost 配置时，访问这些回环地址会直接连接宿主。设为 `true` 时，日常浏览器走身份浏览器使用的严格入口，每次启动都要求 **B** 就绪（`my.firefox.requireProxy` 仍可作为别名）。
+保持 `my.firefox.dailyRequireProxy=false` 时，日常 Firefox 在 **A** 下直连，在 **B** 下按订阅 `Rule` 分流，其中可以包含 `DIRECT`。在已验证的 **C** 下，或 **B** 的远程路径恢复期间，日常浏览器可以用单个字面回环 HTTP(S) URL 打开 WebUI。使用可选的 Gost 配置时，访问这些回环地址会直接连接宿主。设为 `true` 时，日常浏览器走身份浏览器使用的严格入口，每次启动都要求 **B** 就绪。
 
 严格入口需要开启 `my.proxy.strictBrowser=true`。浏览器里只有回环网络，并通过 `/run/mihomo-strict/proxy.sock` 访问宿主。宿主中继核对核心 socket 的 UID，每 100 ms 读取严格入口的策略、监听和授权状态。该链路失去就绪状态时会关闭连接，`nftables` 也会在 **A** 和 **C** 下封闭入口。
 

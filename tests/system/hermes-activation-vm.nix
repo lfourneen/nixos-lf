@@ -247,19 +247,10 @@ pkgs.testers.runNixOSTest {
         for path, mode in layout:
             actual = machine.succeed(f"stat -c '%a %U %G' {path}").strip()
             assert actual == f"{mode} hermes hermes", (path, actual)
-        marker = machine.succeed("cat /var/lib/hermes/.state-version").strip()
-        assert marker == "4", marker
-        actual = machine.succeed(
-            "stat -c '%a %U %G' /var/lib/hermes/.state-version"
-        ).strip()
-        assert actual == "644 root root", actual
         actual = machine.succeed(
             "stat -c '%a %U %G' /var/lib/hermes/.gitconfig"
         ).strip()
         assert actual == "640 root hermes", actual
-
-    def backups():
-        return machine.succeed("ls -1 /var/lib/hermes/.backup").strip().split()
 
     def snapshot():
         return machine.succeed(
@@ -273,20 +264,10 @@ pkgs.testers.runNixOSTest {
         machine.fail("su -s /bin/sh hermes -c 'mv /var/lib/hermes/workspace /var/lib/hermes/replaced'")
         machine.fail("su -s /bin/sh lfour -c 'touch /var/lib/hermes/.hermes/injected'")
         machine.succeed("su -s /bin/sh lfour -c 'touch /var/lib/hermes/workspace/shared'")
-        entries = backups()
-        assert len(entries) == 1, entries
-        manifest = "/var/lib/hermes/.backup/" + entries[0] + "/manifest.txt"
-        actual = machine.succeed(f"stat -c '%a %U %G' {manifest}").strip()
-        assert actual == "600 root root", actual
-        previous_paths = [
-            line.split("\t", 1)[0] for line in machine.succeed(f"cat {manifest}").splitlines()
-        ]
-        assert "/var/lib/hermes" in previous_paths, previous_paths
 
     with subtest("a second activation is idempotent"):
         machine.succeed("/run/current-system/activate")
         check_layout()
-        assert len(backups()) == 1, backups()
 
     def check_launch(vm: BaseMachine):
         with subtest(f"isolated browser, attachment and screenshot on {vm.name}"):
@@ -336,18 +317,15 @@ pkgs.testers.runNixOSTest {
         assert "inert-copy" not in audit, audit
         machine.succeed("/run/current-system/activate")
 
-    with subtest("legacy root-owned document parents permit unprivileged rendering"):
+    with subtest("activation restores managed directory permissions before unprivileged rendering"):
         parent = "/var/lib/hermes/.hermes/skills/agently-mail"
         target = parent + "/SKILL.md"
         machine.succeed(f"chown root:root {parent} {target}; chmod 0555 {parent}; chmod 0444 {target}")
         machine.fail(f"su -s /bin/sh hermes -c 'install -m 0640 /etc/hostname {target}'")
-        machine.succeed("echo 3 > /var/lib/hermes/.state-version")
         machine.succeed("/run/current-system/activate")
         assert machine.succeed(f"stat -c '%U %a' {parent}").strip() == "hermes 700"
         assert machine.succeed(f"stat -c '%U %a' {target}").strip() == "hermes 640"
-        assert len(backups()) == 2, backups()
         machine.succeed("/run/current-system/activate")
-        assert len(backups()) == 2, backups()
         check_layout()
 
     with subtest("a directory symlink fails activation"):

@@ -283,7 +283,6 @@ pkgs.testers.runNixOSTest {
 
     environment.etc."network-benchmark.py".source = ../../../scripts/network-benchmark.py;
     environment.etc."netsec-target.py" = lib.mkIf targetPolicy { source = ./target_fixture.py; };
-    environment.etc."netsec-launcher".text = "${config.my.proxy.coreLauncher}";
     environment.etc."netsec-core".text = "${runtime.managedCore}/bin/mihomo";
     environment.etc."netsec-firefox-driver.py" = lib.mkIf (ech != null || egressBrowser != null) { source = ../../home/firefox/firefox_driver.py; };
     environment.etc."netsec-ech.py" = lib.mkIf (ech != null) { source = ../../home/firefox/test_ech.py; };
@@ -424,12 +423,12 @@ pkgs.testers.runNixOSTest {
         raise
     ''}
     ${pkgs.lib.optionalString hermesContainers ''
-    with subtest("retire the old Hermes Docker and use a separately authorized backend"):
+    with subtest("Hermes uses a separately authorized container backend"):
         try:
             machine.succeed("python3 /etc/hermes-container.py setup", timeout=150)
             machine.succeed("python3 /etc/hermes-container.py A", timeout=90)
         except Exception:
-            print(machine.execute("journalctl -u hermes-containers -u hermes-container-retire --no-pager -n 100"))
+            print(machine.execute("journalctl -u hermes-containers --no-pager -n 100"))
             raise
     ''}
     ${pkgs.lib.optionalString strictDns ''
@@ -607,15 +606,24 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(f"test $(pgrep -u mihomo-core -f '/bin/mihomo') != {changed_core}", timeout=35)
         wait_proxy()
     with subtest("effective gateway changes renew core transports"):
-        previous = machine.succeed("systemctl show -p InvocationID --value mihomo.service").strip()
+        invocation = "systemctl show -p InvocationID --value mihomo.service"
+
+        def wait_for_gateway_change(previous):
+            # The old core can still report ready until the uplink watcher restarts it.
+            machine.wait_until_succeeds(
+                f"systemctl is-active --quiet mihomo.service && test \"$({invocation})\" != {previous}",
+                timeout=35)
+            wait_proxy()
+
+        previous = machine.succeed(invocation).strip()
         machine.succeed("ip -n outside addr add 100.67.0.9/24 dev peer0")
         try:
             machine.succeed("ip route replace default via 100.67.0.9 dev ens1 metric 1")
-            machine.wait_until_succeeds(f"test $(systemctl show -p InvocationID --value mihomo.service) != {previous}", timeout=35)
-            wait_proxy()
+            wait_for_gateway_change(previous)
+            changed = machine.succeed(invocation).strip()
         finally:
             machine.succeed("ip route replace default via 100.67.0.1 dev ens1 metric 1; ip -n outside addr del 100.67.0.9/24 dev peer0")
-        wait_proxy()
+        wait_for_gateway_change(changed)
     with subtest("missing physical default routes cannot reflect core transports back into the namespace"):
         # Isolate the routing/fallback contract from the separately tested
         # uplink restart hook while deliberately withdrawing a default route.
@@ -648,6 +656,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("python3 /etc/netsec-control.py start")
         wait_proxy()
         machine.fail("ip netns exec lf-mihomo-core nft list table inet namespace_sentinel")
+    ${waitForSettledProfile}
     with subtest("the real resume hook renews core transports without importing a new profile"):
         before_sleep = machine.succeed("pgrep -u mihomo-core -f '/bin/mihomo'").strip()
         machine.succeed("systemctl start namespace-sleep-hold.service; test -e /run/dns-policy/sleeping")
@@ -688,6 +697,7 @@ pkgs.testers.runNixOSTest {
     ''}
     ${pkgs.lib.optionalString hermesContainers ''
     machine.succeed("python3 /etc/hermes-container.py B", timeout=90)
+    ${waitForSettledProfile}
     machine.succeed("systemctl stop mihomo.service")
     machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = blocked", timeout=45)
     machine.succeed("python3 /etc/hermes-container.py C", timeout=90)
@@ -1053,14 +1063,10 @@ pkgs.testers.runNixOSTest {
     machine.succeed("${runtime.managedCore}/bin/mihomo -v; systemctl reload nftables.service")
     wait_proxy()
 
-    # Migration starts supervision again. Hold its guarded C policy explicitly
-    # while observing counters; normal health may otherwise reopen B midway
-    # through the diagnostic assertions. The core and its TUN stay alive.
-    machine.succeed("systemctl stop proxy-mode.service; ip netns exec lf-mihomo-core nft -s -j list table inet mihomo >/tmp/mihomo-before.json; nft add table inet filter; nft add table ip proxymode_nat; nft add table ip6 proxymode_nat; proxy-control migrate-firewall; systemctl stop proxy-mode.service${pkgs.lib.optionalString (dataplane || guests) "; ${maskSupervisor}"}")
+    # Observe C after a policy reload without a concurrent transition back to B.
+    machine.succeed("systemctl stop proxy-mode.service; ip netns exec lf-mihomo-core nft -s -j list table inet mihomo >/tmp/mihomo-before.json; systemctl reload nftables.service; systemctl stop proxy-mode.service${pkgs.lib.optionalString (dataplane || guests) "; ${maskSupervisor}"}")
     machine.succeed("jq -e '.mode == \"blocked\"' /run/proxy-mode/state.json; nft list chain inet lf_filter lf_blocked_guard | grep -q drop; ip netns exec lf-mihomo-core nft -s -j list table inet mihomo >/tmp/mihomo-after.json; cmp /tmp/mihomo-before.json /tmp/mihomo-after.json; python3 /etc/netsec-control.py check")
 
-    for family, name in [("inet", "filter"), ("ip", "proxymode_nat"), ("ip6", "proxymode_nat")]:
-        machine.fail(f"nft list table {family} {name}")
     ${pkgs.lib.optionalString (dataplane || guests) ''
     machine.fail("systemctl start proxy-mode.service")
     blocked_before = drop_view()

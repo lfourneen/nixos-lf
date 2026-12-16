@@ -192,25 +192,6 @@ sudo systemctl start nftables-verify.service
 
 Restart/reload reinstalls the owned static policy plus the safety mode atomically (proxy intent passes through **C** before health reopens **B**, and `inet lf_policy_guard` keeps proxy-intended traffic blocked if the main table vanishes—before a live rollback to a generation predating `inet lf_policy_guard`, switch to **A** with `mihomo-off` first to clear its per-packet checks). Stopping `nftables` leaves its policy active; `nftables-verify-repair.service` explicitly repairs and rechecks, while `nftables-recover` retries a failed `nftables` unit and resumes enabled network/time services whose boot jobs were cancelled by the firewall dependency. Never flush the global ruleset.
 
-## Firewall table migration
-
-`proxy-control migrate-firewall` explicitly removes `inet filter`, `ip proxymode_nat`, and `ip6 proxymode_nat` while installing the [reserved tables](network.md#firewall-lifecycle) (normal startup, reload, and repair leave those three names alone). Only run it after confirming those tables actually belong to this configuration:
-
-```sh
-sudo nft list table inet filter
-sudo nft list table ip proxymode_nat
-sudo nft list table ip6 proxymode_nat
-```
-
-Once confirmed, run the migration and verify:
-
-```sh
-sudo proxy-control migrate-firewall
-sudo systemctl start nftables-verify.service
-```
-
-This root command holds the operator and policy locks and commits all three deletions, static rules, and the safety mode in one `nft` transaction (leaving existing rules untouched if rejected, and tolerating missing targets so re-runs work). Proxy intent or a running core installs **C** first before **B** opens; direct intent with no core installs **A**—preserving intent, authorization, and any running core, while leaving other services' tables untouched.
-
 ## Core namespace recovery
 
 On the host, the `Mihomo` interface is the managed `veth`—inspect the actual core TUN and `auto-redirect` table with `sudo ip -n lf-mihomo-core link` and `sudo ip netns exec lf-mihomo-core nft list table inet mihomo`, and use `proxy-control status proxy --check` for the full readiness contract (a host interface alone doesn't prove readiness).
@@ -239,7 +220,7 @@ To roll back to an older generation that uses a host-owned TUN:
 
 TUN defaults (`Mihomo`, table 2022, rule priority 9000, internal marks 8227/8228, fallback priority 32768, file descriptor 0) are shared across parser, template, and health checks; `tunMode=false` selects HTTP-only/`redir-host` without a TUN, and the fake-IP network is derived from `fakeIpRange` (don't edit consumers separately).
 
-`runtimeRouting` defaults to `false` in the module and is enabled here—requiring controlled sources, local DNSSEC, strict encrypted DNS, an isolated TUN, kernel authorization leases, and `proxyOnly=false` as the `rules` boot default (legacy `proxyOnly` remains a build-time option without runtime switching). `proxyOnlyDnsUpstreams` takes authenticated literal-address HTTPS resolvers always routed through the remote group. Accepted snapshots are kept separately under `approved/rules` and `approved/proxy-only` with the raw `Rule` data and pinned nodes needed for local re-rendering when probe settings change (if an old snapshot's raw rules can't be recovered safely, refresh the registered source and import the new download).
+`runtimeRouting` defaults to `false` in the module and is enabled here—requiring controlled sources, local DNSSEC, strict encrypted DNS, an isolated TUN, kernel authorization leases, and `proxyOnly=false` as the `rules` boot default (legacy `proxyOnly` remains a build-time option without runtime switching). `proxyOnlyDnsUpstreams` takes authenticated literal-address HTTPS resolvers always routed through the remote group. Accepted snapshots are kept separately under `approved/rules` and `approved/proxy-only` with the raw `Rule` data and pinned nodes needed for local re-rendering when probe settings change. If source data is missing, refresh the registered source and import the new download.
 
 Core access to internal services is handled separately by [target authorization](proxy.md#domain-targets) (`localTargetCidrs` for local `DIRECT`, `remoteTargetGrants` for remote leaves, and `nat64Prefixes` for translation prefixes; internal suffixes only permit locally resolved private answers without granting node-side lookup or dialing; Gost `CONNECT` arrives as `HTTPS`, and policy changes need a rebuild plus deliberate core restart; **A** keeps literal portals, **C** stays blocked, and native [direct-egress grants](egress.md) remain independent).
 
@@ -289,13 +270,7 @@ sudo systemctl --user --machine=hermes-containers@.host status hermes-docker.ser
 sudo -u hermes env DOCKER_HOST=unix:///run/hermes-containers/docker.sock docker info --format '{{.DockerRootDir}}'
 ```
 
-Before starting the new account's user manager, the retirement unit stops Hermes's old user Docker and refuses startup if an old `dockerd` is still running (the global Docker user unit excludes both Hermes and the dedicated backend, which uses its own unit and inherits `user.slice`'s reserved-port bind limits). Existing agent data in `/var/lib/hermes` and the old account's Docker images/volumes stay untouched—they are not imported automatically. To migrate container data:
-
-1. Stop writes and export images and volumes using the old account's UID mapping before activation.
-2. Load images and restore volumes via the new Docker endpoint.
-3. Verify the restored data before removing the old data or UID mapping.
-
-A recursive `chown` is not a substitute for exporting and restoring. Before rolling back to an older backend setup, stop the dedicated daemon and both API units.
+The global Docker user service excludes Hermes and its dedicated backend account. The backend inherits the reserved port restrictions from `user.slice`.
 
 ## Hermes browser and terminal
 

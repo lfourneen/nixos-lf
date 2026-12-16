@@ -31,7 +31,6 @@ ASSETS = {
     'BundleMRS.7z': ('bundlemrs.7z',),
 }
 FILES = ('mihomo.yaml', 'source-manifest.json', 'source-data.json', *ASSETS)
-LEGACY_CONFIG = 'clash-verge.yaml'
 MAX_BYTES = 256 * 1024 * 1024
 
 
@@ -143,13 +142,11 @@ def system_control_input(settings, data, effective):
     return data
 
 
-def snapshot_digest(directory, expected_files=None, *, config_name='mihomo.yaml', config_path=None):
+def snapshot_digest(directory, expected_files=None):
     directory = Path(directory)
-    config_path = config_path or config_name
     document = {}
     for name in FILES:
-        key, filename = (config_name, config_path) if name == 'mihomo.yaml' else (name, name)
-        path = directory / filename
+        path = directory / name
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
@@ -157,12 +154,12 @@ def snapshot_digest(directory, expected_files=None, *, config_name='mihomo.yaml'
                 raise ValueError('snapshot configuration is missing')
             if name == 'source-data.json':
                 continue
-            document[key] = None
+            document[name] = None
             continue
         with os.fdopen(fd, 'rb') as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ValueError('snapshot input is not a regular file')
-            document[key] = hashlib.file_digest(stream, 'sha256').hexdigest()
+            document[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
     if expected_files is not None and any(document.get(name) != checksum for name, checksum in expected_files.items()):
         raise ValueError('snapshot input differs from the manifest')
     return hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()
@@ -298,100 +295,6 @@ def atomic_record(path, value, mode=0o644):
     write_private(temporary, (json.dumps(value, sort_keys=True) + '\n').encode(),
                   os.getegid(), mode=mode)
     temporary.replace(path)
-
-
-def migrate_config_name(directory):
-    """Move the pre-Mihomo snapshot filename without changing file content."""
-    directory = Path(directory)
-    current = directory / 'mihomo.yaml'
-    legacy = directory / LEGACY_CONFIG
-    try:
-        info = current.lstat()
-    except FileNotFoundError:
-        info = None
-    if info is not None and not stat.S_ISREG(info.st_mode):
-        raise ValueError('snapshot configuration is not a regular file')
-    if info is not None:
-        if legacy.exists() or legacy.is_symlink():
-            raise ValueError('snapshot configuration name conflict')
-        return
-    try:
-        legacy_info = legacy.lstat()
-    except FileNotFoundError:
-        raise ValueError('snapshot configuration is missing') from None
-    if not stat.S_ISREG(legacy_info.st_mode):
-        raise ValueError('snapshot configuration is not a regular file')
-    legacy.rename(current)
-
-
-def legacy_snapshot_digest(directory):
-    """Compute the recorded digest without changing the snapshot itself."""
-    directory = Path(directory)
-    legacy = directory / LEGACY_CONFIG
-    config = LEGACY_CONFIG if legacy.exists() or legacy.is_symlink() else 'mihomo.yaml'
-    return snapshot_digest(directory, config_name=LEGACY_CONFIG, config_path=config)
-
-
-def migrate_approved(folder):
-    """Rename an accepted snapshot and rebind its digest-bearing directory."""
-    folder = Path(folder)
-    try:
-        raw = read_input(folder, 'settled.json', os.geteuid())
-    except FileNotFoundError:
-        return
-    record = json.loads(raw)
-    if not isinstance(record, dict):
-        raise ValueError('invalid approved snapshot record')
-    identity = record.get('digest')
-    if not isinstance(identity, str) or not re.fullmatch('[a-f0-9]{64}', identity):
-        raise ValueError('invalid approved snapshot digest')
-    directory = folder / identity
-    if not directory.exists():
-        candidates = [child for child in folder.iterdir()
-                      if re.fullmatch('[a-f0-9]{64}', child.name) and child.is_dir()
-                      and not child.is_symlink()
-                      and ((child / 'mihomo.yaml').exists() or (child / LEGACY_CONFIG).exists())]
-        if len(candidates) != 1:
-            return
-        directory = candidates[0]
-    if directory.is_symlink() or not directory.is_dir():
-        raise ValueError('approved snapshot is not a directory')
-    legacy = directory / LEGACY_CONFIG
-    if (directory / 'mihomo.yaml').exists() and not (legacy.exists() or legacy.is_symlink()) \
-            and directory.name == identity:
-        return
-    # Only rebind a directory when its content matches the recorded legacy
-    # digest. A tampered accepted snapshot must remain invalid.
-    if legacy_snapshot_digest(directory) != identity:
-        return
-    source_name = LEGACY_CONFIG if legacy.exists() or legacy.is_symlink() else 'mihomo.yaml'
-    migrated = snapshot_digest(directory, config_path=source_name)
-    # Rename the digest-bearing directory first so an interrupted migration is
-    # still recognizable as the old identity on the next start.
-    if migrated != directory.name:
-        destination = folder / migrated
-        if destination.exists() or destination.is_symlink():
-            raise ValueError('approved snapshot destination exists')
-        directory.rename(destination)
-        directory = destination
-    migrate_config_name(directory)
-    if record.get('digest') != migrated:
-        atomic_record(folder / 'settled.json', dict(record, digest=migrated), mode=0o600)
-
-
-def migrate_snapshot_store(root):
-    """Complete the one-time snapshot rename for a source directory."""
-    root = Path(root)
-    generations = root / 'generations'
-    if generations.is_dir() and not generations.is_symlink():
-        for directory in generations.iterdir():
-            if not directory.is_dir() or directory.is_symlink():
-                continue
-            if (directory / LEGACY_CONFIG).exists() or (directory / LEGACY_CONFIG).is_symlink():
-                migrate_config_name(directory)
-    for folder in (root / 'approved', root / 'approved' / 'rules', root / 'approved' / 'proxy-only'):
-        if folder.is_dir() and not folder.is_symlink():
-            migrate_approved(folder)
 
 
 def clean_findings(findings):
@@ -542,9 +445,7 @@ def source_directory(settings, identity=None):
     else:
         if (root / 'selected').exists():
             raise ValueError('source selection')
-        if (root / 'registry-migrated').exists() or not (root / 'registry.json').exists():
-            raise NoSelectedSource('no selected source')
-        return root  # Existing single-source installations migrate on broker use.
+        raise NoSelectedSource('no selected source')
     if target.parent != root / 'sources' or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', target.name) or target.is_symlink():
         raise ValueError('source selection')
     if source_revocation(settings).get('source_id') == target.name:
@@ -734,9 +635,6 @@ def switch_snapshot(runtime, state, destination, digest):
     # one snapshot and can bind the next health observation to its digest.
     with (state / 'lock').open('a') as policy_lock:
         fcntl.flock(policy_lock, fcntl.LOCK_EX)
-        # Compatibility with the older, real-directory snapshot layout.
-        if effective.exists() and not effective.is_symlink():
-            effective.rename(runtime / 'snapshots' / ('legacy-' + str(time.time_ns())))
         link.replace(effective)
         atomic_authority(state / 'authorized-config', digest)
         atomic_authority(state / 'config-digest', digest)
@@ -802,7 +700,6 @@ def remember_settled(runtime, state, value, snapshot_at, settings=None):
 
 
 def persistent_source(settings):
-    migrate_snapshot_store(source_directory(settings))
     root = approved_root(settings)
     try:
         record = json.loads(read_input(root, 'settled.json', os.geteuid()))
@@ -857,7 +754,7 @@ def restore_persistent(settings, runtime, state, gid, validate):
     return value, stamp
 
 
-def settled_snapshot(runtime, state, current):
+def settled_snapshot(runtime, state):
     path = state / 'profile-refresh-settled.json'
     try:
         info = path.lstat()
@@ -870,15 +767,7 @@ def settled_snapshot(runtime, state, current):
     if info is not None and not record:
         raise ValueError('invalid settled authority')
     if not record:
-        # Migrate an already healthy, accepted deployment, not an unobserved
-        # first import or another candidate from the probation window.
-        previous = read_record(state / 'profile-refresh.json')
-        if previous.get('boot_id') == boot_id(state) and previous.get('result') == 'accepted' \
-                and previous.get('digest') == current and current:
-            remember_settled(runtime, state, current, previous['snapshot_at'])
-            record = read_record(path)
-        else:
-            return None, '', 0
+        return None, '', 0
     if record.get('boot_id') != boot_id(state):
         raise ValueError('settled authority belongs to a different boot')
     directory = checked_snapshot(runtime, record.get('digest'))
@@ -998,7 +887,6 @@ def registered_generation(root, directory):
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise ValueError('source generation permissions')
-    migrate_config_name(directory)
     raw = read_input(directory, 'source-manifest.json', os.geteuid())
     manifest = json.loads(raw)
     if not matches_registration(root, manifest):
@@ -1011,7 +899,7 @@ def registered_generation(root, directory):
 
 def source_input(settings):
     directory, manifest = current_generation(source_directory(settings))
-    if not matches_source_policy(settings, directory, manifest):
+    if not matches_source_policy(settings, manifest):
         raise RefreshError('snapshot mismatch')
     return dict(settings, gui_data=str(directory), desktop_uid=0), str(directory / 'mihomo.yaml')
 
@@ -1019,37 +907,14 @@ def source_input(settings):
 def prepared_source(settings, expected):
     inputs, config = source_input(settings)
     directory = Path(config).parent
-    manifest = read_record(directory / 'source-manifest.json')
     routing = routing_binding(settings)
-    if (manifest.get('policy') != validator_policy_digest(settings)
-            or routing.get('routing_requested') == 'proxy-only' and not routing.get('egress_requested')
+    if (routing.get('routing_requested') == 'proxy-only' and not routing.get('egress_requested')
             or snapshot_digest(directory) != expected):
         raise RefreshError('snapshot mismatch')
     return inputs, config
 
 
-def accepted_policy(settings, directory, manifest):
-    """Permit only a blocklist-location difference in an accepted policy."""
-    path = Path(os.environ.get('LF_MANAGED_PROXY_POLICY', settings['managed_policy']))
-    raw = path.read_bytes()
-    if manifest.get('policy') == hashlib.sha256(raw).hexdigest():
-        return True
-    policy = json.loads(raw)
-    targets = policy.get('lf-private-targets', {})
-    if targets.get('blocked-domains-file') != '/etc/netsec/dns-blocklist.txt':
-        return False
-    result = subprocess.run([settings['yq'], '-o=json',
-        '."lf-private-targets"."blocked-domains-file"', str(directory / 'mihomo.yaml')],
-        capture_output=True, text=True, check=True, timeout=2)
-    previous = json.loads(result.stdout)
-    if not isinstance(previous, str) or not re.fullmatch('/nix/store/[a-z0-9]{32}-dns-blocklist.txt', previous):
-        return False
-    targets['blocked-domains-file'] = previous
-    rebound = json.dumps(policy, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
-    return manifest.get('policy') == hashlib.sha256(rebound).hexdigest()
-
-
-def matches_source_policy(settings, directory, manifest):
+def matches_source_policy(settings, manifest):
     renderer = settings.get('renderer_settings')
     if renderer is not None and manifest.get('renderer_settings') != hashlib.sha256(
             json.dumps(renderer, sort_keys=True).encode()).hexdigest():
@@ -1057,17 +922,14 @@ def matches_source_policy(settings, directory, manifest):
     routing = routing_binding(settings)
     return ((not routing or manifest.get('routing', routing['routing_requested']) == routing['routing_requested'])
             and (not routing.get('egress_requested') or manifest.get('egress_id') == routing['egress_requested'])
-            and accepted_policy(settings, directory, manifest))
+            and manifest.get('policy') == validator_policy_digest(settings))
 
 
 def source_snapshot_current(settings, directory, selected=False):
     try:
         manifest = json.loads(read_input(directory, 'source-manifest.json', os.geteuid()))
-        if not selected and (Path(settings['source_root']) / 'sources').exists():
-            root = source_directory(settings, manifest.get('source_id'))
-        else:
-            root = source_directory(settings)
-        return matches_registration(root, manifest) and matches_source_policy(settings, directory, manifest)
+        root = source_directory(settings, None if selected else manifest.get('source_id'))
+        return matches_registration(root, manifest) and matches_source_policy(settings, manifest)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
@@ -1125,7 +987,6 @@ def restart_eligible(settings, directory, selected=False):
 def startup_input(settings):
     """Prefer an intact accepted source under the current managed policy."""
     source = source_directory(settings)
-    migrate_snapshot_store(source)
     try:
         approved = approved_root(settings, source)
         record = json.loads(read_input(approved, 'settled.json', 0))
@@ -1141,15 +1002,15 @@ def startup_input(settings):
     manifest = json.loads(read_input(directory, 'source-manifest.json', 0))
     if manifest.get('source_id') != json.loads(read_input(source, 'registry.json', 0))['id']:
         raise RefreshError('snapshot mismatch')
-    if not matches_registration(source, manifest) or not matches_source_policy(settings, directory, manifest):
+    if not matches_registration(source, manifest) or not matches_source_policy(settings, manifest):
         return source_input(settings)
     if settings.get('routing_state'):
         try:
-            current_dir, current = current_generation(source)
+            _, current = current_generation(source)
         except (OSError, ValueError):
             current = {}
         if (current.get('local_routing') and any(current.get(key) != manifest.get(key) for key in ('source_data', 'worker'))
-                and matches_source_policy(settings, current_dir, current)):
+                and matches_source_policy(settings, current)):
             return source_input(settings)
     return dict(settings, gui_data=str(directory), desktop_uid=0, _accepted_startup=True), str(directory / 'mihomo.yaml')
 
@@ -1255,7 +1116,7 @@ def stage_locked(settings, config, validate):
                 previous_digest = verify(effective, digest, auth)
                 previous = effective.resolve()
                 previous_at = read_record(state / 'profile-refresh.json').get('snapshot_at') or previous.stat().st_mtime
-        settled, settled_digest, settled_at = settled_snapshot(runtime, state, previous_digest)
+        settled, settled_digest, settled_at = settled_snapshot(runtime, state)
         if previous is None and settled is not None and not restart_eligible(settings, settled):
             settled, settled_digest, settled_at = None, '', 0
         candidate = None
@@ -1299,7 +1160,7 @@ def stage_locked(settings, config, validate):
                     return
                 if policy == 'strict':
                     audit(state, 'refused', policy, candidate_digest, previous_digest,
-                          snapshot_at=previous_at)
+                          reason='operator authorization required', snapshot_at=previous_at)
                     raise RefreshError('configuration changed; run mihomo-on to authorize it')
             if not authorized and policy == 'strict':
                 raise RefreshError('snapshot authorization is missing')

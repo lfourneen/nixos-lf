@@ -166,47 +166,11 @@ def pending_revocation(root):
 
 
 def select(root, path):
-    (path / 'review.json').unlink(missing_ok=True)
     temporary = root / '.selected'
     temporary.unlink(missing_ok=True)
     temporary.symlink_to(Path('sources') / path.name)
     temporary.replace(root / 'selected')
     sync_directory(root)
-
-
-def migrate(root):
-    """Copy the legacy single source before atomically selecting its new home."""
-    (root / 'sources').mkdir(mode=0o700, exist_ok=True)
-    migrated = root / 'registry-migrated'
-    if migrated.exists() or not (root / 'registry.json').exists():
-        return
-    if (root / 'selected').is_symlink():
-        atomic(migrated, b'1\n')
-        return
-    identity = json.loads(read_private(root / 'registry.json'))['id']
-    if not isinstance(identity, str) or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', identity):
-        raise ValueError('legacy source id')
-    destination = root / 'sources' / identity
-    if not destination.exists():
-        pending = Path(tempfile.mkdtemp(prefix='.migrate-', dir=root / 'sources'))
-        try:
-            for name in ('registry.json', 'generations', 'approval.json', 'status.json', 'approved'):
-                old = root / name
-                if old.is_dir() and not old.is_symlink():
-                    shutil.copytree(old, pending / name)
-                elif old.is_file() and not old.is_symlink():
-                    shutil.copy2(old, pending / name)
-            if (root / 'current').is_symlink():
-                old = (root / 'current').resolve(strict=True)
-                if old.parent != root / 'generations' or not re.fullmatch('[0-9a-f]{64}', old.name):
-                    raise ValueError('legacy generation')
-                (pending / 'current').symlink_to(Path('generations') / old.name)
-            pending.rename(destination)
-        finally:
-            if pending.exists():
-                shutil.rmtree(pending)
-    select(root, source_path(root, identity))
-    atomic(migrated, b'1\n')
 
 
 def register(root, data, expected, previous):
@@ -223,7 +187,7 @@ def register(root, data, expected, previous):
     atomic(path / 'registry.json', data)
     # A crash after registration cannot authorize the old download: stage also
     # binds its manifest to this exact registry revision.
-    for name in ('current', 'approval.json', 'review.json', 'status.json'):
+    for name in ('current', 'approval.json', 'status.json'):
         (path / name).unlink(missing_ok=True)
     if not (root / 'selected').is_symlink():
         select(root, path)
@@ -343,7 +307,6 @@ class CacheUnavailable(DefinitionError):
 
 def cached_generation(root, stage, stage_settings, *, apply=True):
     """Check the actual downloaded generation independently of the current symlink."""
-    stage.migrate_snapshot_store(root)
     try:
         status = json.loads(stage.read_input(root, 'status.json', 0))
     except FileNotFoundError:
@@ -364,8 +327,7 @@ def cached_generation(root, stage, stage_settings, *, apply=True):
     except (OSError, ValueError, TypeError, AttributeError):
         raise CacheUnavailable('damaged-cache') from None
     try:
-        if (manifest.get('local_routing') or manifest.get('policy') != stage.validator_policy_digest(stage_settings)
-                or not stage.matches_source_policy(stage_settings, directory, manifest)):
+        if manifest.get('local_routing') or not stage.matches_source_policy(stage_settings, manifest):
             raise CacheUnavailable('policy-mismatch')
         approved = stage.approved_root(stage_settings, root)
         accepted = stage.read_record(approved / 'settled.json').get('digest')
@@ -547,7 +509,6 @@ def local_source(settings, root, target):
     spec = importlib.util.spec_from_file_location('source_stage', stage_settings['snapshot_tool'])
     stage = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(stage)
-    stage.migrate_snapshot_store(root)
     worker_spec = importlib.util.spec_from_file_location('local_source_worker', settings['worker'])
     worker = importlib.util.module_from_spec(worker_spec)
     worker_spec.loader.exec_module(worker)
@@ -573,48 +534,22 @@ def local_source(settings, root, target):
         if manifest.get('revision') != revision:
             continue
         candidates.append((record['snapshot_at'], source, manifest))
-    chosen = max(candidates, key=lambda item: ('source_data' in item[2], item[0]), default=None)
-    if target == 'rules' and (chosen is None or 'source_data' not in chosen[2]):
-        try:
-            directory, manifest = stage.current_generation(root)
-        except (OSError, ValueError):
-            if chosen is None:
-                raise
-        else:
-            if chosen is None or 'source_data' in manifest:
-                chosen = (0, directory, manifest)
-    if chosen is None:
-        raise ValueError('proxy-only requires an accepted pinned local source')
-    _, source, old_manifest = chosen
-    if 'source_data' in old_manifest or (source / 'source-data.json').exists():
-        source_data = read_private(source / 'source-data.json', 32 * 1024 * 1024)
-        if old_manifest.get('source_data') != digest(source_data):
-            raise ValueError('source content baseline differs')
-        base = json.loads(source_data)
+    if candidates:
+        _, source, manifest = max(candidates, key=lambda item: item[0])
+    elif target == 'rules':
+        source, manifest = stage.current_generation(root)
     else:
-        # Recover original rules only when the injected prefix is unambiguous.
-        document = worker.load(read_private(source / 'mihomo.yaml', 32 * 1024 * 1024))
-        render = renderer_settings(settings)
-        if (document.get('lf-private-targets', {}).get('proxy-only') or render['remote_only_catchall']
-                or old_manifest.get('renderer_settings') != digest(json.dumps(render, sort_keys=True).encode())):
-            raise ValueError('original Rule data is unavailable')
-        base = {key: document[key] for key in ('proxies', 'proxy-groups', 'rules', 'hosts') if key in document}
-        base['proxy-groups'] = [group for group in base['proxy-groups'] if group.get('name') not in ('lf-remote', 'lf-dns')]
-        prefix = ['IN-NAME,lf-strict,lf-remote'] + ['DOMAIN,' + name + ',lf-remote' for name in settings['forced_domains']]
-        rules = base['rules']
-        if rules[:len(prefix)] != prefix or len(rules) <= len(prefix):
-            raise ValueError('unrecognized managed rule prefix')
-        target = rules[-1].split(',')[-1]
-        if rules[len(prefix)] in {'DOMAIN-SUFFIX,' + name + ',' + target for name in render['probe_domains']}:
-            raise ValueError('ambiguous probe rule prefix')
-        base['rules'] = rules[len(prefix):]
-        source_data = json.dumps(base, sort_keys=True, ensure_ascii=False).encode()
+        raise ValueError('proxy-only requires an accepted pinned local source')
+    source_data = read_private(source / 'source-data.json', 32 * 1024 * 1024)
+    if manifest.get('source_data') != digest(source_data):
+        raise ValueError('source content baseline differs')
+    base = json.loads(source_data)
     policy = json.loads(Path(settings['policy']).read_bytes())
     translation = worker.translation_prefixes(policy.get('lf-private-targets', {}).get('nat64-prefixes', ()))
     if not base.get('proxies') or any(not worker.public_address(address, translation)
             for node in base['proxies'] for address in [node.get('server'), *node.get('lf-node-alternates', [])]):
         raise ValueError('source requires pinned public endpoints')
-    return worker, base, source_data, source, old_manifest
+    return worker, base, source_data, source, manifest
 
 
 def render_local(settings, root, target, previous):
@@ -868,7 +803,6 @@ def revoke_source(settings, root, identity, expected, *, confirm=None):
     with (state / 'operator.lock').open('a') as operator, (root / 'source.lock').open('a') as source:
         acquire(operator)
         acquire(source)
-        migrate(root)
         with (state / 'authorization.lock').open('a') as authority:
             acquire(authority)
             if confirm is not None:
@@ -914,16 +848,6 @@ def revoke_locked(settings, root, manual, stage, stage_settings, authority, iden
     was_selected = requested_source(root) == path
     cancel_revoked_requests(state, manual, stage, identity, stop or was_selected)
     purge_revoked_snapshots(stage_settings, stage, identity, stop)
-    legacy = root / 'registry.json'
-    if legacy.exists() and json.loads(read_private(legacy))['id'] == identity:
-        for name in ('current', 'generations', 'approved', 'approval.json', 'review.json', 'status.json'):
-            old = root / name
-            if old.is_dir() and not old.is_symlink():
-                shutil.rmtree(old)
-            else:
-                old.unlink(missing_ok=True)
-        legacy.unlink()
-        sync_directory(root)
     if was_selected:
         # When a rejected selection fell back to another registered source,
         # keep that selection only if it still matches the active revision.
@@ -1075,6 +999,7 @@ def main():
     settings = json.loads(Path(args.settings).read_text())
     root = Path(settings['root'])
     state_root(root)
+    (root / 'sources').mkdir(mode=0o700, exist_ok=True)
     if args.action == 'revoke':
         try:
             outcome = revoke_source(settings, root, args.id, args.revision)
@@ -1094,15 +1019,14 @@ def main():
                 acquire(authorization)
                 try:
                     source = requested_source(root)
-                    if source is None and ((root / 'registry-migrated').exists() or not (root / 'registry.json').exists()):
+                    if source is None:
                         raise DefinitionError('no selected source')
-                    report = review.compare(settings, source or root, read_private)
+                    report = review.compare(settings, source, read_private)
                 except review.ReviewError as error:
                     print(str(error), file=sys.stderr)
                     raise SystemExit(1)
             print(json.dumps(report, ensure_ascii=False))
             return
-        migrate(root)
         if args.action == 'list':
             print(json.dumps(list_sources(settings, root)))
             return
