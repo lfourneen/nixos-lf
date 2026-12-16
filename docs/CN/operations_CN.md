@@ -271,15 +271,6 @@ users.users.guestnet = {
 
 Wi-Fi profile 显式设的克隆 MAC 优先于 `my.hardening.wifi.clonedMacAddress`（默认 `stable-ssid` 同 SSID 保同 MAC，`permanent` 用硬件地址，`preserve` 保持当前地址）；需要协同变更时声明 `my.hardening.wifi.identities`，用 `network-identity plan UUID` 检查，关自动连接并断开后再 `apply` 或 `restore`（完整步骤、有线策略和 DHCP 状态准备见[链路身份](identity_CN.md)）。
 
-## VirtualBox
-
-VirtualBox 使用原生驱动和界面，可与 QEMU/KVM、libvirt 共存——激活后重新登录即可取得 `vboxusers` 组权限。虚拟机网卡接到 **仅主机网络（Host-only Adapter）** 选 `vboxnet0` 并用 DHCP（如果 VirtualBox 网络管理器给 `vboxnet0` 开了内置 DHCP，关掉它用系统的）。访客以 `192.168.56.1` 作网关和受管 DNS：公网 IPv4 在 **A** 直连、健康 **B** 经 TPROXY、**C** 阻断，私网和宿主服务按 `guestNetworks.vboxnet0` 受限访客策略开放（接其他虚拟网卡会改变联网路径）。
-
-```sh
-systemctl status vboxnet0.service vboxnet-dnsmasq.service
-VBoxManage list hostonlyifs
-```
-
 ## Hermes 容器
 
 [`system/programs/hermes/`](../../system/programs/hermes) 集中放着 agent 配置、技能、邮件 CLI 和容器后端。后端在专用账户 user manager 里跑 `hermes-docker.service`，通过 `hermes-containers.socket`/`.service` 向 Hermes 暴露固定 Unix 字节流，私有 runtime 和数据目录保持独立权限。

@@ -271,15 +271,6 @@ Replace the placeholder addresses above. Built-in bridge sources/gateways come f
 
 Wi-Fi profiles with an explicit cloned MAC override `my.hardening.wifi.clonedMacAddress` (which otherwise defaults to `stable-ssid`, keeping the same MAC per SSID; `permanent` uses hardware MAC, `preserve` keeps the current one). For coordinated changes, declare `my.hardening.wifi.identities`, run `network-identity plan UUID`, disable autoconnect, and disconnect before `apply` or `restore` (see [Link identity](identity.md) for full steps, wired policy, and DHCP state setup).
 
-## VirtualBox
-
-VirtualBox uses its native driver and GUI alongside QEMU/KVM and libvirt—log out and back in after activating to join `vboxusers`. Attach the VM's NIC to **Host-only Adapter** on `vboxnet0` using DHCP (if VirtualBox's Network Manager has its own DHCP server enabled on `vboxnet0`, disable it so the system DHCP service handles leases). Guests get `192.168.56.1` as gateway and managed DNS: public IPv4 goes direct in **A**, through TPROXY in healthy **B**, and is blocked in **C**, while `guestNetworks.vboxnet0` governs private targets and host services (attaching another adapter changes the VM's network paths).
-
-```sh
-systemctl status vboxnet0.service vboxnet-dnsmasq.service
-VBoxManage list hostonlyifs
-```
-
 ## Hermes containers
 
 [`system/programs/hermes/`](../system/programs/hermes) holds the agent config, skills, mail CLI, and container backend. The backend runs `hermes-docker.service` in the dedicated account's user manager, while `hermes-containers.socket`/`.service` expose a fixed Unix stream to Hermes with the account's private runtime and data directories isolated.
