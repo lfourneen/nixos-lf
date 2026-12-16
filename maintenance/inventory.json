@@ -84,7 +84,7 @@
       "pins": [],
       "flake": {
         "input": "llm-agents",
-        "rev": "92ed3c3ffc6ce4331415c5167b7f84068b9a4d46"
+        "rev": "da59f9f2f26b09a224e76350bf0bfa191878ce4e"
       }
     },
     {
@@ -739,5 +739,5 @@
       "network_ref": "browser-isolation"
     }
   ],
-  "lock_graph_sha256": "7aea998d3931f6c40efb05bf77ef5b61da9d3799aba6905301e9c93f9638e3cf"
+  "lock_graph_sha256": "b0d287cbf3de67712cd333627550e54b36131e3805101517c27868fdca59d961"
 }
