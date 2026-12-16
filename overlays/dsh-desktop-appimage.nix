@@ -2,7 +2,7 @@
 
 let
   pname = "dsh-desktop";
-  version = "2.0.27";
+  version = "2.0.28";
 
   # Upstream publishes a type-2 AppImage for Linux. The AppDir keeps the
   # Electron tree at its root (AppRun + dsh-desktop-next + resources) and adds
@@ -11,7 +11,7 @@ let
   # child process must read) beside it in resources/app.asar.unpacked.
   src = pkgs.fetchurl {
     url = "https://github.com/anywhere-labs/dsh-desktop/releases/download/v${version}-next/DSH-NEXT-${version}-next-x86_64.AppImage";
-    hash = "sha256-/a9l8tBIz7ajUSSxLIOMMKpacpH1coz1nrIg/wyZh1Y=";
+    hash = "sha256-DRd0g4/dawlZJIXQ2vT1yYzjIPwnxUyPBqPsFvw4HJY=";
   };
 
   # Single unpack, reused as the runtime tree plus the desktop entry and icons.
