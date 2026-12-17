@@ -6,7 +6,6 @@ import contextlib
 import gzip
 import hashlib
 import http.client
-import ipaddress
 import json
 import logging
 import os
@@ -19,6 +18,9 @@ import subprocess
 import sys
 import time
 from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from phones import identities
 
 ROOT = Path("/dev/shm")
 DOMAIN = "matrix.test"
@@ -210,6 +212,26 @@ def isolated(args):
     sys.stdout.write(json.dumps(data))
 
 
+def phone_devices(status, names):
+    suffix = "." + status["CurrentTailnet"]["MagicDNSSuffix"] + "."
+    peers = [p for p in status["Peer"].values() if p["OS"] == "android"
+             and not p.get("Expired") and not p.get("Tags")
+             and p["UserID"] == status["Self"]["UserID"] and p["DNSName"].endswith(suffix)]
+    if names:
+        selected = []
+        for name in names:
+            matches = [p for p in peers if p["DNSName"] == name + suffix]
+            check(len(matches) == 1, "phone must match a unique personal Android device")
+            selected.extend(matches)
+    else:
+        check(len(peers) == 1, "specify --phone for each authorized Android device")
+        selected = peers
+    devices = [{"login": status["User"][str(p["UserID"])]["LoginName"], "addresses": p["TailscaleIPs"]}
+               for p in selected]
+    identities({"devices": devices})
+    return devices
+
+
 def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.umask(0o077)
@@ -217,6 +239,7 @@ def main():
     parser.add_argument("--conduit", required=True)
     parser.add_argument("--owner", default="lfour")
     parser.add_argument("--create", action="store_true")
+    parser.add_argument("--phone", action="append", help="short MagicDNS name to authorize, repeat per device")
     parser.add_argument("--network", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.network is not None:
@@ -232,12 +255,7 @@ def main():
         host = status["Self"]["DNSName"].rstrip(".")
         check(host in (status["CertDomains"] or []) and status["CurrentTailnet"]["MagicDNSEnabled"],
               "HTTPS or MagicDNS unavailable")
-        peers = [p for p in status["Peer"].values() if p["OS"] == "android"
-                 and p["UserID"] == status["Self"]["UserID"] and p["DNSName"].endswith(
-                     "." + status["CurrentTailnet"]["MagicDNSSuffix"] + ".")]
-        check(len(peers) == 1, "select exactly one Android device")
-        policy = {"host": host, "login": status["User"][str(peers[0]["UserID"])]["LoginName"],
-                  "addresses": [str(ipaddress.ip_address(ip)) for ip in peers[0]["TailscaleIPs"]]}
+        policy = {"host": host, "devices": phone_devices(status, args.phone)}
     child = subprocess.run(["unshare", "--user", "--map-root-user", "--net", "--mount",
                             "--propagation", "private", "--", sys.executable, "-IB", __file__,
                             "--network", str(os.stat("/proc/self/ns/net").st_ino),

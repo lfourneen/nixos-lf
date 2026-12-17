@@ -131,7 +131,8 @@ async def run(data, binary, config):
             assert r.status == 403
         async with ClientSession(connector=UnixConnector(path=str(ROOT / "test.sock"))) as phone:
             path = "http://localhost" + bootstrap.API
-            headers = {"X-Forwarded-For": policy["addresses"][0], "Tailscale-User-Login": policy["login"],
+            official, embedded = policy["devices"]
+            headers = {"X-Forwarded-For": official["addresses"][0], "Tailscale-User-Login": official["login"],
                        "X-Forwarded-Host": policy["host"], "X-Forwarded-Proto": "https"}
             async with phone.get(path + "login") as r:
                 assert r.status == 403
@@ -141,6 +142,14 @@ async def run(data, binary, config):
                 assert r.status == 200
                 login = await r.json()
             headers["Authorization"] = "Bearer " + login["access_token"]
+            # Keep the same Element session when Android switches VPN clients.
+            for ip, expected in (("100.64.1.9", 403), (embedded["addresses"][0], 200),
+                                 (official["addresses"][0], 200)):
+                headers["X-Forwarded-For"] = ip
+                async with phone.get(path + "account/whoami", headers=headers) as r:
+                    assert r.status == expected
+                    if expected == 200:
+                        assert (await r.json())["user_id"] == policy["owner"]
             await profile(phone, headers, client, endpoint, policy, data["matrix_access_token"])
             async with phone.get(path + "joined_rooms", headers=headers) as r:
                 assert (await r.json())["joined_rooms"] == [policy["room"]]
@@ -225,8 +234,10 @@ def main():
     key = Key.generate()
     key.id = "test/with+slash"
     with patch.object(Key, "generate", return_value=key):
-        data = bootstrap.provision(sys.argv[1], "owner", {
-            "login": "test@example.test", "addresses": ["100.64.1.2"]})
+        data = bootstrap.provision(sys.argv[1], "owner", {"devices": [
+            {"login": "test@example.test", "addresses": ["100.64.1.2"]},
+            {"login": "test@example.test", "addresses": ["100.64.1.3"]},
+        ]})
     (ROOT / "db").rename(ROOT / "original")
     for key, directory, db in (("matrix_conduit_seed", "db", "conduit.db"),
                                ("matrix_crypto_seed", "profile", ".hermes/platforms/matrix/store/crypto.db")):

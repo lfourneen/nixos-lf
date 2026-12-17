@@ -55,7 +55,7 @@ Conduit 将昵称和处理后的头像副本保存在 `/persist/var/lib/matrix-c
 
 1. 在 [Tailscale DNS](https://login.tailscale.com/admin/dns) 启用 MagicDNS 和 HTTPS。签发证书会将完整机器域名写入[公开证书透明度日志](https://tailscale.com/docs/how-to/set-up-https-certificates)。选定不敏感的机器名后保持稳定，Matrix 身份与这个名字绑定。确认 `tailscale serve status` 及 `tailscale funnel status` 均无原有配置。已占用时先审查，不要执行 `reset`。
 2. 在管理控制台用 [grants](https://tailscale.com/docs/reference/syntax/grants) 仅允许指定手机的 Tailscale IPv4、IPv6 访问工作站的 TCP 443。检查已有的全放行规则，授权会累加。保留其他必要服务各自的访问规则。这里依赖 Serve 提供用户身份，不要把手机改为没有用户身份的标签节点。禁止 Funnel，不开放宿主公网 443 或 6167。
-3. `system/secrets/matrix-secrets.yaml` 由 SOPS 加密。已有初始数据时跳过创建。仅为全新的独立部署，用部署用户、当前 Hermes Python 环境和锁定的 Conduit 执行 [bootstrap.py](../../system/programs/hermes/matrix/bootstrap.py)。脚本要求 B、HTTPS 和同账号唯一一台 Android 手机。先不带 `--create` 测试，再用 `--create` 生成密文。它会拒绝覆盖已有文件。初始化只在断网的私有命名空间和临时内存盘上进行，先建立独立管理员，再创建普通用户和 bot。
+3. `system/secrets/matrix-secrets.yaml` 由 SOPS 加密。已有初始数据时跳过创建。仅为全新的独立部署，用部署用户、当前 Hermes Python 环境和锁定的 Conduit 执行 [bootstrap.py](../../system/programs/hermes/matrix/bootstrap.py)。先不带 `--create` 测试，再在 B 和 HTTPS 可用时用 `--create` 生成密文。若同账号有多台 Android 设备，每台要授权的设备各传一次 `--phone <MagicDNS 短名>`。省略时必须只有一个符合条件的设备。脚本拒绝覆盖已有文件。初始化只在断网的私有命名空间和临时内存盘上进行，先建立独立管理员，再创建普通用户和 bot。
 4. 在仓库运行 `nixos-rebuild build --flake .#lfour --max-jobs 1 --cores 2`。检查构建结果，按[正常部署流程](operations_CN.md)确认并切换系统。**首次切换后**确认 `proxy-control status` 显示 B 且已就绪，再运行以下命令。初始化只接受空的状态目录，日后重启或升级不要重跑。
 
 ```sh
@@ -64,6 +64,12 @@ sudo systemctl start matrix-mode-gate.service
 ```
 
 若仅一项初始化失败，确认对应的数据库目录尚未创建或仍为空，再单独启动对应服务。不要清空已有数据库来消除报错。路径监视器负责模式变化，每 30 秒还有一次复核。
+
+## 同一部手机切换 VPN
+
+使用电脑热点时，可以只开官方 Tailscale。离开热点后，可以只开 FlClash 规则模式，把电脑域名和双栈地址的 TCP 443 交给[内置 Tailscale 出站](https://wiki.metacubex.one/config/proxies/tailscale/)。在当前订阅的「扩展 → 扩展脚本」绑定脚本，保留已登录的状态目录。两种客户端各有一个设备身份，共用原有的 Element X 会话。切换网络无需重新注册或修改服务器。
+
+已有部署用 SOPS 编辑 `matrix_policy`。将登录名和完整地址列表按设备分别放进 `devices` 数组，每项包含 `login` 和 `addresses`。保留其余字段。旧版顶层 `login`、`addresses` 仍可单独使用，不能与 `devices` 并存。切换系统后确认 `matrix-ingress` 已重新加载凭据。`matrix-doctor` 按策略顺序报告每台设备。只要其中一个未过期的身份在网络映射中完整匹配，协调在线且 B 授权有效，就可用 `matrix-on` 恢复入口。`matrix-off` 同时关闭两条路径。Moonlight 的[串流端口](operations_CN.md#远程桌面)单独授权。
 
 ## 手机配对与检查
 
@@ -94,7 +100,7 @@ tailscale status --json | jq '[.Self, (.Peer[] | select(.OS=="android"))] | map(
 
 - **电脑。** 在本机终端按 [Key expiry](https://tailscale.com/docs/features/access-control/key-expiry) 执行 `sudo tailscale up --force-reauth` 并完成登录。这会中断远程连接，不要在仅靠 Tailscale 的会话里执行。若客户端要求保留现有参数，核对原有配置再继续，勿用 `--reset`。
 - **手机。** 在 Tailscale App 重新认证原账号，再连 VPN。逐台处理，每次都确认 `KeyExpiry` 更新、域名和地址未变、版本查询恢复。保留设备过期策略。设备过期只需恢复 Tailscale 身份，不要重新初始化 Matrix 或生成新的 bot 密钥。
-- **换机或丢失。** 先撤销旧设备的 Tailscale 权限和 Element 会话。核对新设备的登录身份、IPv4 和 IPv6，更新管理控制台的 grants，并用 SOPS 修改 `matrix_policy` 中的 `login` 和 `addresses`。保留其余字段。构建、确认、切换后重新启动 `matrix-ingress` 并让门禁复核，验证旧设备失效。切勿只改 `matrix_domain` 来迁移服务器。
+- **换机或丢失。** 先撤销旧手机上每个 Tailscale 节点的权限和旧 Element 会话。核对新设备的登录身份、IPv4 和 IPv6，更新 grants 和 SOPS 中 `matrix_policy.devices` 对应的条目。保留其余字段。构建、确认、切换后重新启动 `matrix-ingress` 并让门禁复核，验证旧设备失效。切勿只改 `matrix_domain` 来迁移服务器。
 - **证书。** [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) 管理 HTTPS 证书。证书告警时检查系统时钟、MagicDNS、HTTPS 和域名，勿手动复制私钥或关闭证书校验。
 
 ## 备份与恢复

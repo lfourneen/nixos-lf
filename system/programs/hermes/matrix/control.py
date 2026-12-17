@@ -8,7 +8,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from gate import PHONE, REMOTE, allowed, phone_epoch
+from gate import PHONE, REMOTE, allowed, phone_epoch, unique
+from phones import matched_phones
 from serve import SOCKET
 
 
@@ -29,14 +30,8 @@ def coordinated(status):
                 and (status.get("Self") or {}).get("Online") is True)
 
 
-def matched_phone(status, policy):
-    peers = (status.get("Peer") or {}).values()
-    users = status.get("User") or {}
-    matches = [peer for peer in peers
-               if not peer.get("Expired")
-               and users.get(str(peer.get("UserID")), {}).get("LoginName") == policy["login"]
-               and set(peer.get("TailscaleIPs") or []) == set(policy["addresses"])]
-    return matches[0] if len(matches) == 1 else None
+def read_policy(path):
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
 
 
 def routes(config, host):
@@ -60,12 +55,14 @@ def report(systemctl, tailscale, policy):
         print("Tailscale warnings", len(status.get("Health") or []))
     if policy is None:
         return
-    phone = matched_phone(status or {}, policy)
-    if phone:
-        print("Matched phone", "online" if phone.get("Online") else "offline",
-              "active" if phone.get("Active") else "idle")
-    else:
-        print("Phone identity and addresses unconfirmed")
+    phones = matched_phones(status or {}, policy)
+    for index, phone in enumerate(phones, 1):
+        position = f"({index}/{len(phones)})"
+        if phone:
+            print("Matched phone", "online" if phone.get("Online") else "offline",
+                  "active" if phone.get("Active") else "idle", position)
+        else:
+            print("Phone identity and addresses unconfirmed", position)
     config = snapshot(tailscale, "serve")
     if config is None:
         print("HTTPS and Funnel unknown")
@@ -83,7 +80,7 @@ def change(systemctl, tailscale, policy_path, enable):
         fcntl.flock(lock, fcntl.LOCK_EX)
         if enable:
             status = snapshot(tailscale)
-            if not coordinated(status) or not matched_phone(status, json.loads(policy_path.read_bytes())):
+            if not coordinated(status) or not any(matched_phones(status, read_policy(policy_path))):
                 sys.exit("Check coordination and the configured phone with matrix-doctor.")
             if not allowed():
                 sys.exit("A valid mode B lease is required.")
@@ -117,7 +114,7 @@ def main():
     if action in ("on", "off"):
         change(systemctl, tailscale, Path(path), action == "on")
     else:
-        report(systemctl, tailscale, json.loads(Path(path).read_bytes()) if action == "doctor" else None)
+        report(systemctl, tailscale, read_policy(Path(path)) if action == "doctor" else None)
 
 
 if __name__ == "__main__":

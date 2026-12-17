@@ -83,6 +83,10 @@ Sunshine 登录后默认关闭。在桌面的 Brush 终端运行 `sunshine-on`�
 
 首次配对时，启动 Sunshine 后在电脑本机打开 `https://localhost:47990` 设置凭据。手机和电脑登录同一获准 tailnet，在 Moonlight 里手动填入电脑的 Tailscale IP，再到本机管理界面批准配对 PIN。默认 `trustedLanCidrs` 为空，无法通过物理 LAN 地址串流。
 
+手机使用 FlClash 时，在当前订阅的规则里只把电脑的域名和双栈地址对应的 TCP 47984、47989、48010 和 UDP 47998、47999、48000、48002、48010 交给启用了 `udp: true` 的 Tailscale 出站。拒绝其余端口的规则排在串流和 [Matrix HTTPS](hermes-matrix_CN.md#同一部手机切换-vpn) 规则之后。不要转发管理端口 47990。
+
+如果已确认 PIN 但 Moonlight 反复要求配对，先检查 Sunshine 日志。出现 `Client certificate identity is not enabled` 时检查是否停用了客户端或重复保存了同一证书。确认设备后只撤销该客户端的旧配对，再配对一次。若鼠标卡在外屏最左侧，用 `wlr-randr` 检查屏幕位置。[双屏配置](../../home/config/noctalia/umbriel.nix)将左侧外屏放在 (0, 0)，内屏紧接在右侧。调整后重新连接串流。
+
 管理界面只接本机客户端、关闭 UPnP，串流走 [options.nix](../../system/config/network/options.nix) 里明写的 tailnet TCP/UDP 端口列表（清空某协议列表就关掉该协议全部入站，删掉端口会切断对端已有连接而不影响其他服务和主动出站），手机到电脑的 grants 另在 Tailscale 后台配。**A** 和健康 **B** 允许远控，**C** 会立刻切断会话（包括既有 UDP 流和已解密 tailnet 入站），需要直连就在本机跑 `mihomo-off`。
 
 [sunshine.nix](../../system/programs/sunshine.nix) 选了 CUDA 构建变体，`https://cache.nixos-cuda.org` 提供与 lock 匹配的缓存（可用 `nix build --max-jobs 0 --no-link .#nixosConfigurations.lfour.config.services.sunshine.package` 验证缓存命中而不本地编译）。凭据和配对状态留在用户的 Sunshine 目录，Desktop 入口和服务设置由 Nix 声明，部署后在图形会话里检查硬件捕获/编码和手机串流：

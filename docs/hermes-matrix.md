@@ -55,7 +55,7 @@ Conduit stores the name and processed picture in `/persist/var/lib/matrix-condui
 
 1. Enable MagicDNS and HTTPS at [Tailscale DNS](https://login.tailscale.com/admin/dns). A certificate publishes the full machine name in [certificate transparency logs](https://tailscale.com/docs/how-to/set-up-https-certificates). Choose a non-sensitive name and keep it stable. Matrix IDs bind to it. Check `tailscale serve status` and `tailscale funnel status` for existing configurations. Resolve conflicts manually without resetting other services.
 2. Use [grants](https://tailscale.com/docs/reference/syntax/grants) to limit workstation TCP 443 to the phone's Tailscale IPv4 and IPv6 addresses. Remove overlapping broad permissions after accounting for other services. Grants add together. Keep the phone user-owned so Serve can supply its login identity. Keep Funnel off and do not open public ports 443 or 6167.
-3. Preserve the encrypted `system/secrets/matrix-secrets.yaml`. Only on a fresh deployment, run [bootstrap.py](../system/programs/hermes/matrix/bootstrap.py) with the installed Hermes Python environment and the pinned Conduit executable. It requires B for creation, HTTPS and a single same-account Android device. Test without `--create` first. Adding `--create` creates a new encrypted file and refuses to overwrite one. The isolated provisioner creates a separate first administrator, then an ordinary owner and bot, using only loopback and a private memory filesystem.
+3. Preserve the encrypted `system/secrets/matrix-secrets.yaml`. Only on a fresh deployment, run [bootstrap.py](../system/programs/hermes/matrix/bootstrap.py) with the installed Hermes Python environment and the pinned Conduit executable. Test without `--create` first. Use `--create` with B and HTTPS available. If the same account has multiple Android devices, pass `--phone <short MagicDNS name>` once per device to authorize. Omitting this option requires exactly one eligible device. The script refuses to overwrite an existing file. The isolated provisioner creates a separate first administrator, then an ordinary owner and bot, using only loopback and a private memory filesystem.
 4. Run `nixos-rebuild build --flake .#lfour --max-jobs 1 --cores 2`. Review the result before using the [normal deployment procedure](operations.md). After the first approved switch, check `proxy-control status` for ready B. Run these commands once with an unused Conduit directory and no existing Matrix device directory.
 
 ```sh
@@ -64,6 +64,12 @@ sudo systemctl start matrix-mode-gate.service
 ```
 
 If only one seed fails, check which directory is still empty and retry only that unit. Preserve any nonempty database for recovery. A path watch handles mode changes and a timer reconciles every 30 seconds.
+
+## Switching VPN clients on one phone
+
+On the computer's hotspot, run the official Tailscale app alone. Away from the hotspot, FlClash can handle the phone's VPN in rule mode. Route TCP 443 for the computer's name and both addresses through its [Tailscale outbound](https://wiki.metacubex.one/en/config/proxies/tailscale/). Select the extension script on the active subscription and keep the existing state directory. Each client has its own device identity. Switching between them preserves the Element X session and requires no changes on the server.
+
+For an existing deployment, edit `matrix_policy` with SOPS. Put each device's `login` and complete `addresses` list in a separate object in the `devices` array. Preserve the other fields. The legacy top-level `login` and `addresses` still work alone. Combining them with `devices` is invalid. After switching, confirm that `matrix-ingress` reloaded its credentials. Run `matrix-doctor` to check each device in policy order. With a valid B lease and online coordination, `matrix-on` requires at least one exact, unexpired device match in the network map. Turning access off with `matrix-off` closes both paths. Grant [Moonlight streaming ports](operations.md#remote-desktop) separately.
 
 ## Pairing and checks
 
@@ -94,7 +100,7 @@ tailscale status --json | jq '[.Self, (.Peer[] | select(.OS=="android"))] | map(
 
 - **Workstation.** From its physical console use `sudo tailscale up --force-reauth` and follow the [key expiry guide](https://tailscale.com/docs/features/access-control/key-expiry). Connectivity may drop. Avoid running this over your only remote connection. If current settings must be restated, preserve them and avoid `--reset`.
 - **Phone.** Reauthenticate the same account in the app and reconnect the VPN. Handle one device at a time. Recheck expiry, addresses, DNS name and the versions endpoint. Retain device expiry. Renewing a Tailscale device does not require recreating Matrix credentials.
-- **Replacement or lost phone.** Revoke the old device and Element session first. Verify the replacement login and both addresses. Update grants and the SOPS `matrix_policy` fields `login` and `addresses`, preserving other fields. Build and review before switching. Restart `matrix-ingress` and reconcile the gate. Check that the old device is denied. Changing `matrix_domain` alone cannot migrate a homeserver.
+- **Replacement or lost phone.** Revoke every Tailscale node on the old phone and its Element session first. Verify the replacement login and both addresses. Update grants and the corresponding entries in `matrix_policy.devices` with SOPS, preserving other fields. Build and review before switching. Restart `matrix-ingress` and reconcile the gate. Check that the old device is denied. Changing `matrix_domain` alone cannot migrate a homeserver.
 - **TLS.** [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) manages its certificates. Check time, MagicDNS, HTTPS and the hostname before troubleshooting Element. Do not export the TLS key or disable verification.
 
 ## Backup and recovery

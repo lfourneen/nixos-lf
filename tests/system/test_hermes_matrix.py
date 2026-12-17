@@ -14,8 +14,10 @@ from multidict import CIMultiDict
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "system/programs/hermes/matrix"))
 import bot_profile
+import bootstrap
 import gate
 import ingress
+import phones
 import serve
 import seed
 
@@ -125,22 +127,87 @@ class PolicyTests(unittest.TestCase):
                   bot="@bot:example.test", room="!private:example.test", addresses=["100.64.1.2", "fd7a::1"],
                   token_hash=hashlib.sha256(os.urandom(32)).hexdigest())
 
+    def source(self, headers, policy=None):
+        policy = self.policy if policy is None else policy
+        return ingress.tail_peer(headers, policy["host"], phones.identities(policy))
+
     def test_source(self):
         headers = CIMultiDict({"Tailscale-User-Login": self.policy["login"], "X-Forwarded-Proto": "https",
                                "X-Forwarded-Host": self.policy["host"], "X-Forwarded-For": "100.64.1.2"})
-        self.assertTrue(ingress.tail_peer(headers, self.policy))
+        self.assertTrue(self.source(headers))
         headers["X-Forwarded-For"] = "fd7a::1"
-        self.assertTrue(ingress.tail_peer(headers, self.policy))
+        self.assertTrue(self.source(headers))
         for name, value in (("X-Forwarded-For", "100.64.1.3"), ("X-Forwarded-For", "127.0.0.1"),
                             ("X-Forwarded-For", "100.64.1.2,100.64.1.3"), ("X-Forwarded-Proto", "http"),
                             ("Tailscale-Funnel-Request", "?1"), ("Tailscale-User-Login", "other@example.test"),
                             ("X-Forwarded-Host", "elsewhere.test")):
             bad = headers.copy()
             bad[name] = value
-            self.assertFalse(ingress.tail_peer(bad, self.policy))
+            self.assertFalse(self.source(bad))
         headers.add("X-Forwarded-For", "100.64.1.2")
-        self.assertFalse(ingress.tail_peer(headers, self.policy))
-        self.assertFalse(ingress.tail_peer(CIMultiDict(), self.policy))
+        self.assertFalse(self.source(headers))
+        self.assertFalse(self.source(CIMultiDict()))
+
+    def test_each_login_stays_bound_to_its_own_device(self):
+        devices = [dict(login="one", addresses=["100.64.1.2", "fd7a::2"]),
+                   dict(login="two", addresses=["100.64.1.3", "fd7a::3"])]
+        policy = dict(host="matrix.test", devices=devices)
+        headers = CIMultiDict({"X-Forwarded-Proto": "https", "X-Forwarded-Host": "matrix.test:443"})
+        for login in ("one", "two", "unknown"):
+            headers["Tailscale-User-Login"] = login
+            for device in devices:
+                for ip in device["addresses"]:
+                    headers["X-Forwarded-For"] = ip
+                    self.assertEqual(self.source(headers, policy), login == device["login"])
+        headers["Tailscale-User-Login"] = "two"
+        headers["X-Forwarded-For"] = "fd7a:0::3"
+        self.assertTrue(self.source(headers, policy))
+        for field in list(headers):
+            bad = headers.copy()
+            del bad[field]
+            self.assertFalse(self.source(bad, policy))
+            bad.add(field, headers[field])
+            bad.add(field, headers[field])
+            self.assertFalse(self.source(bad, policy))
+        headers["Tailscale-Funnel-Request"] = "1"
+        self.assertFalse(self.source(headers, policy))
+
+    def test_invalid_phone_policy(self):
+        entry = dict(login="one", addresses=["100.64.1.2", "fd7a::2"])
+        for policy in ({}, dict(devices=[]), dict(devices=[entry], login="old"),
+                       dict(devices=None, **entry), dict(devices=[None]),
+                       dict(devices=[entry, dict(login="other", addresses=["fd7a:0::2"])]),
+                       dict(entry, login=""), dict(entry, addresses=[]), dict(entry, addresses="100.64.1.2"),
+                       dict(entry, addresses=["100.64.0.0/10"]), dict(entry, addresses=["fd7a::2%eth0"]),
+                       dict(entry, addresses=["100.64.1.2", "100.64.1.3"])):
+            with self.assertRaises(ValueError):
+                phones.identities(policy)
+
+    def test_explicit_phone_selection_and_network_map(self):
+        def peer(n, name):
+            return dict(OS="android", DNSName=name + ".example.test.", UserID=1,
+                        TailscaleIPs=[f"100.64.1.{n}", f"fd7a::{n}"], Online=n == 3)
+
+        one, two, stale = peer(2, "phone"), peer(3, "vpn-1"), peer(4, "vpn")
+        status = dict(Self=dict(UserID=1), User={"1": dict(LoginName="one")},
+                      CurrentTailnet=dict(MagicDNSSuffix="example.test"),
+                      Peer=dict(one=one, two=two, stale=stale))
+        for names in (None, ["missing"]):
+            with self.assertRaises(RuntimeError):
+                bootstrap.phone_devices(status, names)
+        policy = dict(devices=bootstrap.phone_devices(status, ["phone", "vpn-1"]))
+        self.assertEqual(phones.matched_phones(status, policy), [one, two])
+        status["Peer"].pop("one")
+        self.assertEqual(phones.matched_phones(status, policy), [None, two])
+        for change in (dict(Expired=True), dict(Tags=["tag:server"]), dict(UserID=22),
+                       dict(TailscaleIPs=["100.64.1.3"]), dict(TailscaleIPs=["100.64.1.3", "fd7a::2"])):
+            status["Peer"]["two"] = dict(two, **change)
+            self.assertEqual(phones.matched_phones(status, policy), [None, None])
+        status["Peer"] = dict(one=one, duplicate=one)
+        self.assertEqual(phones.matched_phones(status, policy), [None, None])
+        status["Peer"] = dict(one=one)
+        self.assertEqual(bootstrap.phone_devices(status, None), policy["devices"][:1])
+        self.assertEqual(phones.matched_phones(status, policy), [one, None])
 
     def test_serve_does_not_replace_config(self):
         host = self.policy["host"]

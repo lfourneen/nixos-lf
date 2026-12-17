@@ -17,6 +17,7 @@ let
     mkdir "$out"
     cp ${./ingress.py} "$out/ingress.py"
     cp ${./gate.py} "$out/gate.py"
+    cp ${./phones.py} "$out/phones.py"
     cp ${./serve.py} "$out/serve.py"
     cp ${./control.py} "$out/control.py"
     cp ${./bot_profile.py} "$out/bot_profile.py"

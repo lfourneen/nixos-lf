@@ -14,7 +14,8 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from yarl import URL
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from gate import allowed, phone_epoch
+from gate import allowed, phone_epoch, unique
+from phones import identities
 
 BACKEND = "http://127.0.0.1:6167"
 TAIL = "/run/matrix-ingress/tail.sock"
@@ -24,18 +25,19 @@ MEDIA_LIMIT = 20 * 1024 * 1024
 NAME_LIMIT = 32
 
 
-def tail_peer(headers, policy):
+def tail_peer(headers, host, devices):
     # Only tailscaled (root) can reach the Unix socket. Serve overwrites the
     # source address and strips impersonated Tailscale identity headers.
     try:
         def one(name):
             value, = headers.getall(name)
             return value
+        login = one("Tailscale-User-Login")
+        source = ipaddress.ip_address(one("X-Forwarded-For"))
         return ("Tailscale-Funnel-Request" not in headers
                 and one("X-Forwarded-Proto") == "https"
-                and one("X-Forwarded-Host").lower() in (policy["host"], policy["host"] + ":443")
-                and one("Tailscale-User-Login") == policy["login"]
-                and str(ipaddress.ip_address(one("X-Forwarded-For"))) in policy["addresses"])
+                and one("X-Forwarded-Host").lower() in (host, host + ":443")
+                and any(login == owner and source in ips for owner, ips in devices))
     except (KeyError, ValueError, TypeError):
         return False
 
@@ -196,10 +198,12 @@ async def check_redaction(client, policy, headers, event_id):
 
 
 def application(policy, local, client, authorize=allowed, *, profile=False):
+    devices = identities(policy) if not local else ()
+
     async def forward(req):
         if not authorize():
             raise web.HTTPServiceUnavailable()
-        if not local and not tail_peer(req.headers, policy):
+        if not local and not tail_peer(req.headers, policy["host"], devices):
             raise web.HTTPForbidden()
         if req.path == "/.well-known/matrix/client" and req.method == "GET" and not local:
             return web.json_response({"m.homeserver": {"base_url": "https://" + policy["host"]}})
@@ -290,7 +294,8 @@ def application(policy, local, client, authorize=allowed, *, profile=False):
 async def serve():
     if not allowed() or os.environ.get("LISTEN_PID") != str(os.getpid()) or os.environ.get("LISTEN_FDS") != "1":
         raise SystemExit(1)
-    policy = json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"]) / "policy").read_bytes())
+    policy = json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"]) / "policy").read_bytes(),
+                        object_pairs_hook=unique)
     sock = socket.socket(fileno=3)
     if sock.getsockname() != ("127.0.0.1", 6167):
         raise SystemExit(1)

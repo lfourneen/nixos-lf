@@ -102,6 +102,15 @@ let
         policy = json.loads((p/"policy").read_text())
         policy["addresses"] = ["100.64.1.3", "fd7a::3"]
         (p/"policy").write_text(json.dumps(policy))
+    elif mode == "two-phones":
+        policy = json.loads((p/"policy").read_text())
+        login = policy.pop("login")
+        policy["devices"] = [
+            {"login": login, "addresses": policy.pop("addresses")},
+            {"login": login, "addresses": ["100.64.1.4", "fd7a::4"]},
+        ]
+        (p/"policy").write_text(json.dumps(policy))
+        (p/"dual").touch()
     elif mode == "missing":
         (p/"state.json").unlink(missing_ok=True)
     else:
@@ -121,7 +130,11 @@ let
         phone=2
         if [ -e /run/proxy-mode/offline ]; then online=false; fi
         if [ -e /run/proxy-mode/revoked ]; then phone=3; fi
-        echo '{"BackendState":"Running","Self":{"DNSName":"matrix.test.","Online":'"$online"'},"CurrentTailnet":{"MagicDNSEnabled":true},"CertDomains":["matrix.test"],"User":{"1":{"LoginName":"owner@example.test"}},"Peer":{"key":{"UserID":1,"Online":true,"Active":true,"TailscaleIPs":["100.64.1.'"$phone"'","fd7a::'"$phone"'"]}}}'
+        peers='{"key":{"UserID":1,"Online":true,"Active":true,"TailscaleIPs":["100.64.1.'"$phone"'","fd7a::'"$phone"'"]}}'
+        if [ -e /run/proxy-mode/dual ]; then
+          peers='{"app":{"UserID":1,"Online":false,"Active":false,"TailscaleIPs":["100.64.1.3","fd7a::3"]},"vpn":{"UserID":1,"Online":true,"Active":true,"TailscaleIPs":["100.64.1.4","fd7a::4"]}}'
+        fi
+        echo '{"BackendState":"Running","Self":{"DNSName":"matrix.test.","Online":'"$online"'},"CurrentTailnet":{"MagicDNSEnabled":true},"CertDomains":["matrix.test"],"User":{"1":{"LoginName":"owner@example.test"}},"Peer":'"$peers"'}'
         ;;
       "serve status --json"|"funnel status --json")
         if [ -e /run/matrix-serve/serving ]; then
@@ -325,6 +338,32 @@ pkgs.testers.runNixOSTest {
         for addr in ("100.64.1.3", "fd7a::3"):
             machine.wait_until_succeeds(tail + f"-H 'X-Forwarded-For: {addr}'")
         event("new phone accepted over IPv4 and IPv6, old phone denied")
+    with subtest("Two authorized phone clients share one local access switch"):
+        mode("blocked")
+        closed()
+        mode("two-phones")
+        mode("proxy")
+        opened()
+        info = machine.succeed("hermes-matrix doctor")
+        assert "Matched phone offline idle (1/2)" in info and "Matched phone online active (2/2)" in info, info
+        assert "owner@" not in info and "100.64" not in info and "fd7a" not in info
+        sources = ("100.64.1.3", "fd7a::3", "100.64.1.4", "fd7a::4")
+        for addr in sources:
+            machine.succeed(tail + f"-H 'X-Forwarded-For: {addr}'")
+        machine.fail(tail + "-H 'X-Forwarded-For: 100.64.1.2'")
+        for n in (3, 4):
+            machine.succeed(f"${pkgs.python3}/bin/python3 ${./matrix-phone-connection.py} {n} >/tmp/result{n} 2>&1 &")
+            machine.wait_until_succeeds(f"test -e /tmp/connected{n}")
+        machine.succeed("hermes-matrix off")
+        for n in (3, 4):
+            machine.wait_until_succeeds(f"test -e /tmp/disconnected{n}", timeout=4)
+        for addr in sources:
+            machine.fail(tail + f"-H 'X-Forwarded-For: {addr}'")
+        machine.succeed("hermes-matrix on")
+        opened()
+        for addr in sources:
+            machine.wait_until_succeeds(tail + f"-H 'X-Forwarded-For: {addr}'")
+        machine.fail(tail + "-H 'X-Forwarded-For: 100.64.1.2'")
     assert machine.succeed("systemctl show -p MainPID --value hermes-backend") == dashboard
   '';
 }

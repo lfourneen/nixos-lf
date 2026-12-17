@@ -63,8 +63,9 @@ let
       };
     };
     output = {
-      HDMI-A-1 = { mode = "1920x1080@99.999001"; position = [ (-1920) 0 ]; scale = 1; };
-      eDP-1 = { mode = "1920x1080@144.001007"; position = [ 0 0 ]; scale = 1; };
+      # Sunshine clamps horizontal pointer input on a display left of x = 0.
+      HDMI-A-1 = { mode = "1920x1080@99.999001"; position = [ 0 0 ]; scale = 1; };
+      eDP-1 = { mode = "1920x1080@144.001007"; position = [ 1920 0 ]; scale = 1; };
     };
     layout = {
       mode = "scrolling";
