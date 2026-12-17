@@ -1,4 +1,9 @@
-{ pkgs, ... }:
+{ config, lib, pkgs, ... }:
+
+let
+  desktopUser = config.my.machine.desktopUser;
+  hermesUser = config.services.hermes-agent.user;
+in
 
 {
   # Profiling (with sysprof)
@@ -50,7 +55,13 @@
     extraPackages = ps: [ ps.comfyui-manager ];
     extraArgs = [ "--enable-manager" ];
   };
-  systemd.services.comfyui.serviceConfig.Slice = "untrusted.slice";
+
+  # Group traverse only; StateDirectoryMode is re-applied on every start.
+  users.groups.comfyui.members = [ desktopUser hermesUser ];
+  systemd.services.comfyui.serviceConfig = {
+    Slice = "untrusted.slice";
+    StateDirectoryMode = lib.mkForce "0710";
+  };
 
   # Firmware Updates
   services.fwupd.enable = true;

@@ -714,6 +714,10 @@ let
       assert c.systemd.services.hermes-agent.serviceConfig.Slice == "hermes.slice";
       assert c.systemd.services.hermes-backend.serviceConfig.Slice == "hermes.slice";
       assert c.systemd.services.hermes-containers.serviceConfig.Slice == "hermes.slice";
+      assert c.services.comfyui.enable;
+      assert c.systemd.services.comfyui.serviceConfig.StateDirectoryMode == "0710";
+      assert pkgs.lib.sort builtins.lessThan c.users.groups.comfyui.members
+        == pkgs.lib.sort builtins.lessThan [ desktopUser c.services.hermes-agent.user ];
       assert c.systemd.services."hermes-time@".serviceConfig.Slice == "untrusted.slice";
       assert c.systemd.services."hermes-time@".serviceConfig.RestrictAddressFamilies == [ "AF_UNIX" ];
       assert c.users.groups.hermes-time-clients.members == [ c.services.hermes-agent.user ];
