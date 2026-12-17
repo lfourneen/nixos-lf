@@ -594,13 +594,14 @@ def pin_candidate(state, digest, health=False):
                   dict(digest=digest, at=time.time(), ttl=PIN_TTL, health=health))
 
 
-def pinned(state, digest):
+def pinned(state, digest, *, prune=True):
     path = state / 'profile-refresh-pin.json'
     pin = read_record(path)
     if pin.get('digest') == digest and pin.get('ttl') == PIN_TTL \
             and isinstance(pin.get('at'), (int, float)) and 0 <= time.time() - pin['at'] < PIN_TTL:
         return True
-    path.unlink(missing_ok=True)
+    if prune:
+        path.unlink(missing_ok=True)
     return False
 
 
@@ -865,6 +866,14 @@ def source_lock(settings, blocking=True):
             yield True
     else:
         yield True
+
+
+@contextmanager
+def activation_lock(settings):
+    """Serialize core restarts without blocking an explicit direct-mode off."""
+    with (Path(settings['state']) / 'source-activation.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def matches_registration(root, manifest):
@@ -1284,45 +1293,58 @@ def verify_refresh(settings, restart=None):
     """Settle or roll back one boot-scoped transaction, under operator + auth locks."""
     runtime, state = Path(settings['runtime']), Path(settings['state'])
     pending_path = state / 'profile-refresh-verifying.json'
-    with (state / 'operator.lock').open('a') as operator:
-        fcntl.flock(operator, fcntl.LOCK_EX)
-        # Never hold the operator lock waiting for a network fetch: off must
-        # remain available. The next timer round retries a busy source store.
-        with source_lock(settings, blocking=False) as acquired:
-            if not acquired:
-                return
-            with (state / 'authorization.lock').open('a') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+    recovery = state / 'profile-refresh-restart.json'
+    with activation_lock(settings):
+        with (state / 'operator.lock').open('a') as operator:
+            fcntl.flock(operator, fcntl.LOCK_EX)
+            # Never hold the operator lock waiting for a network fetch: off must
+            # remain available. The next timer round retries a busy source store.
+            with source_lock(settings, blocking=False) as acquired:
+                if not acquired:
+                    return
+                with (state / 'authorization.lock').open('a') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    if source_revocation(settings).get('protect'):
+                        return
+                    complete_commit(runtime, state, settings)
+                    record = read_record(pending_path)
+                    if recovery.exists():
+                        record = None
+                    elif not record or record.get('boot_id') != boot_id(state):
+                        return
+                    if record and time.monotonic() - record['monotonic_seconds'] < 60 and not early_health_failure(settings, record):
+                        return
+                    if (state / 'intent').read_text().strip() != 'proxy':
+                        clear_refresh(state, runtime, settings=settings)
+                        return
+                    if not record:
+                        # The authority restore committed, but a previous restart was
+                        # interrupted or failed. Retain this marker until recovery.
+                        recovery_record = read_record(recovery)
+                        if recovery_record.get('boot_id') != boot_id(state):
+                            raise ValueError('invalid core recovery record')
+                        if verify(runtime / 'effective', state / 'config-digest', state / 'authorized-config') != recovery_record.get('digest'):
+                            raise ValueError('core recovery authority changed')
+                    else:
+                        verify_pending_refresh(settings, record)
+                        if not recovery.exists():
+                            return
+                # Keep the selected source stable across rollback. Off owns
+                # cleanup if it takes over after we release the control locks.
+                fcntl.flock(operator, fcntl.LOCK_UN)
+                if (state / 'intent').read_text().strip() != 'proxy':
+                    return
                 if source_revocation(settings).get('protect'):
                     return
-                complete_commit(runtime, state, settings)
-                recovery = state / 'profile-refresh-restart.json'
-                record = read_record(pending_path)
-                if recovery.exists():
-                    record = None
-                elif not record or record.get('boot_id') != boot_id(state):
-                    return
-                if record and time.monotonic() - record['monotonic_seconds'] < 60 and not early_health_failure(settings, record):
-                    return
-                if (state / 'intent').read_text().strip() != 'proxy':
-                    clear_refresh(state, runtime, settings=settings)
-                    return
-                if not record:
-                    # The authority restore committed, but a previous restart was
-                    # interrupted or failed. Retain this marker until recovery.
-                    recovery_record = read_record(recovery)
-                    if recovery_record.get('boot_id') != boot_id(state):
-                        raise ValueError('invalid core recovery record')
-                    if verify(runtime / 'effective', state / 'config-digest', state / 'authorized-config') != recovery_record.get('digest'):
-                        raise ValueError('core recovery authority changed')
-                else:
-                    verify_pending_refresh(settings, record)
-                    if not recovery.exists():
+                try:
+                    if restart is None:
+                        restart_core(settings)
+                    else:
+                        restart()
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    if (state / 'intent').read_text().strip() != 'proxy':
                         return
-        if restart is None:
-            restart_core(settings)
-        else:
-            restart()
+                    raise
         with (state / 'authorization.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             recovery.unlink(missing_ok=True)

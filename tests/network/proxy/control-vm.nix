@@ -780,6 +780,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl freeze dns-upstream.service; systemctl kill --kill-whom=main --signal=STOP unbound.service")
         try:
             machine.succeed("timeout 20 proxy-control off | grep -F 'Mode A active' && grep -qx direct /run/proxy-mode/status")
+            machine.fail("ip route show 198.18.0.0/16 | grep -q .")
             machine.fail("proxy-control status direct --check")
             machine.succeed(direct_http)
             direct_version = machine.succeed("jq -r .policy_version /run/proxy-mode/state.json")

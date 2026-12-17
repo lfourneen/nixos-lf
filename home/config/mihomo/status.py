@@ -36,7 +36,8 @@ CACHE_RESULTS = {'eligible': 'Compatible download available', 'no-download': 'No
                  'already-accepted': 'Download is already the accepted snapshot',
                  'registration-changed': 'Source registration or selection changed',
                  'policy-mismatch': 'Download does not match the routing policy',
-                 'damaged-cache': 'Cached download is missing or damaged'}
+                 'damaged-cache': 'Cached download is missing or damaged',
+                 'rejected-cache': 'Cached download was rejected by validation or health'}
 SESSION_RESULTS = {'ok': 'Session established', 'node-auth': 'Authentication rejected',
                    'session-unavailable': 'DoH endpoints unreachable', 'unmeasured': 'Session not sampled'}
 PHASES = {'prepare-policy': 'Certificate or subscription policy rejected', 'prepare-profile': 'Desktop profile missing or invalid',

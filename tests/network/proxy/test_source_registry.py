@@ -403,6 +403,21 @@ class RegistryTests(unittest.TestCase):
         with patch.object(stage_tool, 'read_input', side_effect=lambda directory, name, _: read_input(directory, name, os.geteuid())):
             self.assertEqual(b.cached_generation(source, stage_tool, settings, apply=False), expected)
             self.assertEqual((source / 'current').resolve(), local)
+            pin_state = self.root / 'pin-state'
+            pin_state.mkdir()
+            settings['state'] = str(pin_state)
+            stage_tool.pin_candidate(pin_state, 'b' * 64, health=True)
+            pin = pin_state / 'profile-refresh-pin.json'
+            original = pin.read_bytes()
+            self.assertEqual(b.cached_generation(source, stage_tool, settings, apply=False), expected)
+            self.assertEqual(pin.read_bytes(), original)
+            for health in (True, False):
+                stage_tool.pin_candidate(pin_state, expected, health=health)
+                for apply in (True, False):
+                    with self.assertRaisesRegex(ValueError, 'rejected by validation or health'):
+                        b.cached_generation(source, stage_tool, settings, apply=apply)
+                    self.assertEqual((source / 'current').resolve(), local)
+            (pin_state / 'profile-refresh-pin.json').unlink()
             self.assertEqual(b.cached_generation(source, stage_tool, settings), expected)
             self.assertEqual((source / 'current').resolve(), downloaded)
             b.select_generation(source, local)

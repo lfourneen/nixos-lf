@@ -40,7 +40,7 @@ FETCH_REASONS = frozenset(('dns lookup failed', 'certificate rejected', 'tls fai
     'http rejected', 'encoding unsupported', 'redirect refused', 'destination refused',
     'response limit', 'yaml invalid', 'configuration unsupported', 'node resolution failed', 'worker failure',
     'selected egress unavailable', 'network protection active', 'waiting for healthy proxy', 'waiting for stable proxy'))
-CACHE_RESULTS = ('eligible', 'no-download', 'already-accepted', 'registration-changed', 'policy-mismatch', 'damaged-cache')
+CACHE_RESULTS = ('eligible', 'no-download', 'already-accepted', 'registration-changed', 'policy-mismatch', 'damaged-cache', 'rejected-cache')
 AUDIT_CATEGORIES = frozenset((
     'yaml_structure', 'private_server', 'certificate', 'empty_nodes', 'group_reference',
     'hosts_override', 'provider_change', 'rule_provider_change', 'sensitive_route',

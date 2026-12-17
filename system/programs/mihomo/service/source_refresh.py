@@ -429,62 +429,70 @@ def restart_source(settings, stage, validate=None, activate=None, expected=None,
         decision = check_candidate(settings, stage, validate, serving=serving if compare_names else None)
         if decision is None:
             return 'busy'
-    with (state / 'operator.lock').open('a') as operator:
-        if lock_operator is None:
-            fcntl.flock(operator, fcntl.LOCK_EX)
-        else:
-            lock_operator(operator)
-        # A competing network fetch must not hold up mihomo-off behind this lock.
-        with stage.source_lock(settings, blocking=False) as acquired:
-            if not acquired:
-                return 'busy'
-            with (state / 'authorization.lock').open('a') as authorization:
-                fcntl.flock(authorization, fcntl.LOCK_EX)
-                status = selection_status(settings, stage, expected, request)
-                if status:
-                    return status
-                if serving_runtime(settings, stage) != serving:
+    with stage.activation_lock(settings):
+        with (state / 'operator.lock').open('a') as operator:
+            if lock_operator is None:
+                fcntl.flock(operator, fcntl.LOCK_EX)
+            else:
+                lock_operator(operator)
+            # A competing network fetch must not hold up mihomo-off behind this lock.
+            with stage.source_lock(settings, blocking=False) as acquired:
+                if not acquired:
                     return 'busy'
-                if decision is not None:
-                    if decision['binding'] is not None:
-                        try:
-                            unchanged = source_binding(settings, stage)[3] == decision['binding']
-                        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-                            unchanged = False
-                        if not unchanged:
-                            return 'source changed during validation'
-                    finalize_candidate(settings, stage, decision)
-                    current = serving['digest']
-                    if (decision['accepted'] and decision['names_only']
-                            and fresh_probe(settings, stage, serving)):
-                        # The candidate remains downloaded. Only a real activation
-                        # can change the settled snapshot, authority or visible names.
-                        return 'names-deferred'
-                    equivalent = decision['accepted'] and (decision['digest'] == current or (
-                        decision['equivalent'] and current == decision['binding']['baseline']))
-                    if equivalent:
-                        previous = stage.read_record(state / 'profile-refresh.json')
-                        if previous.get('digest') != current or previous.get('result') != 'accepted':
-                            stage.audit(state, 'accepted', settings.get('refresh_policy', 'strict'),
-                                current, current, snapshot_at=previous.get('snapshot_at', 0),
-                                findings=decision['findings'])
-                        return 'accepted'
-                    if (decision['accepted'] and not equivalent
-                            and settings.get('refresh_policy', 'strict') == 'strict'):
-                        decision.update(accepted=False, reason='operator authorization required')
-                    if not decision['accepted']:
-                        previous = stage.read_record(state / 'profile-refresh.json')
-                        if decision['digest'] and not stage.pinned(state, decision['digest']):
-                            stage.pin_candidate(state, decision['digest'])
-                        stage.audit(state, 'fallback' if settings.get('refresh_policy') == 'auto' else 'refused',
-                            settings.get('refresh_policy', 'strict'),
-                            decision['digest'], current, decision['reason'],
-                            previous.get('snapshot_at', 0), decision['findings'])
-                        return 'decided'
-            # No precheck grants import authority. The managed unit revalidates and
-            # reaudits the same source under SH, then health accepts or rolls back.
-            activate()
-            return 'verifying'
+                with (state / 'authorization.lock').open('a') as authorization:
+                    fcntl.flock(authorization, fcntl.LOCK_EX)
+                    status = selection_status(settings, stage, expected, request)
+                    if status:
+                        return status
+                    if serving_runtime(settings, stage) != serving:
+                        return 'busy'
+                    if decision is not None:
+                        if decision['binding'] is not None:
+                            try:
+                                unchanged = source_binding(settings, stage)[3] == decision['binding']
+                            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                                unchanged = False
+                            if not unchanged:
+                                return 'source changed during validation'
+                        finalize_candidate(settings, stage, decision)
+                        current = serving['digest']
+                        if (decision['accepted'] and decision['names_only']
+                                and fresh_probe(settings, stage, serving)):
+                            # The candidate remains downloaded. Only a real activation
+                            # can change the settled snapshot, authority or visible names.
+                            return 'names-deferred'
+                        equivalent = decision['accepted'] and (decision['digest'] == current or (
+                            decision['equivalent'] and current == decision['binding']['baseline']))
+                        if equivalent:
+                            previous = stage.read_record(state / 'profile-refresh.json')
+                            if previous.get('digest') != current or previous.get('result') != 'accepted':
+                                stage.audit(state, 'accepted', settings.get('refresh_policy', 'strict'),
+                                    current, current, snapshot_at=previous.get('snapshot_at', 0),
+                                    findings=decision['findings'])
+                            return 'accepted'
+                        if (decision['accepted'] and not equivalent
+                                and settings.get('refresh_policy', 'strict') == 'strict'):
+                            decision.update(accepted=False, reason='operator authorization required')
+                        if not decision['accepted']:
+                            previous = stage.read_record(state / 'profile-refresh.json')
+                            if decision['digest'] and not stage.pinned(state, decision['digest']):
+                                stage.pin_candidate(state, decision['digest'])
+                            stage.audit(state, 'fallback' if settings.get('refresh_policy') == 'auto' else 'refused',
+                                settings.get('refresh_policy', 'strict'),
+                                decision['digest'], current, decision['reason'],
+                                previous.get('snapshot_at', 0), decision['findings'])
+                            return 'decided'
+                # Keep the same source read lock through the unit's revalidation.
+                # Release both control locks so off can interrupt a slow restart.
+                fcntl.flock(operator, fcntl.LOCK_UN)
+                if (state / 'intent').read_text().strip() != 'proxy':
+                    return 'proxy intent changed'
+                if stage.source_revocation(settings).get('protect'):
+                    return 'source revocation is in progress'
+                activate()
+                if (state / 'intent').read_text().strip() != 'proxy':
+                    return 'proxy intent changed'
+        return 'verifying'
 
 
 def verify_selection(settings, stage, candidate, initial_mode, lock_operator):

@@ -238,10 +238,10 @@ in
     };
 
     # Keep network policy capabilities outside the download/parser service.
-    # The caller holds operator.lock and waits for this fixed C transaction
-    # before it can stop the currently authorized core.
+    # Activation releases operator.lock before this C transaction. Check
+    # intent under the policy lock so an intervening off takes precedence.
     systemd.services.mihomo-source-guard =
-      sourceGuardService "Revoke B before activating a checked source" "--request-proxy";
+      sourceGuardService "Revoke B before activating a checked source" "--activate-proxy";
     systemd.services.mihomo-source-revoke =
       sourceGuardService "Revoke B and the active snapshot authority" "--revoke-source";
 

@@ -1,5 +1,6 @@
 """Source precheck and recovery regressions with real immutable snapshots."""
 import copy
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import importlib.util
@@ -725,6 +726,35 @@ class SourceRefreshTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 refresh.restart_source(self.settings, stage, self.validate)
             restart.assert_not_called()
+
+    def test_source_cannot_be_replaced_between_final_check_and_activation(self):
+        source_lock = stage.source_lock
+        finalized = Mock(wraps=refresh.finalize_candidate)
+
+        @contextmanager
+        def competing_selection(*args, **kwargs):
+            with source_lock(*args, **kwargs) as acquired:
+                yield acquired
+            if finalized.called and not self.activate.called:
+                with (self.store / 'source.lock').open('a') as writer:
+                    fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self.fail('source selection unlocked before activation')
+
+        with patch.object(stage, 'source_lock', competing_selection), \
+                patch.object(refresh, 'finalize_candidate', finalized):
+            self.run_refresh()
+        finalized.assert_called_once()
+        self.activate.assert_called_once()
+
+    def test_activation_releases_operator_locks_and_honors_direct_intent(self):
+        def activate():
+            for name in ('operator.lock', 'authorization.lock'):
+                with (self.state / name).open('a') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            (self.state / 'intent').write_text('direct')
+        result = refresh.restart_source(self.settings, stage, self.validate, activate)
+        self.assertEqual(result, 'proxy intent changed')
+        self.assert_unchanged()
 
 
 class SourceRoutingTests(unittest.TestCase):

@@ -1802,6 +1802,27 @@ class CoreRoutesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'incomplete IPv4 host routing observation'):
                 network.host_route_snapshot(settings, 4, addresses=True)
 
+    def test_fake_ip_route_only_tracks_the_managed_proxy_routing_lifecycle(self):
+        network = self.network
+        settings = dict(self.settings, tun=True, fake='198.18.0.0/16')
+        fake = '198.18.0.0/16'
+        owned = {'dst': fake, 'gateway': settings['core4'], 'dev': settings['interface'], 'flags': []}
+        path = (fake, 'via', settings['core4'], 'dev', settings['interface'], 'proto')
+        install = ('route', 'add', *path, network.ROUTE_PROTOCOL)
+        remove = ('route', 'del', *path, '3')
+        self.assertEqual(network.fake_route_plan(settings, True, [], []), [install])
+        self.assertEqual(network.fake_route_plan(settings, True, [], [owned]), [])
+        self.assertEqual(network.fake_route_plan(settings, False, [settings], [owned]), [remove])
+        tagged = dict(owned, protocol=int(network.ROUTE_PROTOCOL), table=254, type=1)
+        self.assertEqual(network.fake_route_plan(settings, True, [], [tagged]), [])
+        self.assertEqual(network.fake_route_plan(settings, False, [settings], [tagged]),
+                         [('route', 'del', *path, network.ROUTE_PROTOCOL)])
+        for foreign in (dict(owned, dev='wlo1'), dict(owned, protocol=4), dict(owned, metric=90)):
+            with self.subTest(foreign=foreign):
+                with self.assertRaisesRegex(ValueError, 'foreign route for fake-IP pool'):
+                    network.fake_route_plan(settings, True, [], [foreign])
+                self.assertEqual(network.fake_route_plan(settings, False, [settings], [foreign]), [])
+
     def test_wireguard_cleanup_skips_a_foreign_only_collision(self):
         tunnel = module('ip_tunnel')
         policy = dict(device='lf-wg-unit-fixture', priority=4900, table=763, uplinks=['ens1'],
@@ -2798,6 +2819,34 @@ sync_pass
 [ "$requests" = 1 ]
 '''
             self.run_shell(script, directory)
+
+    def test_desktop_on_uses_the_same_startup_recovery_as_on(self):
+        branch = re.search(r'elif \[ "\$1" = on \] \|\| \[ "\$1" = desktop-on \]; then\n(.*?)\n          else\n', SOURCE, re.S)
+        self.assertIsNotNone(branch)
+        self.assertIn('explicit_start=1', branch.group(1))
+        self.assertNotIn('if [ "$1" = on ]', branch.group(1))
+
+    def test_activate_proxy_refuses_direct_intent(self):
+        branch = re.search(r'^      --request-proxy\|--request-direct[^\n]*\)\n(.*?)^        ;;', SOURCE, re.M | re.S)
+        self.assertIsNotNone(branch)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            body = branch.group(1).replace('/run/proxy-mode', str(directory)).replace("''${", "${")
+            body = re.sub(r"\$\{lib\.optionalString config\.my\.proxy\.runtimeRouting ''\n.*?^\s*''\}",
+                          '', body, flags=re.M | re.S)
+            (directory / 'intent').write_text('direct\n')
+            template = '''
+set -e
+INTENT=%(intent)r
+atomic_write() { printf '%%s\\n' "$2" > "$1"; }
+read_intent() { cat "$INTENT"; }
+set -- --activate-proxy
+'''
+            script = self.setup_shell(directory) + template % {'intent': str(directory / 'intent')} + body
+            result = subprocess.run(["bash", "-c", script], cwd=directory, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((directory / 'intent').read_text().strip(), 'direct')
+            self.assertEqual((directory / 'status').read_text().strip(), 'proxy')
 
     def test_internal_proxy_intent_guard_never_enqueues_an_update(self):
         branch = re.search(r'^      --request-proxy\|--request-direct[^\n]*\)\n(.*?)^        ;;', SOURCE, re.M | re.S)

@@ -498,7 +498,12 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(self.record()['result'], 'verifying')
         (self.state / 'health.json').write_text(json.dumps(health))
         restarted = []
-        stage.verify_refresh(self.settings, restart=lambda: restarted.append(self.verify()))
+        def restart():
+            for name in ('operator.lock', 'authorization.lock'):
+                with (self.state / name).open('a') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            restarted.append(self.verify())
+        stage.verify_refresh(self.settings, restart=restart)
         self.assertEqual(restarted, [old])
         self.assertEqual((self.record()['result'], self.record()['reason']), ('rolled_back', 'obs'))
         self.assertTrue(self.record('profile-refresh-pin.json')['health'])

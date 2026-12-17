@@ -296,6 +296,7 @@ CACHE_REFUSALS = {
     'registration-changed': 'source revision revoked or selection changed',
     'policy-mismatch': 'cached download does not match the active routing policy',
     'damaged-cache': 'cached download is missing or damaged',
+    'rejected-cache': 'cached download was rejected by validation or health',
 }
 
 
@@ -326,6 +327,10 @@ def cached_generation(root, stage, stage_settings, *, apply=True):
         raise CacheUnavailable('registration-changed') from None
     except (OSError, ValueError, TypeError, AttributeError):
         raise CacheUnavailable('damaged-cache') from None
+    state = stage_settings.get('state') if isinstance(stage_settings, dict) else None
+    # Inspecting a different download must not lift an existing rejection.
+    if state and stage.pinned(Path(state), expected, prune=False):
+        raise CacheUnavailable('rejected-cache')
     try:
         if manifest.get('local_routing') or not stage.matches_source_policy(stage_settings, manifest):
             raise CacheUnavailable('policy-mismatch')

@@ -555,8 +555,6 @@ def setup(s, policy):
         run(s, 'ip', '-n', namespace, 'rule', 'add', 'pref', '100', 'fwmark', '0x233', 'lookup', '100')
         run(s, 'ip', '-n', namespace, 'route', 'add', 'local', 'default', 'dev', 'lo', 'table', '100')
     routes(s, False)
-    if s['tun']:
-        run(s, 'ip', 'route', 'replace', s['fake'], 'via', s['core4'], 'dev', device)
 
 
 def rule_specs(policy):
@@ -665,6 +663,46 @@ def route_plan(family, current, previous, rule_rows, route_rows, rpdb):
     return commands
 
 
+def fake_route_plan(s, enabled, previous, observations):
+    """Keep the fake-IP host route on the managed veth only while proxy routing is on."""
+    fake = s.get('fake')
+    if not fake:
+        return []
+    interface, gateway = s['interface'], s['core4']
+    destination = str(ipaddress.ip_network(fake, strict=False))
+
+    def owned(row):
+        # Previous generations used the implicit boot protocol, which ip
+        # usually omits. Only adopt that original unicast route at metric 0.
+        return (row.get('dev') == interface and row.get('gateway') == gateway
+                and 'type' not in row and 'metric' not in row
+                and row.get('protocol', '3') in ('3', 'boot', ROUTE_PROTOCOL))
+
+    old_destinations = {destination}
+    for policy in previous:
+        value = policy.get('fake')
+        if value and policy.get('interface') == interface and policy.get('core4') == gateway:
+            old_destinations.add(str(ipaddress.ip_network(value, strict=False)))
+    rows = [route_identity(row, 4) for row in observations
+            if str(row.get('table', 'main')) in ('main', '254')]
+    commands = []
+    for dst in sorted(old_destinations):
+        matches = [row for row in rows if row['dst'] == dst]
+        if enabled and dst == destination:
+            foreign = [row for row in matches if not owned(row)]
+            if foreign:
+                raise ValueError(f"IPv4 foreign route for fake-IP pool: {foreign[0]}")
+            if not matches:
+                commands.append(('route', 'add', dst, 'via', gateway, 'dev', interface, 'proto', ROUTE_PROTOCOL))
+        else:
+            for row in matches:
+                if owned(row):
+                    commands.append(('route', 'del', dst, 'via', gateway, 'dev', interface,
+                                     'proto', row.get('protocol', '3')))
+                    break
+    return commands
+
+
 def routes(s, enabled):
     with ROUTES_LOCK.open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -701,11 +739,13 @@ def reconcile_routes(s, enabled):
         raise ValueError('managed core veth is absent')
     record = {key: s[key] for key in ('rule', 'table', 'interface', 'core4', 'core6', 'ipv6',
                                      'coreMark', 'tailscaleMark', 'bypassUids', 'routeExclude')}
+    if s.get('fake'):
+        record['fake'] = s['fake']
     try:
         previous = json.loads(ROUTES_OWNER.read_text())
     except FileNotFoundError:
         previous = []
-    if not enabled and not previous:
+    if not enabled and not previous and not s.get('fake'):
         return
 
     families = (4, 6) if s['ipv6'] or any(policy['ipv6'] for policy in previous) else (4,)
@@ -723,6 +763,8 @@ def reconcile_routes(s, enabled):
                                    [rpdb.normalize(rule) for rule in rules],
                                    [route for route in routes if str(route.get('table', 'main')) in tables],
                                    rpdb)
+        if family == 4:
+            plans[family].extend(fake_route_plan(s, enabled, previous, routes))
 
     if enabled and record not in previous:
         # Record ownership before the first write so interruption can be

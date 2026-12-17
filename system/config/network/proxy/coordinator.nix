@@ -1121,10 +1121,20 @@ let
         $SYSTEMCTL kill -s WINCH --kill-whom=main proxy-mode.service 2>/dev/null || true
         exit 0
         ;;
-      --request-proxy|--request-direct|--revoke-source)
+      --request-proxy|--request-direct|--activate-proxy|--revoke-source)
         lock_state
-        if [ "$1" = --request-direct ]; then intent=direct; else intent=proxy; fi
-        atomic_write "$INTENT" "$intent" || exit 1
+        if [ "$1" = --request-direct ]; then
+          intent=direct
+          atomic_write "$INTENT" "$intent" || exit 1
+        elif [ "$1" = --activate-proxy ]; then
+          # Automatic source activation may arm C only for an already
+          # requested proxy start; it must never resurrect Mode B after off.
+          if [ "$(read_intent)" != proxy ]; then unlock_state; exit 1; fi
+          intent=proxy
+        else
+          intent=proxy
+          atomic_write "$INTENT" "$intent" || exit 1
+        fi
         if [ "$intent" = direct ] && [ "$($CAT "$STATUS" 2>/dev/null)" = direct ] \
            && ! $IS_MIHOMO_ON && matches direct; then
           unlock_state
@@ -1305,7 +1315,7 @@ let
           elif [ "$1" = on ] || [ "$1" = desktop-on ]; then
             [ "$#" = 1 ] || { echo 'Usage: sudo proxy-control on' >&2; exit 2; }
             keep_selection=1
-            if [ "$1" = on ]; then explicit_start=1; fi
+            explicit_start=1
           else
             if [ "$1" = desktop-fixed ] || [ "$1" = desktop-egress ]; then
               [ "$#" = 2 ] || { [ "$#" = 3 ] && [[ "$3" =~ ^[a-f0-9]{64}$ ]]; } || exit 2
@@ -1523,7 +1533,7 @@ let
                   recovery_source=recover-cached
                   recovery=1
                 ${lib.optionalString config.my.proxy.startupRecoveryFetch ''
-                elif [ "$cache_check" = 4 ] && jq -e '(.result == "no-download" or .result == "already-accepted" or .result == "damaged-cache" or .result == "policy-mismatch")' /run/proxy-mode/source-recovery-cache.json >/dev/null; then
+                elif [ "$cache_check" = 4 ] && jq -e '(.result == "no-download" or .result == "already-accepted" or .result == "damaged-cache" or .result == "policy-mismatch" or .result == "rejected-cache")' /run/proxy-mode/source-recovery-cache.json >/dev/null; then
                   recovery_source=recover
                   recovery=1
                 ''}
@@ -1555,7 +1565,10 @@ let
           # separate from the short policy commit lock used by the loop.
           mkdir -p /run/proxy-mode
           exec 8>/run/proxy-mode/operator.lock
-          flock -x -w 30 8
+          flock -x -w 90 8 || {
+            echo 'Another control operation is still finishing; the requested mode was not confirmed. Retry the command or check proxy-status.' >&2
+            exit 1
+          }
           desktop_session_valid || exit 1
           if [ "$1" = on ] && [ -n "''${LF_SOURCE_GENERATION:-}" ] && [ "$(cat /run/proxy-mode/status)" != direct ]; then
             echo 'Prepared source startup requires Mode A' >&2
