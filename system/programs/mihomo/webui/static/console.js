@@ -157,6 +157,20 @@ const english = {
   "刷新当前订阅": "Refresh current source",
   "导入订阅": "Import source",
   "规则组": "Rule group",
+  "默认应用出口": "Default app egress",
+  "严格入口与健康探测": "Strict inlet and health checks",
+  "高级选项": "Advanced options",
+  "DNS 自动恢复": "DNS with automatic recovery",
+  "未命中其他规则的新连接走这个组。健康探测通过时，应用请求仍可能失败。": "New connections use this group when no earlier rule matches. Apps can still fail when health checks pass.",
+  "切换这个组会影响严格入口和健康探测，普通应用仍按订阅规则分流。": "Changing this group affects the strict inlet and health checks. Apps still follow the subscription rules.",
+  "这个组负责受管 DNS。解析失败时，系统会自动尝试其他节点，验证通过后才切换。": "This group carries managed DNS. If lookups fail, the system automatically tries other nodes and switches only after verification.",
+  "默认出口「{target}」无法直接手选。可以测速，也可以手动选择其他规则组。": "Default egress “{target}” has no manual selector. You can test nodes or choose another rule group.",
+  "未能确认默认应用出口。可以重新读取或手动选择规则组。": "Could not identify the default app egress. Reload the list or choose a group manually.",
+  "请选择规则组": "Choose a rule group",
+  "核心探测": "Core probe",
+  "上次检查 {time}": "Last checked {time}",
+  "桌面 HTTPS": "Desktop HTTPS",
+  "严格入口 HTTPS": "Strict HTTPS",
   "在规则组内切换节点、测速或测延迟。": "Select a node in a group or test speed and latency.",
   "重新读取": "Reload",
   "筛选节点": "Filter nodes",
@@ -314,7 +328,7 @@ const english = {
   "切换固定出口": "Switch fixed egress",
   "已提交固定出口切换。": "Fixed egress switch submitted.",
   "所有受管应用和 DNS 将只通过该节点出网，规则中的 DIRECT 不再生效。系统会先进入保护模式 C，验证失败会停在 C。": "All managed apps and DNS will egress only through this node; DIRECT entries no longer apply. The system enters protected mode C first and stays in C if verification fails.",
-  "已切换节点。": "Node switched.",
+  "「{group}」已切换到「{name}」。已有连接可能继续使用原节点。": "Switched “{group}” to “{name}”. Existing connections may keep using the previous node.",
   "已通过": "Passed",
   "未通过": "Failed",
   "未检测": "Not tested",
@@ -478,8 +492,6 @@ function applyLanguage(next) {
   if (state.token) {
     if (previous !== language) {
       renderEgress();
-      const catalog = element("node-group").querySelector('option[value=""]');
-      if (catalog) catalog.textContent = tr("全部可测节点");
     }
     renderStatus();
     renderSources();
@@ -497,7 +509,7 @@ const state = {
   sources: null,
   sourcesRead: 0,
   groups: [],
-  group: null,
+  manualGroup: null,
   nodeRead: 0,
   leaves: [],
   speeds: new Map(),
@@ -736,6 +748,9 @@ function setSession(token, expiresAt) {
     stopPolling();
     state.status = null;
     state.sources = null;
+    resetNodeChoice();
+    state.nodeRead += 1;
+    state.leaves = [];
     state.groups = [];
     state.egress = [];
     state.egressBinding = null;
@@ -799,18 +814,28 @@ async function updateStatus() {
   const routeChanged = previous?.routing_epoch !== status.routing_epoch || previous?.routing_applied !== status.routing_applied
     || previous?.egress_requested !== status.egress_requested || previous?.mode !== status.mode || previous?.ready !== status.ready;
   const generationChanged = previous?.speed_binding !== status.speed_binding;
-  if (generationChanged || routeChanged) clearSpeeds();
-  if (routeChanged) {
+  const sourceChanged = previous?.node_source !== status.node_source;
+  if (sourceChanged) resetNodeChoice();
+  const changed = generationChanged || routeChanged || sourceChanged;
+  if (changed) {
+    clearSpeeds();
     state.ruleEgress = null;
     state.ruleEgressRead += 1;
     state.exitDelays.clear();
+    state.nodeRead += 1;
+    state.groups = [];
+    state.leaves = [];
   }
   state.status = status;
   renderStatus();
-  if ((routeChanged || generationChanged) && state.view === "nodes") {
-    renderNodes();
-    if (generationChanged && status.speed_binding) void updateNodes();
-  }
+  if (changed && state.view === "nodes") renderNodes();
+  return changed;
+}
+
+function resetNodeChoice() {
+  state.manualGroup = null;
+  element("node-advanced").checked = false;
+  element("node-filter").value = "";
 }
 
 async function updateSources() {
@@ -824,7 +849,14 @@ async function updateSources() {
     issue = error.message;
   }
   if (token !== state.token || read !== state.sourcesRead) return "";
-  if (!issue) state.sources = result;
+  if (!issue) {
+    const changed = !state.status?.node_source && state.sources && state.sources.active_source !== result.active_source;
+    state.sources = result;
+    if (changed) {
+      resetNodeChoice();
+      if (state.view === "nodes") renderNodes();
+    }
+  }
   state.sourceError = issue;
   renderSources();
   renderStatus();
@@ -882,8 +914,9 @@ async function updateRuleEgress() {
   const previous = state.ruleEgress;
   state.ruleEgress = result;
   renderStatus();
-  if (state.view === "nodes" && state.status.routing_applied === "proxy-only"
-      && (previous?.node !== result?.node || previous?.delay !== result?.delay)) renderNodes();
+  if (state.view === "nodes" && (state.status.routing_applied === "proxy-only"
+      ? previous?.node !== result?.node || previous?.delay !== result?.delay
+      : previous?.group !== result?.group)) renderNodes();
   return issue;
 }
 
@@ -908,17 +941,13 @@ async function updateNodes() {
     state.leaves = Array.isArray(result?.leaves) ? result.leaves : [];
     state.groups = Array.isArray(result?.groups) ? result.groups : [];
     if (state.leaves.length) state.groups.push({name: "", members: state.leaves});
+    if (!state.groups.some((group) => group.name === state.manualGroup)) state.manualGroup = null;
   } catch (error) {
     if (read !== state.nodeRead) return "";
     state.leaves = [];
     state.groups = [];
     state.nodeError = error.message;
   }
-  const select = element("node-group");
-  select.replaceChildren(...state.groups.map((group) => option(group.name, group.name || tr("全部可测节点"))));
-  state.group = state.groups.some((group) => group.name === state.group)
-    ? state.group : (state.groups[0]?.name || "");
-  select.value = state.group;
   renderNodes();
   return state.nodeError;
 }
@@ -996,6 +1025,7 @@ function renderStatus() {
   text("overview-phase", term(status.routing_phase));
   text("fixed-source", state.sources?.selected || "—");
   text("metric-tun", resultText(status.last_proxy_health?.tun_ok));
+  renderNodeChecks(status);
   text("metric-dns", status.dns_validation ? term(status.dns_validation) : "—");
   text("metric-firewall", term(status.verification));
   text("metric-lease", status.authorization_lease?.active ? status.authorization_lease.remaining + " s"
@@ -1075,8 +1105,65 @@ function renderSources() {
   }
 }
 
+function renderNodeChecks(status) {
+  const sample = status.application_health;
+  const visible = status.mode === "proxy" && status.routing_applied === "rules" && sample?.checks;
+  hidden("node-checks", !visible);
+  if (!visible) return;
+  const time = new Date(sample.at * 1000).toLocaleString(language === "en" ? "en" : "zh-CN");
+  const parts = [tr("核心探测") + " " + resultText(status.last_proxy_health?.ok), tr("上次检查 {time}", {time})];
+  for (const [key, label] of [["rules-https", "桌面 HTTPS"], ["strict-https", "严格入口 HTTPS"]]) {
+    const value = sample.checks[key];
+    if (value) parts.push(tr(label) + " " + resultText(value === "not-probed" ? null : value === "passed"));
+  }
+  text("node-checks", parts.join(" · "));
+}
+
+function defaultNodeGroup() {
+  // /api/nodes only lists manual selectors. The overview may also report
+  // an automatic group or a leaf, neither of which can be selected here.
+  const target = state.ruleEgress?.group;
+  if (!target || target === "lf-remote" || target === "lf-dns") return null;
+  return state.groups.find((group) => group.name === target && group.members.length) || null;
+}
+
 function selectedNodeGroup() {
-  return state.groups.find((item) => item.name === state.group);
+  const name = state.manualGroup ?? defaultNodeGroup()?.name ?? "";
+  return state.groups.find((item) => item.name === name);
+}
+
+function renderNodeGroups(group) {
+  const select = element("node-group");
+  const preferred = defaultNodeGroup();
+  const advanced = element("node-advanced");
+  const dns = state.groups.some((item) => item.name === "lf-dns");
+  hidden("node-advanced-wrapper", !dns);
+  const options = [];
+  for (const item of state.groups) {
+    if (item.name === "lf-dns" && !advanced.checked) continue;
+    const role = item === preferred ? tr("默认应用出口")
+      : item.name === "lf-remote" ? tr("严格入口与健康探测")
+      : item.name === "lf-dns" ? tr("DNS 自动恢复") : "";
+    const entry = option(item.name, role ? role + " · " + item.name : item.name || tr("全部可测节点"));
+    if (item === preferred) options.unshift(entry);
+    else options.push(entry);
+  }
+  if (!group) options.unshift(Object.assign(option("", tr("请选择规则组")), {disabled: true}));
+  select.replaceChildren(...options);
+  select.value = group?.name || "";
+  select.disabled = !state.groups.length;
+
+  let hint = "";
+  if (group?.name === "lf-dns") hint = tr("这个组负责受管 DNS。解析失败时，系统会自动尝试其他节点，验证通过后才切换。");
+  else if (group?.name === "lf-remote") hint = tr("切换这个组会影响严格入口和健康探测，普通应用仍按订阅规则分流。");
+  else if (preferred && group === preferred) hint = tr("未命中其他规则的新连接走这个组。健康探测通过时，应用请求仍可能失败。");
+  else if (!preferred && !group?.name && state.groups.length) {
+    const target = state.ruleEgress?.group;
+    hint = target ? tr("默认出口「{target}」无法直接手选。可以测速，也可以手动选择其他规则组。", {target})
+      : tr("未能确认默认应用出口。可以重新读取或手动选择规则组。");
+  }
+  text("node-group-help", hint);
+  hidden("node-group-help", !hint);
 }
 
 function activeFixedExit() {
@@ -1098,6 +1185,8 @@ function renderNodes() {
   element("nodes-description").append(" " + tr("上下行速率为短样本估计值。单节点最多 6 MiB，测速站可见出口 IP。"));
   hidden("node-group-wrapper", fixed);
   const group = selectedNodeGroup();
+  if (fixed) hidden("node-group-help", true);
+  else renderNodeGroups(group);
   const targets = speedTargets();
   state.speedRows.clear();
   renderSpeedProgress();
@@ -1140,7 +1229,8 @@ function renderNodes() {
         copy: tr("所有受管应用和 DNS 将只通过该节点出网，规则中的 DIRECT 不再生效。系统会先进入保护模式 C，验证失败会停在 C。"),
       }), selected));
     } else if (group.name) {
-      actions.append(control(tr("选择"), () => change("nodes.use", {group: group.name, name}, tr("已切换节点。")), selected));
+      actions.append(control(tr("选择"), () => change("nodes.use", {group: group.name, name},
+        tr("「{group}」已切换到「{name}」。已有连接可能继续使用原节点。", {group: group.name, name})), selected));
     }
     list.append(item);
   }
@@ -1179,7 +1269,10 @@ function showView() {
     syncPreferenceControls();
     void loadPreferences();
   }
-  else if (view === "nodes") void updateNodes();
+  else if (view === "nodes") {
+    renderNodes();
+    if (state.status) void refresh({foreground: false});
+  }
   else if (view === "sources") void updateSources();
   else if (view === "routes") void updateEgress();
 }
@@ -1261,14 +1354,12 @@ async function refresh({foreground = true, full = true} = {}) {
   const token = state.token;
   if (!token) return {};
   try {
-    await updateStatus();
+    const nodesChanged = await updateStatus();
     if (token !== state.token) return {};
     const details = [updateSources(), updateRuleEgress()];
-    if (full) {
-      const nodes = state.view === "nodes";
-      if (nodes) details.push(updateNodes());
-      if (!nodes || state.status?.routing_applied !== "proxy-only") details.push(updateEgress());
-    }
+    const nodes = state.view === "nodes";
+    if (nodes && (full || nodesChanged)) details.push(updateNodes());
+    if (full && !nodes) details.push(updateEgress());
     const issues = [...new Set((await Promise.all(details)).filter(Boolean))];
     return {issues};
   } catch (error) {
@@ -1637,7 +1728,11 @@ element("refresh-source").addEventListener("click", () => {
   void change("source.refresh", {}, tr("已处理刷新请求。"));
 });
 element("node-group").addEventListener("change", (event) => {
-  state.group = event.target.value;
+  state.manualGroup = event.target.value;
+  renderNodes();
+});
+element("node-advanced").addEventListener("change", (event) => {
+  if (!event.target.checked && state.manualGroup === "lf-dns") state.manualGroup = null;
   renderNodes();
 });
 element("node-filter").addEventListener("input", renderNodes);
@@ -1653,8 +1748,7 @@ element("test-all-nodes").addEventListener("click", () => {
   else void measureGroup();
 });
 element("reload-nodes").addEventListener("click", () => {
-  void updateNodes();
-  if (activeFixedExit()) void updateRuleEgress();
+  void refresh({foreground: false});
 });
 element("egress-select").addEventListener("change", renderStatus);
 element("proxy-toggle").addEventListener("click", () => {

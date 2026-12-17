@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import ctypes
 import fcntl
 import getpass
+import hashlib
 import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -299,16 +300,12 @@ def resolve_leaf(proxies, name):
 def rule_egress(settings):
     """Read the selected node of the catch-all rule without exposing the ruleset."""
     rules = controller(settings, "GET", "/rules").get("rules")
-    if not isinstance(rules, list):
+    if not isinstance(rules, list) or not rules or not isinstance(rules[-1], dict):
         return {}
-    target = None
-    for rule in reversed(rules):
-        if not isinstance(rule, dict):
-            continue
-        kind = rule.get("type")
-        if isinstance(kind, str) and kind.upper() in ("MATCH", "FINAL"):
-            target = rule.get("proxy")
-            break
+    kind = rules[-1].get("type")
+    if not isinstance(kind, str) or kind.upper() not in ("MATCH", "FINAL"):
+        return {}
+    target = rules[-1].get("proxy")
     if not node_name(target):
         return {}
     proxies = node_catalog(settings)
@@ -414,6 +411,22 @@ def public_status(settings):
             if code is not None:
                 item[field] = code
         public[key] = item
+    # Identify the running subscription before the independent source list
+    # arrives. Ordinary snapshot refreshes keep this marker unchanged.
+    source = state.get("source_trust")
+    if (isinstance(source, dict) and valid_identifier(source.get("source_id"))
+            and isinstance(source.get("revision"), str) and re.fullmatch("[a-f0-9]{12}", source["revision"])):
+        public["node_source"] = hashlib.sha256(json_bytes([source["source_id"], source["revision"]])).hexdigest()
+    # This is a historical desktop sample. Never expose target URLs, controller
+    # selections or other metadata from the probe record.
+    sample = state.get("application_health")
+    if (public.get("mode") == "proxy" and public.get("routing_applied") == "rules"
+            and isinstance(sample, dict) and isinstance(sample.get("checks"), dict)
+            and type(sample.get("at")) in (int, float) and 0 < sample["at"] < 4102444800):
+        checks = {key: sample["checks"][key] for key in ("rules-https", "strict-https")
+                  if sample["checks"].get(key) in ("passed", "failed", "not-probed")}
+        if checks:
+            public["application_health"] = {"at": int(sample["at"]), "checks": checks}
     if public.get("ready") is True and settings.get("authorization"):
         public["speed_binding"] = speed_binding(settings)
     return public

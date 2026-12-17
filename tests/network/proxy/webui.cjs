@@ -8,7 +8,7 @@ const assets = path.resolve(__dirname, "../../../system/programs/mihomo/webui/st
 const ids = ["a", "b", "c"].map((c) => c.repeat(64));
 const nodes = ["Aurora", "Gemini", "Orion"].map((name, i) => ({name, id: ids[i], type: "Vless", delay: 23}));
 const leaves = nodes.map(({name, type, delay}) => ({name, type, delay}));
-const groups = [{name: "lf-remote", selected: "Gemini", members: [...leaves.slice(0, 2), {name: "DIRECT", type: "Direct"}]}];
+const appGroup = "Route / <Apps>";
 const index = fs.readFileSync(path.join(assets, "index.html"), "utf8");
 
 async function checkPairing(page, width, language) {
@@ -139,12 +139,23 @@ async function check(browser, {fixed, language, width}) {
   const errors = [], calls = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const status = {mode: "proxy", ready: true, routing_applied: fixed ? "proxy-only" : "rules",
-    routing_epoch: 1, speed_binding: ids[0], egress_requested: fixed ? ids[1] : null};
+    routing_epoch: 1, speed_binding: ids[0], node_source: ids[0], egress_requested: fixed ? ids[1] : null};
+  const groups = [
+    {name: "lf-remote", selected: "Orion", members: leaves},
+    {name: "lf-dns", selected: "Aurora", members: leaves},
+    {name: appGroup, selected: "Gemini", members: [...leaves.slice(0, 2), {name: "DIRECT", type: "Direct"}]},
+  ];
+  const sources = {selected: "test", active_source: "test", sources: []};
+  const rule = {group: appGroup, node: "Gemini", delay: 23};
+  if (!fixed) {
+    status.last_proxy_health = {ok: true};
+    status.application_health = {at: 1700000000, checks: {"rules-https": "failed", "strict-https": "passed"}};
+  }
   await page.addInitScript(paired => {
     sessionStorage.setItem("mihomo-space-scenes", JSON.stringify({remaining: ["saturn"]}));
     if (paired) localStorage.setItem("mihomo-ui-session", JSON.stringify({token: "x".repeat(40), expiresAt: Date.now() + 60000}));
   }, fixed);
-  let hold = null, single = null;
+  let hold = null, single = null, holdSources = null;
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     assert.equal(url.origin, "http://console.invalid");
@@ -156,15 +167,23 @@ async function check(browser, {fixed, language, width}) {
       return route.fulfill({contentType: "text/html", body: html});
     }
     if (!name.startsWith("/api/")) return route.fulfill({path: path.join(assets, path.basename(name))});
+    if (name === "/api/sources" && holdSources) await holdSources;
     let result = {
       "/api/pair": {token: "x".repeat(40), expires_in: 60},
       "/api/status": status, "/api/nodes": {groups, leaves},
-      "/api/egress": {binding: ids[2], nodes}, "/api/sources": {selected: "test", sources: []},
-      "/api/rule-egress": {group: "lf-remote", node: "Gemini", delay: 23},
+      "/api/egress": {binding: ids[2], nodes}, "/api/sources": sources,
+      "/api/rule-egress": rule,
     }[name];
+    if (name === "/api/rule-egress" && !rule.group) {
+      return route.fulfill({status: 503, json: {ok: false, error: "controller-unavailable"}});
+    }
     if (name === "/api/action") {
       const body = route.request().postDataJSON();
       calls.push(body);
+      if (body.action === "nodes.use") {
+        groups[2].selected = rule.node = body.name;
+        return route.fulfill({json: {ok: true, result: {selected: body.name}}});
+      }
       if (hold) await hold;
       result = single ? single[body.direction] : body.direction === "upload" && (body.id === ids[0] || body.name === "Aurora")
         ? {status: "timeout"} : {status: "ok", mbps: 16.75, setup_ms: 34};
@@ -177,6 +196,20 @@ async function check(browser, {fixed, language, width}) {
     const cn = language === "zh";
     const all = page.locator("#speed-all-nodes");
     await page.waitForSelector("#speed-all-nodes:enabled");
+    const picker = page.locator("#node-group");
+    if (fixed) {
+      assert(await picker.isHidden());
+      assert(await page.locator("#node-checks").isHidden());
+    } else {
+      await page.waitForFunction(name => document.querySelector("#node-group").value === name, appGroup);
+      assert.match(await picker.locator("option:checked").innerText(), cn ? /默认应用出口/ : /Default app egress/);
+      assert.match(await picker.locator('[value="lf-remote"]').innerText(), cn ? /严格入口与健康探测/ : /Strict inlet and health checks/);
+      assert.equal(await picker.locator('[value="lf-dns"]').count(), 0);
+      assert.match(await page.locator("#node-checks").innerText(), cn
+        ? /核心探测 已通过.*桌面 HTTPS 未通过.*严格入口 HTTPS 已通过/
+        : /Core probe Passed.*Desktop HTTPS Failed.*Strict HTTPS Passed/);
+      assert((await page.locator("#current-egress-meta").textContent()).includes(appGroup));
+    }
     const first = page.locator("#node-list .data-row").first();
     const speed = first.locator("button").first();
     const buttons = await first.locator("button").allTextContents();
@@ -235,6 +268,51 @@ async function check(browser, {fixed, language, width}) {
     status.speed_binding = ids[2];
     await page.locator("#reload").click();
     await page.waitForFunction(() => !document.querySelector(".speed-values strong"));
+    if (!fixed) {
+      const advanced = page.locator("#node-advanced");
+      await advanced.check();
+      await picker.selectOption("lf-dns");
+      assert.match(await page.locator("#node-group-help").innerText(), cn ? /自动尝试/ : /automatically tries/);
+      await page.evaluate(() => refresh());
+      assert.equal(await picker.inputValue(), "lf-dns");
+      await advanced.uncheck();
+      assert.equal(await picker.inputValue(), appGroup);
+      await picker.selectOption("lf-remote");
+      status.speed_binding = ids[1];
+      await page.evaluate(() => refresh());
+      assert.equal(await picker.inputValue(), "lf-remote");
+      // A new source can reuse group names and return its catalog before
+      // the source list. No previous manual selection should appear in it.
+      let releaseSources;
+      holdSources = new Promise(resolve => { releaseSources = resolve; });
+      sources.selected = sources.active_source = "alternate";
+      status.node_source = ids[1];
+      const switched = page.evaluate(() => refresh());
+      await page.waitForFunction(id => state.status.node_source === id && state.groups.length && state.ruleEgress, ids[1]);
+      const earlyChoice = await picker.inputValue();
+      releaseSources();
+      await switched;
+      assert.equal(earlyChoice, appGroup);
+      assert.equal(await picker.inputValue(), appGroup);
+      assert.equal(calls.length, 11);
+      await first.locator("button").last().click();
+      await page.waitForFunction(() => document.querySelector("#current-egress").textContent === "Aurora");
+      assert.deepEqual(calls.slice(11), [{action: "nodes.use", group: appGroup, name: "Aurora"}]);
+      const message = await page.locator("#notice").innerText();
+      assert(message.includes(appGroup) && message.includes("Aurora"));
+      assert.match(message, cn ? /已有连接/ : /Existing connections/);
+      for (const target of ["Auto", "Aurora", null]) {
+        rule.group = target;
+        await page.evaluate(() => refresh());
+        assert.equal(await picker.inputValue(), "");
+        assert.equal(await first.locator("button").count(), 2);
+        assert(await page.locator("#node-group-help").isVisible());
+      }
+      rule.group = appGroup;
+      await page.evaluate(() => refresh());
+      assert.equal(await picker.inputValue(), appGroup);
+      assert.equal(calls.length, 12);
+    }
     await checkOverview(page, fixed);
     if (!fixed && language === "en") await checkInstrumentMotion(page);
     assert.deepEqual(errors, []);

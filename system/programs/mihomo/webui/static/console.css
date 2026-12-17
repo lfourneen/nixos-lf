@@ -1039,7 +1039,11 @@ body[data-session="active"] .session-light { background: var(--session-on); }
 #view-nodes .button { white-space: nowrap; }
 .node-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin: .9rem 0 0; }
 .node-filters label { margin: 0; }
-.node-filters label > input, .node-filters label > select { margin-top: .32rem; }
+.node-filters input[type="search"], .node-filters select { margin-top: .32rem; }
+.group-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.group-heading input { margin: 0; }
+.node-filters > * { min-width: 0; }
+#node-checks { font-variant-numeric: tabular-nums; }
 .mode-help { margin-bottom: 12px; }
 .route-panels { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; }
 .route-panels > .panel { background: var(--field); }

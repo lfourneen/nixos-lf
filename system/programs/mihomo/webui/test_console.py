@@ -470,6 +470,39 @@ class ConsoleTests(unittest.TestCase):
             "failure_streak": 2, "duration_ms": 7400,
         })
 
+    def test_desktop_failure_is_distinct_from_a_passing_probe(self):
+        _, headers = self.pair()
+        snapshot = STATUS | {"last_proxy_health": {"ok": True}, "application_health": {
+            "at": 1700000000.25, "selections": SECRET_URL,
+            "checks": {"rules-https": "failed", "strict-https": "passed", "url": SECRET_URL},
+        }}
+        with patch.object(console.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=json.dumps(snapshot).encode())):
+            result = self.request("/api/status", headers=headers)[2]["result"]
+        self.assertTrue(result["last_proxy_health"]["ok"])
+        self.assertEqual(result["application_health"], {
+            "at": 1700000000, "checks": {"rules-https": "failed", "strict-https": "passed"}})
+        self.assertNotIn(SECRET_URL, json.dumps(result))
+
+    def test_node_source_tracks_registration_without_disclosing_it(self):
+        def marker(identity, revision, generation=1):
+            state = STATUS | {"source_trust": {"source_id": identity, "revision": revision, "url": SECRET_URL},
+                              "routing_epoch": generation}
+            with patch.object(console.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 0, stdout=json.dumps(state).encode())):
+                result = console.public_status({"status": "/fixture/proxy-status"})
+            self.assertNotIn("source_trust", result)
+            self.assertNotIn(SECRET_URL, json.dumps(result))
+            return result.get("node_source")
+
+        first = marker("primary", "a" * 12)
+        self.assertTrue(console.valid_digest(first))
+        self.assertEqual(first, marker("primary", "a" * 12, generation=2))
+        self.assertNotEqual(first, marker("primary", "b" * 12))
+        self.assertNotEqual(first, marker("backup", "a" * 12))
+        self.assertIsNone(marker(SECRET_URL, "a" * 12))
+        self.assertIsNone(marker("primary", SECRET_URL))
+
     def test_write_checks_origin_and_action_allowlist(self):
         _, token = self.pair()
         self.assertEqual(self.request("/api/action", {"action": "proxy.on"},
@@ -502,6 +535,51 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(console.rule_egress({}), {
                 "group": "catch-all", "node": "node-a", "type": "Vless", "delay": 88,
             })
+
+    def test_only_the_selected_group_is_written_and_new_summary_tracks_its_leaf(self):
+        _, headers = self.pair()
+        group = "分流 / Apps"
+        catalog = NODES | {
+            "lf-dns": {"type": "Selector", "now": "DNS", "all": ["DNS"], "hidden": True},
+            "DNS": {"type": "Trojan"},
+            group: {"type": "Selector", "now": "香港 · 02", "all": ["香港 · 02", "Other"]},
+            "Other": {"type": "Vless"},
+        }
+        writes = []
+
+        def controller(settings, method, path, body=None):
+            if method == "GET" and path == "/rules":
+                return {"rules": [{"type": "Final", "proxy": group, "payload": SECRET_URL}]}
+            writes.append((method, path, body))
+            catalog[group]["now"] = body["name"]
+
+        with patch.object(console, "node_catalog", return_value=catalog), \
+                patch.object(console, "controller", side_effect=controller):
+            def summary():
+                return self.request("/api/rule-egress", headers=headers)[2]["result"]
+            self.assertEqual(summary()["node"], "香港 · 02")
+            action = {"action": "nodes.use", "group": group, "name": "Other"}
+            self.assertEqual(self.request("/api/action", action, headers=headers)[0], 200)
+            self.assertEqual(writes, [("PUT", "/proxies/" + quote(group, safe=""), {"name": "Other"})])
+            self.assertEqual(summary(), {"group": group, "node": "Other", "type": "Vless"})
+            groups = self.request("/api/nodes", headers=headers)[2]["result"]["groups"]
+            self.assertEqual({g["name"]: g["selected"] for g in groups},
+                             {group: "Other", "lf-remote": "东京 · 01", "lf-dns": "DNS"})
+
+    def test_catchall_does_not_infer_a_selector_from_an_earlier_rule_or_leaf(self):
+        earlier = {"type": "Match", "proxy": "lf-remote"}
+        for tail in (None, {"type": "Domain", "proxy": "lf-remote"}, {"type": "Match"}):
+            with patch.object(console, "controller", return_value={"rules": [earlier, tail]}):
+                self.assertEqual(console.rule_egress({}), {})
+        catalog = NODES | {"Auto": {"type": "URLTest", "now": "香港 · 02", "all": ["香港 · 02"]}}
+        with patch.object(console, "node_catalog", return_value=catalog):
+            names = [group["name"] for group in console.public_nodes({})["groups"]]
+            for target in ("Auto", "香港 · 02"):
+                rules = {"rules": [{"type": "Match", "proxy": target}]}
+                with patch.object(console, "controller", return_value=rules):
+                    result = console.rule_egress({})
+                self.assertEqual(result["node"], "香港 · 02")
+                self.assertNotIn(result["group"], names)
 
     def test_preferences_roundtrip_validation_and_index_injection(self):
         status, _, body = self.request("/api/preferences")

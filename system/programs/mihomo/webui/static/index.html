@@ -204,9 +204,17 @@
                 <button id="cancel-speed" type="button" class="button small outline">取消测速</button>
               </div>
               <div class="node-filters">
-                <label id="node-group-wrapper">规则组 <select id="node-group"></select></label>
+                <div id="node-group-wrapper">
+                  <div class="group-heading">
+                    <label for="node-group">规则组</label>
+                    <label id="node-advanced-wrapper" class="check-label" hidden><input type="checkbox" id="node-advanced">高级选项</label>
+                  </div>
+                  <select id="node-group" aria-describedby="node-group-help"></select>
+                </div>
                 <label>筛选节点 <input type="search" id="node-filter" placeholder="搜索名称或协议" data-i18n-placeholder="搜索名称或协议"></label>
               </div>
+              <p id="node-group-help" class="hint" hidden></p>
+              <p id="node-checks" class="hint" hidden></p>
               <div id="node-list" class="data-list"></div>
               <p id="node-empty" class="empty" hidden></p>
             </div>
