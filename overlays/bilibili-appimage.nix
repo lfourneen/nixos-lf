@@ -2,11 +2,11 @@
 
 let
   pname = "bilibili";
-  version = "1.21.1";
+  version = "1.21.2";
   # Upstream appends a packaging revision to the release tag.
   src = pkgs.fetchurl {
     url = "https://github.com/msojocs/bilibili-linux/releases/download/v${version}-1/bilibili-${version}-x86_64.AppImage";
-    hash = "sha256-3zzTJQ8++NLRHCOchOMqZv6jH0RhkTUnMs/0qMOc7PY=";
+    hash = "sha256-JfHRRq/5DbAbpGI1DaBJWoktFBe40sbuoP7wnUI1JTs=";
   };
   appimageContents = pkgs.appimageTools.extract { inherit pname version src; };
 
@@ -53,9 +53,9 @@ pkgs.appimageTools.wrapType2 {
         desktopname=$(basename "$desktop")
         install -m 444 -D "$desktop" -t $out/share/applications
 
-        # Change Exec=AppRun to Exec=bilibili
+        # Preserve %U and let AppRun probe user namespaces before disabling the sandbox.
         substituteInPlace $out/share/applications/$desktopname \
-          --replace-fail 'Exec=AppRun' 'Exec=bash -lc "exec ${pname} --no-sandbox"'
+          --replace-fail 'Exec=AppRun' 'Exec=${pname}'
       fi
     done
 
