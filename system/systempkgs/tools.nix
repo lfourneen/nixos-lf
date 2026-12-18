@@ -83,7 +83,6 @@
     mupdf
 
     # AI agents
-    dsh
     dsh-desktop
 
     # Media
