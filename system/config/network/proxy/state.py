@@ -125,7 +125,7 @@ def enforcement_reasons(root, mode, version, heartbeat, verification, boot, now,
 
 
 def portal_authority(root=Path('/run'), maximum=120, verification_maximum=420):
-    """Return one verified explicit A grant without depending on public DNS."""
+    """Bind portal access to verified Mode A, even before DNS is usable."""
     root = Path(root)
     now = time.clock_gettime(time.CLOCK_BOOTTIME)
     boot = boot_identity(root)
@@ -139,11 +139,16 @@ def portal_authority(root=Path('/run'), maximum=120, verification_maximum=420):
                                    maximum, verification_maximum)):
         return None
     try:
-        if (directory / 'intent').read_text().strip() == 'direct':
-            return boot, version
+        intent = (directory / 'intent').read_text().strip()
+    except FileNotFoundError:
+        # Like the coordinator's safety_mode, default to direct only on a
+        # fresh boot. Once the core has run, only explicit off permits A.
+        if (directory / 'core-seen').exists():
+            return None
+        intent = 'direct'
     except (OSError, ValueError):
-        pass
-    return None
+        return None
+    return (boot, version) if intent == 'direct' else None
 
 
 def clean_audit(value):

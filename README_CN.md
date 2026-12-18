@@ -106,7 +106,7 @@ nix build --no-link --max-jobs 0 --inputs-from . \
 | `mihomo-node list\|use` | 查看或切换已批准的节点 |
 | `proxy-status` | 查看当前模式、DNS 和就绪状态 |
 | `firefox-identity` | 从严格代理入口打开独立身份 profile |
-| `firefox-portal http://192.168.1.1/` | 在直连模式下打开临时门户会话 |
+| `firefox-portal 192.168.1.1` | 在直连模式下打开临时门户会话 |
 
 总之，**A** 是直连，**B** 是健康的代理可用状态，**C** 则是代理不可用时的断网保护状态。本机 WebUI 和终端共用一套后端操作，添加或修改订阅来源、切回直连时都会弹窗请求系统授权，已登记的订阅和通过验证的快照都保存在本机加密卷上，具体用法见[操作与诊断](docs/CN/operations_CN.md)。
 

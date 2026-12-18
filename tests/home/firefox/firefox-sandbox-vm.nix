@@ -48,6 +48,8 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("user@${toString desktop.uid}.service")
     try:
         machine.wait_until_succeeds("test -S ${runtime}/wayland-0 && test -S ${runtime}/pulse/native", timeout=40)
+        # Exercise a LAN literal without relying on Firefox's localhost exemptions.
+        machine.succeed("ip address add 192.168.1.1/32 dev lo")
         machine.succeed("systemctl start firefox-mode-fixture")
         machine.wait_until_succeeds("test -S ${runtime}/mihomo/controller.sock && test -S /run/mihomo-strict/proxy.sock")
         machine.succeed("runuser -u ${desktop.name} -- env HOME=${pkgs.lib.escapeShellArg desktop.home} XDG_RUNTIME_DIR=${runtime} WAYLAND_DISPLAY=wayland-0 DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime}/bus ${python}/bin/python3 /etc/firefox-sandbox-test.py > /tmp/firefox-sandbox.log 2>&1", timeout=180)
@@ -73,14 +75,18 @@ pkgs.testers.runNixOSTest {
     host_machine_id = machine.succeed("cat /etc/machine-id").strip()
     identity_machine_id = None
 
-    with subtest("production Firefox launchers bind to the ready B routing policy"):
-        daily = "${firefox}/bin/firefox"
-        identity = "${identity}/bin/firefox-identity"
-        portal = "${portal}/bin/firefox-portal http://127.0.0.1/hello"
+    daily = "${firefox}/bin/firefox"
+    identity = "${identity}/bin/firefox-identity"
+    with subtest("fresh boot with offline DNS opens a bare portal IP over HTTP"):
         publish("auto")
         machine.succeed(desktop(daily + " --check"))
         machine.fail(desktop(identity + " --check"))
-        machine.fail(desktop(portal))
+        machine.succeed("systemd-run --no-block --collect --unit=fixture-portal-boot " + desktop("${portal}/bin/firefox-portal 192.168.1.1"))
+        machine.wait_for_file("/run/firefox-portal-loaded", timeout=25)
+        machine.succeed("test ! -e /run/proxy-mode/intent && echo proxy > /run/proxy-mode/intent")
+        machine.wait_until_succeeds("test $(find ${runtime} -maxdepth 1 -name 'firefox-portal-*' | wc -l) = 0", timeout=15)
+
+    with subtest("production Firefox launchers bind to the ready B routing policy"):
         publish("rules")
         for entry in (daily, identity):
             refused = machine.fail(desktop(entry + " --check") + " 2>&1")
@@ -127,6 +133,7 @@ pkgs.testers.runNixOSTest {
                 machine.wait_until_succeeds("test $(find ${runtime}/firefox-managed -name generation.json | wc -l) = 0")
 
     with subtest("portal browser exits and clears its data when explicit direct intent is revoked"):
+        portal = "${portal}/bin/firefox-portal http://192.168.1.1/hello"
         publish("rules")
         machine.fail(desktop(portal))
         publish("blocked")

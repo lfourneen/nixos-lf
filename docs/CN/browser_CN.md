@@ -54,7 +54,7 @@
 |---|---|---|
 | `firefox` | **A**、所选链路就绪的 **B**，或已验证的 **A**、**B**、**C** 下的字面回环恢复 URL | 持久化日常 profile，使用宿主网络 |
 | `firefox-identity` | 严格入口就绪的 **B** | 独立 profile、缓存和下载目录，配有 uBlock Origin |
-| `firefox-portal URL` | 仅显式 **A** | 临时 profile，只能通过 relay 连接一个字面 IP 的 80/443 端口，最多运行 15 分钟 |
+| `firefox-portal IP_OR_URL` | 已验证的 **A**，包括开机默认直连 | 临时 profile，只能通过 relay 连接一个字面 IP 的 80/443 端口，最多运行 15 分钟 |
 
 保持 `my.firefox.dailyRequireProxy=false` 时，日常 Firefox 在 **A** 下直连，在 **B** 下按订阅 `Rule` 分流，其中可以包含 `DIRECT`。在已验证的 **C** 下，或 **B** 的远程路径恢复期间，日常浏览器可以用单个字面回环 HTTP(S) URL 打开 WebUI。使用可选的 Gost 配置时，访问这些回环地址会直接连接宿主。设为 `true` 时，日常浏览器走身份浏览器使用的严格入口，每次启动都要求 **B** 就绪。
 
@@ -62,7 +62,9 @@
 
 核心侧的固定入口 `lf-strict` 走 `lf-remote`，拒绝 `DIRECT`、`COMPATIBLE` 和私网目标。`rules` 模式下这个组可以单独选节点；到了运行时 `proxy-only` 下，它会被绑死到和普通应用、DNS 相同的固定叶子，只有 root 出口事务才能换。WebUI 选组或 Global 模式都放宽不了这些规则，浏览器也没法直接碰宿主 TCP、LAN、本机 DNS 或公网。当然，已经排进队列或发出去的字节没法撤回，同桌面 UID 下其他未隔离的程序也依然受信任。
 
-日常和身份 profile 都锁定了 HTTPS-only 以及反钓鱼、恶意软件和下载保护，禁止绕过证书警告（不过 Safe Browsing 可能会披露查询或下载元信息，具体见 [Mozilla 说明](https://support.mozilla.org/en-US/kb/how-does-phishing-and-malware-protection-work)）。要用门户登录时，先用 `mihomo-off` 显式切到 **A**，再启动临时门户会话：启动器会核对已生效的防火墙策略，保证公网 DNS 离线时也能连上指定的字面 IP；relay 绑定这次直连授权并在结束时断开连接，随后启动器关闭浏览器并清理临时 profile、缓存和下载。
+日常和身份 profile 都锁定了 HTTPS-only 以及反钓鱼、恶意软件和下载保护，禁止绕过证书警告（不过 Safe Browsing 可能会披露查询或下载元信息，具体见 [Mozilla 说明](https://support.mozilla.org/en-US/kb/how-does-phishing-and-malware-protection-work)）。
+
+开机默认进入 **A** 时，防火墙策略通过校验后即可运行 `firefox-portal 192.168.1.1`，即使 DNS 离线也会直接打开 `http://192.168.1.1/`。只有这个临时浏览器关闭 HTTPS-Only。直连授权失效时，中继断开连接，启动器关闭浏览器并清理临时 profile、缓存和下载。
 
 独立 profile 可以把 Cookie 和账号状态隔开，但不会让已经登录的账号变匿名。HTTP/3 和浏览器 DoH 在两套 profile 里都关闭，身份 Firefox 另外禁用 WebRTC，代理域名解析遵循共享的 [DNS 与目标策略](dns_CN.md)。
 

@@ -48,6 +48,7 @@ def publish(mode, variant=None):
                'dns-policy/state.json': dict(common, status='applied'),
                'gost-relay/state.json': common}
     if phase == 'proxy':
+        (policy / 'core-seen').touch()
         path = Path(manifest['routingPolicies'][mode])
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         active = policy / 'routing-active'
@@ -90,6 +91,17 @@ def serve():
 
     class Origin(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path == '/':
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html')
+                self.end_headers()
+                self.wfile.write(b'<title>Portal</title><script>fetch("/loaded")</script>')
+                return
+            if self.path == '/loaded':
+                Path('/run/firefox-portal-loaded').touch()
+                self.send_response(204)
+                self.end_headers()
+                return
             if self.path != '/hello':
                 self.send_error(404)
                 return
@@ -114,7 +126,7 @@ def serve():
         os.chmod(path, 0o600)
         os.chown(path, manifest['uid'], 0)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-    ThreadingHTTPServer(('127.0.0.1', 80), Origin).serve_forever()
+    ThreadingHTTPServer(('192.168.1.1', 80), Origin).serve_forever()
 
 
 if sys.argv[1:] == ['serve']:

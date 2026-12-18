@@ -106,7 +106,7 @@ nix build --no-link --max-jobs 0 --inputs-from . \
 | `mihomo-node list\|use` | Inspect or select an approved node |
 | `proxy-status` | Show the applied mode, DNS, and readiness |
 | `firefox-identity` | Open a separate identity profile through the strict inlet |
-| `firefox-portal http://192.168.1.1/` | Open a temporary portal session in direct mode |
+| `firefox-portal 192.168.1.1` | Open a temporary portal session in direct mode |
 
 In short, **A** provides direct access, **B** requires a healthy proxy, and **C** blocks application traffic whenever the proxy is unavailable. Both the local WebUI and the CLI share the same backend actions: adding or changing subscription sources and returning to direct access require system authentication, while registered sources and accepted snapshots are stored on the host's encrypted volume (see [operations and recovery](docs/operations.md)).
 

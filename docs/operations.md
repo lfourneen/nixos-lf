@@ -58,7 +58,7 @@ Use `proxy-status --json` for sanitized fetch, validation, and rollback summarie
 
 ### Portal login
 
-Run `mihomo-off` and authorize the switch back to **A**, then open a temporary portal session with a literal IP, for example `firefox-portal http://192.168.1.1/`. The relay uses the verified **A** policy even during a DNS outage and restricts access to ports 80 and 443 on that address for up to 15 minutes.
+In **A**, run `firefox-portal 192.168.1.1` as soon as the firewall policy is verified, even if DNS is offline. A bare IP opens over HTTP. An explicit HTTPS URL keeps HTTPS. From **B** or **C**, first use `mihomo-off` to switch to **A**. The temporary relay allows only ports 80 and 443 on the selected IP for up to 15 minutes.
 
 ## Switching modes
 

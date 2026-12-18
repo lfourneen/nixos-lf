@@ -77,6 +77,7 @@ assert policies["Proxy"] == dict(Mode="manual", Locked=True,
     UseHTTPProxyForAllProtocols=True,
     Passthrough="" if settings["requireProxy"] else "127.0.0.0/8, ::1")
 assert policies["DNSOverHTTPS"] == {"Enabled": False, "Locked": True}
+assert policies["HttpsOnlyMode"] == "force_enabled"
 u_block_id = "uBlock0@raymondhill.net"
 blocked_extensions = {"*": {"installation_mode": "blocked"}}
 u_block = {
@@ -92,6 +93,9 @@ for name, expected in {
     assert document["policies"]["ExtensionSettings"] == expected, name
     assert document["policies"]["Proxy"]["Passthrough"] == "", name
     autoconfig = (isolated / "lib/firefox/mozilla.cfg").read_text()
+    assert document["policies"]["HttpsOnlyMode"] == ("disallowed" if name == "portal" else "force_enabled")
+    for pref in ("dom.security.https_only_mode", "dom.security.https_only_mode_pbm"):
+        assert f'lockPref("{pref}", {json.dumps(name != "portal")});' in autoconfig, name
     assert f'lockPref("browser.download.dir", {json.dumps(isolated_settings[name]["downloads"])});' in autoconfig
     assert 'lockPref("network.http.referer.XOriginPolicy", 2);' in autoconfig, name
     assert 'lockPref("network.http.referer.XOriginTrimmingPolicy", 2);' in autoconfig, name
@@ -111,6 +115,8 @@ for setting in (
 ):
     assert setting in identity_config, setting
 daily_values = {
+    "dom.security.https_only_mode": True,
+    "dom.security.https_only_mode_pbm": True,
     "privacy.resistFingerprinting": bool(windows_domains),
     "privacy.fingerprintingProtection": bool(windows_domains),
     "webgl.disabled": bool(windows_domains),

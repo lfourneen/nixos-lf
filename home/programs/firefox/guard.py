@@ -105,6 +105,19 @@ def local_ui(values):
             and re.fullmatch(re.escape(authority) + r"(?::[0-9]+)?", target.netloc, re.IGNORECASE) is not None)
 
 
+def portal_target(value):
+    """Give Firefox an explicit HTTP URL for a bare IP, bypassing URL fixup."""
+    if '://' not in value:
+        address = ipaddress.ip_address(value)
+        host = f'[{address}]' if address.version == 6 else str(address)
+        value = f'http://{host}/'
+    target = urlsplit(value)
+    if (target.scheme not in ('http', 'https') or target.username is not None
+            or target.port not in (None, 80, 443) or '%' in target.netloc):
+        raise ValueError('portal requires a literal IP or an HTTP(S) URL on port 80/443')
+    return value, str(ipaddress.ip_address(target.hostname))
+
+
 def verify_running_generation(profile, binary):
     # Gecko's Linux lock symlink records the owning PID. Refuse remoting into
     # an older package: checking new files cannot update a running process.
@@ -147,7 +160,8 @@ def prepare(settings, binary, values=(), check=None, check_core=None, check_font
     if portal:
         grant = state.portal_authority(**freshness)
         if grant is None:
-            raise ValueError("the portal browser is available only in verified explicit Mode A")
+            raise ValueError("portal requires verified Mode A firewall rules; check proxy-status "
+                             "or use mihomo-off to leave proxy or blocked mode")
     else:
         require_proxy = settings.get("requireProxy")
         loopback = not require_proxy and local_ui(values)
@@ -198,21 +212,20 @@ def main():
         if os.geteuid() == 0:
             raise ValueError("run Firefox as the desktop user")
         settings = json.loads(Path(sys.argv[1]).read_text())
-        check_only = sys.argv[3:] == ["--check"]
+        values = sys.argv[3:]
+        check_only = values == ["--check"]
         temporary = None
         if settings.get('ephemeral'):
-            if len(sys.argv[3:]) != 1:
-                raise ValueError('portal browser requires one explicit literal-IP HTTP(S) URL')
-            target = urlsplit(sys.argv[3])
-            if target.scheme not in ('http', 'https') or target.username or target.password or target.port not in (None, 80, 443):
-                raise ValueError('portal requires a plain HTTP(S) address on port 80/443')
-            address = str(ipaddress.ip_address(target.hostname))
+            if len(values) != 1:
+                raise ValueError('portal browser requires one literal IP or literal-IP HTTP(S) URL')
+            url, address = portal_target(values[0])
+            values = [url]
             temporary = tempfile.TemporaryDirectory(prefix='firefox-portal-', dir=settings['runtime'])
             settings = dict(settings, launchSettings=sys.argv[1],
                             profile=temporary.name + '/profile', cache=temporary.name + '/cache',
                             downloadsSource=temporary.name + '/downloads', lifetime=900, portalAddress=address)
         try:
-            command = prepare(settings, sys.argv[2], () if check_only else sys.argv[3:],
+            command = prepare(settings, sys.argv[2], () if check_only else values,
                               check_only=check_only)
             if check_only:
                 outer_sandbox(settings).prerequisites(settings)

@@ -309,7 +309,17 @@ class LaunchTests(unittest.TestCase):
 
 
 class StrictBrowserTests(unittest.TestCase):
-    def test_portal_checks_explicit_verified_direct_without_dns_and_binds_one_grant(self):
+    def test_portal_target_defaults_only_bare_ips_to_http(self):
+        self.assertEqual(guard.portal_target('192.168.1.1'), ('http://192.168.1.1/', '192.168.1.1'))
+        self.assertEqual(guard.portal_target('::1'), ('http://[::1]/', '::1'))
+        for url in ('http://192.168.1.1:80/login?a=b', 'https://192.168.1.1:443/'):
+            self.assertEqual(guard.portal_target(url), (url, '192.168.1.1'))
+        for value in ('example.org', 'http://example.org', 'http://user@192.168.1.1',
+                      'ftp://192.168.1.1', 'http://192.168.1.1:8080', '--profile'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                guard.portal_target(value)
+
+    def test_portal_checks_verified_direct_without_dns_and_binds_one_grant(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             mode_path, netsec = root / 'proxy-mode', root / 'netsec'
@@ -334,22 +344,29 @@ class StrictBrowserTests(unittest.TestCase):
                     boot_id=boot, monotonic_seconds=stamp)))
             intent = mode_path / 'intent'
             publish('direct')
-            for mode, requested, age in [('direct', None, 0), ('direct', 'auto', 0),
+            (netsec / 'dns-failed').write_text('dns-upstream.service\n')
+            self.assertEqual(guard.prepare(settings, '/unused', check_only=True), [])
+            self.assertEqual(settings['portalAuthority'], (boot, 5))
+            self.assertFalse(intent.exists())
+            with self.assertRaisesRegex(ValueError, 'authorization changed'):
+                guard.prepare(settings, '/unused', check_fonts=lambda _: intent.write_text('proxy'))
+            intent.unlink()
+            (mode_path / 'core-seen').touch()
+            for mode, requested, age in [('direct', None, 0), ('direct', 'auto', 0), ('direct', 'proxy', 0),
                     ('proxy', 'proxy', 0), ('blocked', 'direct', 0), ('direct', 'direct', 15)]:
                 with self.subTest(mode=mode, requested=requested, age=age):
                     if requested:
                         intent.write_text(requested)
                     publish(mode, age=age)
-                    with self.assertRaisesRegex(ValueError, 'verified explicit Mode A'):
+                    with self.assertRaisesRegex(ValueError, 'verified Mode A'):
                         guard.prepare(settings, '/unused', check_only=True)
                     self.assertFalse(profile.exists())
             publish('direct')
-            (netsec / 'dns-failed').write_text('dns-upstream.service\n')
             self.assertEqual(guard.prepare(settings, '/unused', check_only=True), [])
             self.assertEqual(settings['portalAuthority'], (boot, 5))
             alarm = netsec / 'failed'
             alarm.write_text('nftables-verify\n')
-            with self.assertRaisesRegex(ValueError, 'verified explicit Mode A'):
+            with self.assertRaisesRegex(ValueError, 'verified Mode A'):
                 guard.prepare(settings, '/unused', check_only=True)
             alarm.unlink()
             with self.assertRaisesRegex(ValueError, 'authorization changed'):
