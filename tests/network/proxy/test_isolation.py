@@ -12,6 +12,34 @@ r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
 
 
+class PortalRedirectTests(unittest.TestCase):
+    def test_gateway_redirects(self):
+        for code in (301, 302, 303, 307, 308):
+            response = (f'HTTP/1.1 {code} Redirect\r\nlOcAtIoN: //1.0.0.1:80/eportal/'
+                        'index.jsp?url=http://192.168.1.1/\r\n\r\n').encode()
+            self.assertEqual(r.portal_redirect(response), '1.0.0.1')
+        html = b'HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n'
+        for body in (b'<script>top.location.href = "http://8.8.4.4/login"</script>',
+                     b"<script>window.location.replace('https://8.8.4.4:443/')</script>",
+                     b'<meta http-equiv="refresh" content="0; url=http://8.8.4.4/">'):
+            self.assertEqual(r.portal_redirect(html + body), '8.8.4.4')
+        self.assertIsNone(r.portal_redirect(html + b'<img src="http://8.8.4.4/">'))
+
+    def test_untrusted_redirects_do_not_expand_access(self):
+        for location in ('/', 'http://login.invalid/', 'ftp://1.0.0.1/', 'http://1.0.0.1:8080/',
+                         'http://user@1.0.0.1/', 'http://127.0.0.1/', 'http://[::1]/',
+                         'http://169.254.169.254/', 'http://100.100.100.200/', 'http://10.0.0.1/',
+                         'http://224.0.0.1/', 'http://[bad/', 'http://1.0.0.1:bad/',
+                         'http://1.0.0.1/\r\nLocation: http://8.8.4.4/'):
+            with self.subTest(location=location):
+                response = f'HTTP/1.1 302 Found\r\nLocation: {location}\r\n\r\n'.encode()
+                self.assertIsNone(r.portal_redirect(response))
+        for response in (b'HTTP/1.1 200 OK\r\nLocation: http://1.0.0.1/\r\n\r\n',
+                         b'HTTP/1.1 302 Found\r\nLocation: http://1.0.0.1',
+                         b'HTTP/1.1 404 Error\r\n\r\nLocation: http://1.0.0.1/\r\n\r\n'):
+            self.assertIsNone(r.portal_redirect(response))
+
+
 class RelayTests(unittest.IsolatedAsyncioTestCase):
     async def connect_relay(self, peer, **options):
         directory = self.enterContext(tempfile.TemporaryDirectory(prefix='relay-'))

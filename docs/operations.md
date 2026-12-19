@@ -58,7 +58,7 @@ Use `proxy-status --json` for sanitized fetch, validation, and rollback summarie
 
 ### Portal login
 
-In **A**, run `firefox-portal 192.168.1.1` as soon as the firewall policy is verified, even if DNS is offline. A bare IP opens over HTTP. An explicit HTTPS URL keeps HTTPS. From **B** or **C**, first use `mihomo-off` to switch to **A**. The temporary relay allows only ports 80 and 443 on the selected IP for up to 15 minutes.
+In **A**, run `firefox-portal 192.168.1.1` as soon as the firewall policy is verified, even if DNS is offline. A bare IP opens over HTTP. An explicit HTTPS URL keeps HTTPS. From **B** or **C**, first use `mihomo-off` to switch to **A**. If the gateway redirects to a public IPv4 login server, keep using the gateway address in the command. The relay learns the login IP anew for each session and allows only ports 80 and 443 on these two addresses for up to 15 minutes.
 
 ## Switching modes
 

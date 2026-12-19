@@ -362,10 +362,22 @@ def readiness(**kwargs):
 finally:
     core.terminate(); core.wait(timeout=10)
 
-# The separate portal transport reaches exactly the selected literal address;
-# it does not inherit the daily browser's ordinary/strict proxy choices.
-portal_origin=ThreadingHTTPServer(('1.0.0.1',80),Direct)
-threading.Thread(target=portal_origin.serve_forever, daemon=True).start()
+# All three addresses have live listeners. Only the gateway can introduce
+# one public address, and revocation must also tear down that new path.
+class Portal(Direct):
+    def do_GET(self):
+        if self.path in ('/login', '/another'):
+            address = '1.0.0.1' if self.path == '/login' else '1.1.1.1'
+            self.send_response(302)
+            self.send_header('Location', f'http://{address}/marker')
+            self.end_headers()
+        else:
+            super().do_GET()
+
+command('ip', 'addr', 'add', '10.0.0.1/32', 'dev', 'lo')
+for ip in ('10.0.0.1', '1.0.0.1', '1.1.1.1'):
+    portal_origin = ThreadingHTTPServer((ip, 80), Portal)
+    threading.Thread(target=portal_origin.serve_forever, daemon=True).start()
 portal_socket='/run/fixture-portal.sock'
 boot = stage.boot_id(state)
 Path('/run/portal-readiness.py').write_text(
@@ -375,7 +387,7 @@ Path('/run/portal-settings.json').write_text(json.dumps(
     dict(stateModule='/run/portal-readiness.py', maxAge=10, verificationMaxAge=10)))
 Path('/run/fixture-mode').write_text('direct')
 portal_proxy=subprocess.Popen([s['python'],s['network'],'portal','/run/portal-settings.json',
-    '--socket',portal_socket,'--address','1.0.0.1','--boot-id',boot,'--policy-version','1'])
+    '--socket',portal_socket,'--address','10.0.0.1','--boot-id',boot,'--policy-version','1'])
 try:
     deadline=time.monotonic()+5
     while not Path(portal_socket).exists():
@@ -384,6 +396,11 @@ try:
     portal_client=['ip','netns','exec','browser',s['python'],s['network'],'browser',
         '--socket',portal_socket,'--port','18080','--','curl','--noproxy','','-fsS','--max-time','4',
         '-x','http://127.0.0.1:18080']
+    assert command(*portal_client,'http://10.0.0.1/marker').stdout == 'direct'
+    assert subprocess.run(portal_client+['http://1.0.0.1/marker'],capture_output=True).returncode
+    assert command(*portal_client, '-L', 'http://10.0.0.1/login').stdout == 'direct'
+    for host in ('1.0.0.1', '10.0.0.1'):
+        assert subprocess.run(portal_client + ['-L', f'http://{host}/another'], capture_output=True).returncode
     assert command(*portal_client,'http://1.0.0.1/marker').stdout == 'direct'
     assert subprocess.run(portal_client+['http://1.1.1.1/forbidden'],capture_output=True).returncode
     assert subprocess.run(portal_client+['http://1.0.0.1:18082/forbidden'],capture_output=True).returncode

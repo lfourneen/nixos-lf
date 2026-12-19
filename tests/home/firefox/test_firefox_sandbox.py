@@ -91,16 +91,17 @@ def serve():
 
     class Origin(BaseHTTPRequestHandler):
         def do_GET(self):
+            query = '/eportal/index.jsp?userip=100.64.0.2&url=http://192.168.1.1/'
             if self.path == '/':
+                self.send_response(302)
+                self.send_header('Location', 'http://1.0.0.1' + query)
+                self.end_headers()
+                return
+            if self.path == '/script':
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html')
                 self.end_headers()
-                self.wfile.write(b'<title>Portal</title><script>fetch("/loaded")</script>')
-                return
-            if self.path == '/loaded':
-                Path('/run/firefox-portal-loaded').touch()
-                self.send_response(204)
-                self.end_headers()
+                self.wfile.write(f'<script>location.replace("http://8.8.4.4{query}")</script>'.encode())
                 return
             if self.path != '/hello':
                 self.send_error(404)
@@ -114,6 +115,26 @@ def serve():
             self.wfile.write(body)
             Path('/run/firefox-portal-visited').touch()
 
+    class Login(BaseHTTPRequestHandler):
+        def do_GET(self):
+            entry = '/portal/entry/pc/authenticate;flowParams=undefined;from='
+            if self.path == '/eportal/index.jsp?userip=100.64.0.2&url=http://192.168.1.1/':
+                self.send_response(302)
+                self.send_header('Location', entry)
+            elif self.path == entry:
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html')
+                self.end_headers()
+                self.wfile.write(b'<title>Portal</title><script>fetch("/loaded")</script>')
+                return
+            elif self.path == '/loaded':
+                Path('/run/firefox-portal-loaded-' + self.server.server_address[0]).touch()
+                self.send_response(204)
+            else:
+                self.send_error(404)
+                return
+            self.end_headers()
+
     class StrictEndpoint(BaseRequestHandler):
         def handle(self):
             pass
@@ -125,6 +146,9 @@ def serve():
         server = UnixStreamServer(name, handler)
         os.chmod(path, 0o600)
         os.chown(path, manifest['uid'], 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    for ip in ('1.0.0.1', '8.8.4.4'):
+        server = ThreadingHTTPServer((ip, 80), Login)
         threading.Thread(target=server.serve_forever, daemon=True).start()
     ThreadingHTTPServer(('192.168.1.1', 80), Origin).serve_forever()
 

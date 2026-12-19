@@ -54,7 +54,7 @@ The daily transparent path runs under the desktop UID with system DNS and A/B/C 
 |---|---|---|
 | `firefox` | **A**, **B** with its selected path ready, or a literal loopback recovery URL under verified **A**, **B**, or **C** | Persistent daily profile using host networking |
 | `firefox-identity` | **B** with the strict inlet ready | Separate profile, cache, and downloads with uBlock Origin |
-| `firefox-portal IP_OR_URL` | Verified **A**, including boot | Temporary profile and a relay restricted to one literal IP on ports 80/443, for up to 15 minutes |
+| `firefox-portal IP_OR_URL` | Verified **A**, including boot | Temporary profile, ports 80/443 on the entry IP and up to one redirected login IP, for up to 15 minutes |
 
 With `my.firefox.dailyRequireProxy=false`, daily Firefox uses direct access in **A** and subscription `Rule` routing in **B**, which can include `DIRECT` rules. Daily Firefox can also open a single literal loopback HTTP(S) URL for the WebUI in verified **C** or while **B**'s remote path recovers. The optional Gost profile sends these loopback requests directly to the host. Setting `dailyRequireProxy=true` selects the same strict inlet used by the identity browser, including its **B** requirement for all launches.
 
@@ -64,7 +64,9 @@ Inside the core, the fixed `lf-strict` inlet routes through `lf-remote` and reje
 
 Both daily and identity profiles lock HTTPS-only mode as well as phishing, malware, and download protection, with certificate-warning bypass disabled (note that Safe Browsing can disclose query or download metadata, as [Mozilla explains](https://support.mozilla.org/en-US/kb/how-does-phishing-and-malware-protection-work)).
 
-On a fresh boot in **A**, `firefox-portal 192.168.1.1` opens `http://192.168.1.1/` once the firewall policy is verified, even with DNS offline. Only this temporary browser disables HTTPS-only mode. When direct access is revoked, the relay closes its connections and the launcher exits Firefox and clears the temporary profile, cache, and downloads.
+On a fresh boot in **A**, `firefox-portal 192.168.1.1` opens `http://192.168.1.1/` once the firewall policy is verified, even with DNS offline. Only this temporary browser disables HTTPS-only mode.
+
+A local IPv4 gateway can redirect to a public login server. The relay reads up to 32 KiB of the gateway’s HTTP response to recognize an HTTP redirect, a meta refresh, or a common JavaScript location change. It allows the first public IPv4 address it finds in such a redirect for this session only. The login server cannot add more destinations. When direct access is revoked, the relay closes its connections and the launcher exits Firefox and clears the temporary profile, cache, and downloads.
 
 Separate profiles isolate cookies and account state, though they do not anonymize a logged-in account. HTTP/3 and browser DoH are disabled in both profiles, identity Firefox also disables WebRTC, and proxy name resolution follows the shared [DNS and target policy](dns.md).
 

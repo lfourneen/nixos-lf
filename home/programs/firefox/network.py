@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import sys
@@ -235,8 +236,43 @@ async def host(settings):
             await asyncio.gather(watch, return_exceptions=True)
 
 
+def portal_redirect(response):
+    """Recognize a gateway handoff without fetching URLs or running page code."""
+    header, separator, body = response.partition(b'\r\n\r\n')
+    if not separator:
+        return None
+    status, *lines = header.split(b'\r\n')
+    parts = status.split()
+    if len(parts) < 2 or parts[0] not in (b'HTTP/1.0', b'HTTP/1.1'):
+        return None
+    if parts[1] in (b'301', b'302', b'303', b'307', b'308'):
+        locations = [line.split(b':', 1)[1].strip() for line in lines if line.lower().startswith(b'location:')]
+        if len(locations) != 1:
+            return None
+        target = locations[0]
+    elif parts[1] == b'200' and any(re.match(rb'content-type:\s*text/html\b', line, re.I) for line in lines):
+        # Some gateways use a script or meta refresh on a small HTML page.
+        match = re.search(
+            rb'''(?:\blocation(?:\.href)?\s*=\s*["']|\blocation\.(?:replace|assign)\s*\(\s*["']'''
+            rb'''|<meta\s+[^<>]{0,128}?\brefresh\b[^<>]{0,128}?\burl\s*=\s*["']?)'''
+            rb'''((?:https?:)?//[^"'\s<>]+)["'\s<>]''', body, re.I)
+        if not match:
+            return None
+        target = match[1]
+    else:
+        return None
+    try:
+        url = urlsplit(target.decode('latin-1'), scheme='http')
+        address = ipaddress.IPv4Address(url.hostname)
+        if (url.scheme in ('http', 'https') and url.username is None and url.port in (None, 80, 443)
+                and address.is_global and not address.is_multicast):
+            return str(address)
+    except ValueError:
+        pass
+    return None
+
+
 async def portal(args, settings):
-    # A literal, explicitly selected portal address is the sole remote target.
     ip = ipaddress.ip_address(args.address)
     if ip.is_multicast or ip.is_unspecified or str(ip) in ('169.254.169.254', '100.100.100.200', 'fd00:ec2::254'):
         raise ValueError('unsafe portal address')
@@ -250,6 +286,24 @@ async def portal(args, settings):
     if not allowed():
         raise ValueError('portal authorization is unavailable')
     active = set()
+    login = None
+
+    async def response(upstream, writer, learn):
+        # Pin at most one public IPv4 per session, before Firefox receives
+        # the redirect. Never learn from the login server or a TLS tunnel.
+        nonlocal login
+        prefix = b''
+        while learn and login is None and len(prefix) < 32768:
+            data = await upstream.read(32768 - len(prefix))
+            if not data or not allowed():
+                return
+            if login is None:  # Another response may have pinned it during read().
+                prefix += data
+                login = portal_redirect(prefix)
+            writer.write(data)
+            await writer.drain()
+        await copy(upstream, writer, allowed)
+
     async def client(reader, writer):
         task = asyncio.current_task()
         remote = None
@@ -265,16 +319,19 @@ async def portal(args, settings):
                 parsed = urlsplit('https://' + target)
             else:
                 parsed = urlsplit(target)
-            if parsed.hostname != args.address or parsed.port not in (None, 80, 443):
+            address = parsed.hostname
+            if not address or address not in (args.address, login) or parsed.port not in (None, 80, 443):
                 raise ValueError('portal target')
-            if parsed.username or parsed.password or parsed.scheme not in ('http', 'https'):
+            if parsed.username is not None or parsed.scheme not in ('http', 'https'):
                 raise ValueError('portal scheme')
             if not allowed():
                 return
             port = parsed.port or (443 if parsed.scheme == 'https' else 80)
-            upstream, remote = await asyncio.wait_for(asyncio.open_connection(args.address, port), 3)
+            upstream, remote = await asyncio.wait_for(asyncio.open_connection(address, port), 3)
             if not allowed():
                 return
+            learn = (method == 'GET' and parsed.scheme == 'http' and address == args.address and port == 80 and login is None
+                     and ip.version == 4 and not ip.is_global)
             if method == 'CONNECT':
                 writer.write(b'HTTP/1.1 200 Connection Established\r\n\r\n')
                 await writer.drain()
@@ -282,10 +339,19 @@ async def portal(args, settings):
                 path = parsed.path or '/'
                 if parsed.query:
                     path += '?' + parsed.query
-                remote.write((method + ' ' + path + ' ' + version).encode() + b'\r\n' + b'\r\n'.join(lines[1:]))
+                # Check and convert every proxy request, including the next
+                # same-site navigation. Each upstream stream serves one URL.
+                drop = {b'connection', b'proxy-connection'}
+                if learn:
+                    drop.add(b'accept-encoding')
+                fields = [line for line in lines[1:-2] if line.partition(b':')[0].lower() not in drop]
+                if learn:
+                    fields.append(b'Accept-Encoding: identity')
+                fields.append(b'Connection: close')
+                remote.write(b'\r\n'.join([(method + ' ' + path + ' ' + version).encode(), *fields, b'', b'']))
                 await remote.drain()
             tasks = [asyncio.create_task(copy(reader, remote, allowed)),
-                     asyncio.create_task(copy(upstream, writer, allowed))]
+                     asyncio.create_task(response(upstream, writer, learn))]
             try:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 for t in done:

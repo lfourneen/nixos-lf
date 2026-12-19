@@ -50,6 +50,8 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("test -S ${runtime}/wayland-0 && test -S ${runtime}/pulse/native", timeout=40)
         # Exercise a LAN literal without relying on Firefox's localhost exemptions.
         machine.succeed("ip address add 192.168.1.1/32 dev lo")
+        machine.succeed("ip address add 1.0.0.1/32 dev lo")
+        machine.succeed("ip address add 8.8.4.4/32 dev lo")
         machine.succeed("systemctl start firefox-mode-fixture")
         machine.wait_until_succeeds("test -S ${runtime}/mihomo/controller.sock && test -S /run/mihomo-strict/proxy.sock")
         machine.succeed("runuser -u ${desktop.name} -- env HOME=${pkgs.lib.escapeShellArg desktop.home} XDG_RUNTIME_DIR=${runtime} WAYLAND_DISPLAY=wayland-0 DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime}/bus ${python}/bin/python3 /etc/firefox-sandbox-test.py > /tmp/firefox-sandbox.log 2>&1", timeout=180)
@@ -77,12 +79,12 @@ pkgs.testers.runNixOSTest {
 
     daily = "${firefox}/bin/firefox"
     identity = "${identity}/bin/firefox-identity"
-    with subtest("fresh boot with offline DNS opens a bare portal IP over HTTP"):
+    with subtest("fresh boot with offline DNS follows the gateway to a public login IP"):
         publish("auto")
         machine.succeed(desktop(daily + " --check"))
         machine.fail(desktop(identity + " --check"))
         machine.succeed("systemd-run --no-block --collect --unit=fixture-portal-boot " + desktop("${portal}/bin/firefox-portal 192.168.1.1"))
-        machine.wait_for_file("/run/firefox-portal-loaded", timeout=25)
+        machine.wait_for_file("/run/firefox-portal-loaded-1.0.0.1", timeout=25)
         machine.succeed("test ! -e /run/proxy-mode/intent && echo proxy > /run/proxy-mode/intent")
         machine.wait_until_succeeds("test $(find ${runtime} -maxdepth 1 -name 'firefox-portal-*' | wc -l) = 0", timeout=15)
 
@@ -155,10 +157,10 @@ pkgs.testers.runNixOSTest {
         machine.fail(desktop(portal))
         machine.succeed(desktop(daily + " --check"))
         publish("direct")
-        machine.succeed("mv /run/firefox-portal-visited /run/firefox-portal-first-visit")
+        portal = "${portal}/bin/firefox-portal http://192.168.1.1/script"
         machine.succeed("systemd-run --no-block --collect --unit=fixture-portal-again " + desktop(portal))
         try:
-            machine.wait_for_file("/run/firefox-portal-visited", timeout=60)
+            machine.wait_for_file("/run/firefox-portal-loaded-8.8.4.4", timeout=25)
             restarted_id = browser_machine_id()
             assert len(restarted_id) == 32 and restarted_id not in (host_machine_id, identity_machine_id, portal_id)
         finally:
