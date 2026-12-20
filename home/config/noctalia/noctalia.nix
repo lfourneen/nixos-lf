@@ -228,7 +228,7 @@ let
         "8bury/mini-docker"
         "nightwatch75/todo"
         "lfourneen/waywallen-bridge"
-        "tmelik/system-monitor"
+        "lfourneen/system-monitor"
         "lfourneen/netcenter"
       ];
       source = [
@@ -331,7 +331,7 @@ let
         show_gpu_usage = "on";
         show_gpu_vram = "on";
         show_upload = false;
-        type = "tmelik/system-monitor:summary";
+        type = "lfourneen/system-monitor:summary";
       };
       tray = { drawer = true; drawer_columns = 5; };
       volume = { anchor = false; capsule = true; };

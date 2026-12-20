@@ -562,7 +562,7 @@
         },
         {
           "file": "home/config/noctalia/noctalia.nix",
-          "pattern": "\"tmelik/system-monitor\"\n"
+          "pattern": "\"lfourneen/system-monitor\"\n"
         },
         {
           "file": "home/config/noctalia/noctalia.nix",
