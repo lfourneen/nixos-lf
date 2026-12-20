@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/metacubex/http"
 	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
+	"github.com/metacubex/mihomo/component/lfguard"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 )
@@ -16,6 +18,43 @@ import (
 type lfSelectionProvider struct{ lfDelayFixtureProvider }
 
 func (lfSelectionProvider) Version() uint32 { return 1 }
+
+func TestLFManagedRecoveryTestsOnlyApprovedLeafObjects(t *testing.T) {
+	selector := func(name string, members ...C.Proxy) C.Proxy {
+		provider := lfSelectionProvider{lfDelayFixtureProvider{proxies: members}}
+		group, err := outboundgroup.NewSelector(outboundgroup.GroupCommonOption{Name: name},
+			outboundgroup.SelectorOption{}, members[0], []P.ProxyProvider{provider})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return adapter.NewProxy(group)
+	}
+	var started atomic.Int32
+	leaf := &lfDelayFixtureProxy{name: "a", started: &started}
+	remote := selector("lf-remote", leaf)
+	group := selector("application", &lfDelayFixtureProxy{name: "a"}, remote, leaf, leaf)
+	if leaves, batch := lfRecoveryLeaves(group, remote); !batch || len(leaves) != 1 || leaves[0] != leaf {
+		t.Fatal("recovery must exclude other objects, nested selectors and duplicates")
+	}
+	if leaves, batch := lfRecoveryLeaves(leaf, remote); batch || len(leaves) != 1 || leaves[0] != leaf {
+		t.Fatal("direct remote member was refused")
+	}
+	defer lfguard.Configure(nil)
+	for _, fixed := range []bool{false, true} {
+		if err := lfguard.Configure(map[string]any{
+			"prefixes": []string{"10.0.0.0/8"}, "delay-test-url": "https://probe.fixture/delay",
+			"require-protected-node-transport": true, "proxy-only": fixed,
+		}, "https://203.0.113.53/dns-query"); err != nil {
+			t.Fatal(err)
+		}
+		if ok := lfRecoverySample(context.Background(), leaf) > 0; ok == fixed {
+			t.Fatal("unexpected recovery eligibility")
+		}
+	}
+	if started.Load() != 1 {
+		t.Fatal("fixed exit sampled a remote node")
+	}
+}
 
 func TestLFManagedSelectorTrialRespectsOperatorSelectingTheSameLeaf(t *testing.T) {
 	provider := lfSelectionProvider{lfDelayFixtureProvider{proxies: []C.Proxy{

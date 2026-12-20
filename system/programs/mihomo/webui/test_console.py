@@ -388,6 +388,29 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body["result"], {"delays": {"东京 · 01": None, "香港 · 02": None}})
 
+    def test_recovery_delay_excludes_nonremote_members_and_never_takes_a_url(self):
+        _, token = self.pair()
+        group = "选择 / 应用"
+        catalog = {**NODES, group: dict(type="Selector", all=["东京 · 01", "DIRECT", "local"]),
+                   "DIRECT": dict(type="Direct"), "local": dict(type="Socks5")}
+        action = dict(action="nodes.delay-group", group=group, recovery=True)
+        with patch.object(console, "node_catalog", return_value=catalog), patch.object(
+                console, "controller", return_value={"东京 · 01": 35, "香港 · 02": 4, "local": 1}) as get:
+            self.assertEqual(self.request("/api/action", action)[0], 401)
+            self.assertEqual(self.request("/api/action", action, headers=token)[2]["result"],
+                             {"delays": {"东京 · 01": 35}})
+            get.assert_called_once_with(self.web.settings, "GET",
+                                        f"/proxies/{quote(group, safe='')}/recovery-delay", timeout=40)
+            get.reset_mock()
+            for args in [dict(action="nodes.delay", name="local", recovery=True),
+                         dict(action="nodes.delay", name="DIRECT", recovery=True),
+                         dict(action, url=SECRET_URL), dict(action, recovery=1)]:
+                self.assertEqual(self.request("/api/action", args, headers=token)[0], 400)
+            get.assert_not_called()
+            get.return_value = {"delay": 33}
+            self.assertEqual(console.perform({}, "nodes.delay", dict(name="东京 · 01", recovery=True)), {"delay": 33})
+            self.assertTrue(get.call_args.args[2].endswith("/recovery-delay"))
+
     def test_group_delay_requires_a_paired_session_and_a_selector(self):
         _, token = self.pair()
         with patch.object(console, "controller") as controller:

@@ -1387,6 +1387,15 @@ def verify_pending_refresh(settings, record):
         source_snapshot_current(settings, (runtime / 'effective').resolve()) and record.get('audit_context') == audit_context(settings))
     if current_authority and mode.get('reason') == 'observer-unavailable':
         return
+    # A single soft miss at the observation boundary, or a degraded Rules
+    # lease, is not enough evidence to reject a serving candidate. Leave it
+    # pending for another full round without extending the network lease.
+    if (current_authority and fresh and mode.get('mode') == 'proxy' and health.get('ok') is False
+            and type(health.get('policy_version')) is int and health['policy_version'] == mode.get('policy_version')
+            and time.monotonic() - record['monotonic_seconds'] < 90
+            and (health.get('reason') == 'rules-degraded'
+                 or health.get('failure_streak') == 1 and health.get('reason') in ('obs', 'dns', 'application', 'node'))):
+        return
     if healthy and current_authority:
         remember_settled(runtime, state, current, record['snapshot_at'], settings)
         audit(state, 'accepted', record['policy'], current, record['previous_digest'],

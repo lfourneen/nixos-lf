@@ -206,6 +206,87 @@ def recover_source(runtime):
         change.unlink()
 
 
+def blocked_node_recovery():
+    """Exercise the desktop socket while the strict selector points to a dead node."""
+    desktop = runpy.run_path('/etc/netsec_desktop.py')
+    def control(path, *args, root=False):
+        prefix = [] if root else ['setpriv', f"--reuid={desktop['USER'].pw_uid}", '--clear-groups']
+        sock = '/run/mihomo-core/core/mihomo.sock' if root else desktop['SOCKET']
+        result = run(*prefix, 'curl', '--noproxy', '*', '--max-time', '12', '-sS', '-w', '\n%{http_code}',
+                     '--unix-socket', sock, *args, f'http://localhost/proxies/{path}', timeout=15)
+        body, code = result.stdout.rsplit('\n', 1)
+        return int(code), json.loads(body) if body else {}
+
+    def select(name):
+        assert control('lf-remote', '-X', 'PUT', '-H', 'Content-Type: application/json',
+                       '--data-binary', json.dumps({'name': name}))[0] == 204
+
+    assert control('Choice/recovery-delay')[0] == 403
+    assert control('Choice/selection')[0] == 403
+    assert control('lf-remote/selection', root=True)[1]['match'] == 'Choice'
+    def trial(action, token):
+        body = {'action': action, 'token': token, 'name': 'Unavailable-18084'}
+        code, result = control('Choice/selection', '-X', 'PUT', '-H', 'Content-Type: application/json',
+                               '--data-binary', json.dumps(body), root=True)
+        assert code == 200, result
+        return result
+    current = control('Choice/selection', root=True)[1]
+    candidate = trial('trial', current['token'])
+    assert candidate['now'] == 'Unavailable-18084'
+    assert trial('rollback', candidate['token'])['now'] == current['now']
+    select('Unavailable-18084')
+    wait(lambda: status()['mode'] == 'blocked', timeout=100)
+    run('systemctl', 'start', 'nftables-verify.service', timeout=30)
+    request('domestic.fixture.example', allowed=False)
+    assert control('Recovered/delay?url=https://203.0.113.53/dns-query')[0] == 403
+    assert control('Recovered/recovery-delay?url=https://203.0.113.53/dns-query')[0] == 403
+    assert control('DIRECT/recovery-delay')[0] == 403
+    code, values = control('Choice/recovery-delay')
+    assert code == 200 and values.get('Recovered', 0) > 0 and values.get('Unavailable-18084') == 0, (code, values)
+    assert control('Recovered/recovery-delay')[1]['delay'] > 0
+    assert status()['mode'] == 'blocked'
+    request('domestic.fixture.example', allowed=False)
+    select('Recovered')
+    wait(lambda: status()['mode'] == 'proxy', timeout=45)
+    ready_proxy('rules')
+    print('Only the bounded session tests ran in C. A manual selection restored B.', flush=True)
+
+
+def automatic_recovery():
+    route('rules')
+    desktop = runpy.run_path('/etc/netsec_desktop.py')
+    def control(name, *args):
+        output = run('setpriv', f"--reuid={desktop['USER'].pw_uid}", '--clear-groups',
+                     'curl', '--noproxy', '*', '--max-time', '3', '-fsS', '--unix-socket', desktop['SOCKET'],
+                     *args, f'http://localhost/proxies/{name}').stdout
+        return json.loads(output)['now'] if output else None
+
+    runtime = Path('/run/proxy-mode')
+    report = Path('/run/proxy-application-health/status.json')
+    wait(lambda: report.exists() and json.loads(report.read_text())['checks']['rules-https'] == 'passed', timeout=90)
+    wait(lambda: not (runtime / 'profile-refresh-verifying.json').exists(), timeout=100)
+    groups = ('Choice', 'lf-dns', 'lf-remote')
+    assert all(control(group) == 'Fixture' for group in groups)
+    digest = (runtime / 'config-digest').read_text()
+    started = time.time()
+    for group in groups:
+        control(group, '-X', 'PUT', '-H', 'Content-Type: application/json', '--data-binary', '{"name":"Unavailable"}')
+    # No further controller writes. The application path cannot repair the
+    # strict inlet and must wait for a live lease before running its own trial.
+    wait(lambda: status()['mode'] == 'blocked', timeout=105)
+    wait(lambda: status()['mode'] == 'proxy', timeout=120)
+    ready_proxy('rules')
+    wait(lambda: json.loads(report.read_text()).get('recovered_at', 0) >= started, timeout=100)
+    assert all(control(group) == 'Fixture' for group in groups)
+    assert digest == (runtime / 'config-digest').read_text()
+    checks = json.loads(report.read_text())['checks']
+    assert checks['rules-https'] == checks['system-dns'] == 'passed', checks
+    history = json.loads((runtime / 'health-observations.json').read_text())
+    assert any(item.get('remote_leaf_rotated') and item['ok'] and item['at'] >= started for item in history)
+    print('DNS, strict and desktop HTTPS recovered automatically on the same snapshot.', flush=True)
+    run('proxy-control', 'off')
+
+
 def cached_recovery():
     route('rules')
     runtime = Path('/run/proxy-mode')
@@ -315,14 +396,16 @@ def cached_recovery():
             # A successful trial reports the new leaf's session in the same round.
             if (item.get('digest') == downloaded and item.get('ok') and not item.get('dns_leaf_rotated')
                     and item.get('dns_leaf') == recovered[:12] and item.get('dns_leaf_session') == 'ok'
-                    and item['layers'].get('session_sample', 1000) < 1000):
-                assert item['leaf_sessions'] == {'ok': 1, 'node-auth': 0, 'session-unavailable': 0}, item
+                    and item.get('dns_survey_tested', 0) >= 4):
+                assert item['leaf_sessions']['ok'] == 1 and item['dns_survey_ok'] == 1, item
+                assert item['dns_survey_total'] == 6 and sum(item['leaf_sessions'].values()) <= 4, item
                 return True
         return False
 
     wait(healthy_dns_sample, timeout=90)
-    print('The healthy DNS check sampled only the recovered leaf.', flush=True)
+    print('The bounded DNS survey retained the working selection.', flush=True)
     wait(lambda: json.loads(settled.read_text())['digest'] == downloaded, timeout=90)
+    blocked_node_recovery()
     run('systemctl', 'stop', 'control-recovered-node.service')
     wait(lambda: status()['mode'] == 'blocked', timeout=100)
     request('domestic.fixture.example', allowed=False)
@@ -467,10 +550,15 @@ def cold_start():
     print('The first start waited through cold health targets in C and committed B.', flush=True)
 
 
-def delay_origin():
+def delay_origin(automatic=False):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
         cold = True
+
+        def do_GET(self):
+            self.send_response(204 if automatic and self.path in ('/probe', '/desktop') else 404)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
 
         def do_HEAD(self):
             record = (self.path, self.client_address[0], self.connection.getsockname()[0])
@@ -493,6 +581,10 @@ def delay_origin():
     context.load_cert_chain(tls_path / 'trusted.pem', tls_path / 'trusted.key')
     server = ThreadingHTTPServer(('0.0.0.0', 17443), Handler)
     server.socket = context.wrap_socket(server.socket, server_side=True)
+    if automatic:
+        desktop = ThreadingHTTPServer(('203.0.113.10', 443), Handler)
+        desktop.socket = context.wrap_socket(desktop.socket, server_side=True)
+        threading.Thread(target=desktop.serve_forever, daemon=True).start()
     DELAY_READY.touch()
     server.serve_forever()
 
@@ -799,4 +891,5 @@ table inet routing_wire {
 
 if __name__ == '__main__':
     {'check': check, 'peer': old_peer, 'client': old_client, 'delay-origin': delay_origin,
+     'automatic-recovery': automatic_recovery, 'automatic-origin': lambda: delay_origin(True),
      'cold-start': cold_start, 'cached-recovery': cached_recovery}[sys.argv[1]]()

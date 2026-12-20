@@ -15,6 +15,7 @@ let
     uid = desktop.uid;
     gid = config.users.groups.${desktop.group}.gid;
     group_socket = "/run/mihomo-core/core/mihomo.sock";
+    recovery_tool = if p.recoverApplicationExit && p.runtimeRouting then ./health.py else null;
     strict_socket = if p.strictBrowser then "/run/mihomo-strict/proxy.sock" else null;
     strict_url = p.delayTestUrl;
     max_age = p.stateMaxAgeSeconds;
@@ -42,14 +43,14 @@ in
     '') ];
 
     systemd.services.proxy-application-health = {
-      description = "Observe system DNS and desktop HTTPS paths after a proxy selection changes";
+      description = "Check system DNS and desktop HTTPS paths and recover an eligible application exit";
       after = [ "network.target" "proxy-mode.service" ];
       serviceConfig = {
         Type = "oneshot";
         ExecStart = runProbe;
         RuntimeDirectory = "proxy-application-health";
         RuntimeDirectoryPreserve = true;
-        TimeoutStartSec = 15;
+        TimeoutStartSec = if p.recoverApplicationExit then 35 else 15;
         NoNewPrivileges = true;
         CapabilityBoundingSet = [ "CAP_SETUID" "CAP_SETGID" "CAP_DAC_READ_SEARCH" ];
         ProtectSystem = "strict";

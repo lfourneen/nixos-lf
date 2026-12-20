@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,6 +36,9 @@ func TestLFManagedDesktopRequiresCurrentB(t *testing.T) {
 	if _, ok := desktopAuthority(root, "current", 249); !ok {
 		t.Fatal("active Rules B was refused")
 	}
+	if _, ok := controllerAuthority(root, "current", 249, true); ok {
+		t.Fatal("B granted recovery authority")
+	}
 	if _, ok := desktopAuthority(root, "current", 250); ok {
 		t.Fatal("accepted a lease at its expiration")
 	}
@@ -49,6 +53,36 @@ func TestLFManagedDesktopRequiresCurrentB(t *testing.T) {
 	write("proxy-mode/state.json", `{"mode":"blocked","policy_version":4,"authorization_lease_seconds":60}`)
 	if _, ok := desktopAuthority(root, "current", 249); ok {
 		t.Fatal("accepted a live-looking lease in C")
+	}
+	blocked := strings.Replace(state, `"mode":"proxy"`, `"mode":"blocked"`, 1)
+	write("proxy-mode/state.json", blocked)
+	if _, ok := controllerAuthority(root, "current", 250, true); ok {
+		t.Fatal("accepted C before enforcement verification")
+	}
+	write("netsec/state.json", `{"boot_id":"boot","version":4,"result":"ok","detail":"blocked"}`)
+	if _, ok := controllerAuthority(root, "current", 250, true); !ok {
+		t.Fatal("verified blocked rules must allow limited samples after lease expiry")
+	}
+	if _, ok := desktopAuthority(root, "current", 249); ok {
+		t.Fatal("recovery also authorized normal desktop requests")
+	}
+	if _, ok := controllerAuthority(root, "old", 250, true); ok {
+		t.Fatal("accepted a stale snapshot")
+	}
+	for _, invalid := range []string{
+		strings.ReplaceAll(blocked, "rules", "proxy-only"),
+		strings.ReplaceAll(blocked, "ready", "switching"),
+		strings.ReplaceAll(blocked, `"routing_epoch":2`, `"routing_epoch":3`),
+	} {
+		write("proxy-mode/state.json", invalid)
+		if _, ok := controllerAuthority(root, "current", 250, true); ok {
+			t.Fatal("accepted an unbound policy")
+		}
+	}
+	write("proxy-mode/state.json", blocked)
+	write("dns-policy/sleeping", "")
+	if _, ok := controllerAuthority(root, "current", 250, true); ok {
+		t.Fatal("recovery allowed during sleep")
 	}
 	write("proxy-mode/state.json", state)
 	write("dns-policy/sleeping", "")

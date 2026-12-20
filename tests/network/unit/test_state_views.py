@@ -162,6 +162,23 @@ class StateTests(unittest.TestCase):
         self.assertEqual(value['reason'], 'network protection active')
         result = state.subscription_health('/missing/profiles', dict(result='restored', at=950), now=1100, fetch=value)
         self.assertFalse(result['update_failed'])
+        path.write_text(json.dumps(dict(at=1000, boot_id=BOOT, result='retrying', phase='pin-addresses')))
+        value = state.source_fetch(self.root, now=1100)
+        self.assertEqual(value['result'], 'retrying')
+        self.assertFalse(state.subscription_health('/missing/profiles', now=1100, fetch=value)['update_failed'])
+
+    def test_leaf_history_is_bound_to_the_snapshot_and_never_promotes_old_success(self):
+        directory = self.root / 'proxy-mode'
+        current = dict(boot_id=BOOT, routing_epoch=2, routing_policy_digest='a' * 64, digest='b' * 64, ok=False)
+        previous = dict(current, at=time.time() - 5, ok=True, remote_leaf_rotated=True, dns_leaf_rotated=True, dns_survey_ok=2,
+                        dns_survey_total=7, dns_survey_tested=4, remote_selection='private')
+        history = [previous, dict(previous, routing_epoch=3, dns_survey_ok=3),
+                   dict(previous, digest='c' * 64, dns_survey_ok=4), dict(previous, at=time.time() - 700)]
+        (directory / 'health-observations.json').write_text(json.dumps(history))
+        self.assertEqual(state.recent_leaf_activity(directory, current), {
+            'remote_recovered_at': int(previous['at']), 'dns_survey_ok': 2, 'dns_survey_total': 7,
+            'dns_survey_tested': 4, 'dns_switched_at': int(previous['at'])})
+        self.assertEqual(state.recent_leaf_activity(directory, dict(current, boot_id='other')), {})
 
     def test_application_status_is_tied_to_the_download(self):
         directory = self.root / 'proxy-mode'

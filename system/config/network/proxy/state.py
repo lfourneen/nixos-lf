@@ -94,7 +94,11 @@ def application_health(root=Path('/run')):
         return {}
     checks = {key: checks[key] for key in APPLICATION_PROBE_STAGES
               if checks.get(key) in ('passed', 'failed', 'not-probed')}
-    return dict(checks=checks, at=at) if checks else {}
+    result = dict(checks=checks, at=at)
+    recovered = record.get('recovered_at')
+    if fresh(recovered, time.time(), 600) and recovered <= at:
+        result['recovered_at'] = recovered
+    return result if checks else {}
 
 
 def observation_reasons(name, record, version, now, maximum):
@@ -210,7 +214,7 @@ def source_fetch(root=Path('/run'), boot=None, now=None):
     value = read(directory / 'source-fetch.json')
     boot = boot_identity(root) if boot is None else boot
     if (not boot or value.get('boot_id') != boot or
-            value.get('result') not in ('fetching', 'downloaded', 'failed', 'deferred', 'discarded') or
+            value.get('result') not in ('fetching', 'retrying', 'downloaded', 'failed', 'deferred', 'discarded') or
             not fresh(value.get('at'), time.time() if now is None else now, 7 * 86400)):
         return None
     result = {key: value[key] for key in ('at', 'result')}
@@ -465,6 +469,31 @@ def udp_probe_binding(root, boot, version, routing, source):
     })
 
 
+def recent_leaf_activity(directory, health):
+    """Advisory history, never a readiness or authorization input."""
+    try:
+        history = json.loads((directory / 'health-observations.json').read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(history, list):
+        return {}
+    result = {}
+    binding = ('boot_id', 'digest', 'routing_epoch', 'routing_policy_digest')
+    counts = ('dns_survey_ok', 'dns_survey_tested', 'dns_survey_total')
+    for item in reversed(history[-20:]):
+        if (not isinstance(item, dict) or not fresh(item.get('at'), time.time(), 600)
+                or not all(health.get(key) and health[key] == item.get(key) for key in binding)):
+            continue
+        if item.get('remote_leaf_rotated') is True:
+            result.setdefault('remote_recovered_at', int(item['at']))
+        if item.get('dns_leaf_rotated') is True:
+            result.setdefault('dns_switched_at', int(item['at']))
+        if all(type(item.get(key)) is int for key in counts):
+            for key in counts:
+                result.setdefault(key, item[key])
+    return result
+
+
 def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
               verification_maximum=420, boot_id=None, routing_target=None, routing_epoch=None,
               path="full"):
@@ -616,6 +645,8 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
         if routing.get('routing_requested') == 'proxy-only' and 'egress_epoch' in routing:
             health_current = health_current and all(health.get(key) == routing[key]
                 for key in ('egress_requested', 'egress_epoch'))
+    if health_current and routing.get('routing_requested') == 'rules':
+        health.update(recent_leaf_activity(directory, health))
     cache = read(directory / 'source-recovery-cache.json')
     cache_result = cache.get('result')
     if (not boot_id or cache.get('boot_id') != boot_id or not routing

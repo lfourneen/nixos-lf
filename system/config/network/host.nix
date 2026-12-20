@@ -30,6 +30,8 @@ in
   my.proxy.controlledSources = true;
   my.proxy.runtimeRouting = true;
   my.proxy.startupRecoveryFetch = true;
+  my.proxy.recoverStrictExit = true;
+  my.proxy.recoverApplicationExit = true;
   my.proxy.strictBrowser = true;
   my.proxy.transparentApplications = true;
   my.proxy.subscriptionTrust = "fixed";

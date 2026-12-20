@@ -553,6 +553,16 @@ let
         recoveryOnly = true;
       };
 
+      proxy-routing-automatic-vm = import ./network/proxy/control-vm.nix {
+        inherit pkgs;
+        runtime = managedRuntimeFor true;
+        managedSources = true;
+        assurance = true;
+        routing = true;
+        recoveryOnly = true;
+        automaticRecovery = true;
+      };
+
       proxy-single-egress-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
         runtime = managedRuntimeFor true;

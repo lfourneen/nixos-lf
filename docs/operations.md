@@ -14,7 +14,9 @@ Noctalia displays the authorization dialog. Enter your administrator password th
 
 To change the default node for apps in `rules`, open Nodes and look for **Default app egress**. The page opens on the manual group targeted by the overview’s `MATCH` rule. It keeps your group choice across refreshes and checks the default again when you switch sources. If the rule targets an automatic group or a single node, or the rule cannot be read, the page starts with the list of testable nodes. A switch changes only the selected group. Existing connections may keep using the previous node, and earlier rules still take precedence. In a terminal, use `mihomo-node list` to find the original group name, then run `mihomo-node use 'GROUP' 'NODE'`.
 
-`lf-remote` serves the strict inlet and health checks. Apps can still fail when the core probe passes. If desktop checks are enabled, compare the time and the two HTTPS results for the desktop and strict inlet on the Nodes page. Under **Advanced options**, you can select a separate node for `lf-dns`. If lookups fail, the system tries [automatic DNS recovery](proxy.md).
+This host [automatically checks and recovers nodes](proxy.md) in `rules`. `lf-dns` carries encrypted DNS, `lf-remote` serves the strict inlet and core health probes, and `MATCH` supplies the default app route. Each can fail independently. Nodes shows separate results and recent automatic switches. A switch can change the public IP of new connections.
+
+Keep the proxy on in **C**. When the core is running and the blocking policy is verified, choose **Test current paths** on Nodes to check all three selections, testing shared nodes once. You can also check a single node or group, or run `mihomo-node delay 'NAME' --recovery`. The result measures a session to a fixed DoH endpoint and is displayed separately from **B** web latency. Untested and unresponsive nodes have distinct labels. Results expire after two minutes. You can select another node while checks run. The system returns to **B** automatically after verification.
 
 On the Nodes page, **Latency** reports milliseconds. **Test all latencies** covers the selected rule group or all reviewed exits. To the left, **Speed** estimates download and upload rates in Mbps and shows connection setup time separately. A single test starts each direction with a small transfer (256 KiB down, 128 KiB up). If time permits, it continues up to 4 MiB down and 2 MiB up. Each direction has a 20-second deadline. If the second transfer stalls or breaks, the page marks the first complete sample with its size and the reason. Incomplete bytes never count. Upload time includes waiting for the response. The page shows separate errors for each direction and keeps the results only for this session.
 
@@ -45,7 +47,7 @@ If a candidate leaves forwarding unchanged and the current snapshot is still aut
 
 ### Recover a registered source
 
-When blocked in **C**, select a registered source and trigger recovery: applying an eligible cached candidate keeps the existing policy, whereas fetching a fresh one while blocked requires administrator approval for a bounded recovery lease. From the terminal, operators can also run:
+In **C**, selecting a registered source records your choice. Apply an eligible cached download to activate it. This can include a previously accepted snapshot from another source if it still passes policy checks. Fetching a fresh candidate while blocked requires administrator approval for a time-limited recovery lease. The following commands provide the same controls.
 
 ```sh
 sudo proxy-control recover --cached
@@ -181,9 +183,11 @@ Counts only cover drops with counters in those chains (`uncounted_rules` reports
 
 `proxy-status` splits update info across `Auto update` (schedule), `Profile refresh`/`Update result` (latest refresh), and `Profile vs runtime` (legacy import digest, when configured), while `proxy-policy` includes `profile_refresh` and `proxy-inspect` exposes up to 20 sanitized history entries.
 
+Automatic downloads make up to three attempts, 15 seconds apart. `retrying` indicates another attempt is pending. Only the final failure triggers a download alert. `pin-addresses` means fetching succeeded but resolving or validating node addresses failed. A `discarded` request after a protection change can re-enter scheduling after at least a minute, subject to the same health checks.
+
 `Subscription download` separates fetching/download errors from import: `deferred` means network protection postponed the attempt (not a failure, no popup), `Content audit` shows automatic content approval (not health acceptance), `restored` means startup reused an accepted snapshot, `verifying` means import is waiting for health acceptance, `fallback` means the rejected candidate was skipped in favor of the prior snapshot, and `rolled_back` means authority was restored and a core swap requested (check readiness fields to confirm core recovery). Failed latest updates are shown separately from subscription age so the prior acceptance time stays visible from the accepted source record, and differing digests only mean differing content, not which file is newer. Subscription switches share the same root policy without expanding `subscriptionAuditAllowedHosts`; if protected routes stay indeterminate, `enforce` keeps the old snapshot so you can inspect the audit category before adjusting policy.
 
-Every five minutes, the user notification timer reads local files and combines update/health failures into one message per round—deduplicating refresh failures by result and full digest, download failures by attempt time, and health failures by state transition (storing state privately in `$XDG_STATE_HOME/mihomo/refresh-notified.json` only after delivery succeeds, and never fetching subscriptions or popping up on success, recovery, audit warnings, or subscription age).
+Every five minutes, the user notification timer reads local files and combines update/health failures into one message per round—deduplicating refresh failures by result and full digest, download failures by attempt time, and health failures by state transition (storing state privately in `$XDG_STATE_HOME/mihomo/refresh-notified.json` only after delivery succeeds, and never fetching subscriptions or popping up on success, recovery, audit warnings, or subscription age). The timer skips the first transient node, resolver or observation failure. It still reports definite configuration and route faults at the next notification check.
 
 ### Subscription reachability
 

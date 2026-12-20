@@ -62,6 +62,8 @@
 
 核心侧的固定入口 `lf-strict` 走 `lf-remote`，拒绝 `DIRECT`、`COMPATIBLE` 和私网目标。`rules` 模式下这个组可以单独选节点；到了运行时 `proxy-only` 下，它会被绑死到和普通应用、DNS 相同的固定叶子，只有 root 出口事务才能换。WebUI 选组或 Global 模式都放宽不了这些规则，浏览器也没法直接碰宿主 TCP、LAN、本机 DNS 或公网。当然，已经排进队列或发出去的字节没法撤回，同桌面 UID 下其他未隔离的程序也依然受信任。
 
+本机在 `rules` 下开启了[严格入口自动恢复](proxy_CN.md)。**C** 中连续失败后，监督器可以将 `lf-remote` 换到验证通过的备选节点。严格 Firefox 的新连接可能改变公网 IP。固定出口不会自动轮换。
+
 日常和身份 profile 都锁定了 HTTPS-only 以及反钓鱼、恶意软件和下载保护，禁止绕过证书警告（不过 Safe Browsing 可能会披露查询或下载元信息，具体见 [Mozilla 说明](https://support.mozilla.org/en-US/kb/how-does-phishing-and-malware-protection-work)）。
 
 开机默认进入 **A** 时，防火墙策略通过校验后即可运行 `firefox-portal 192.168.1.1`，即使 DNS 离线也会直接打开 `http://192.168.1.1/`。只有这个临时浏览器关闭 HTTPS-Only。

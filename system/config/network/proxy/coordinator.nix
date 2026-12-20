@@ -271,6 +271,8 @@ let
       routing_mode = mode;
       dns_leaf_group = mode == "rules" && healthConfig.dns_leaf_group;
       session_urls = lib.optionals (mode == "rules") healthConfig.session_urls;
+      recover_strict_exit = mode == "rules" && healthConfig.dns_leaf_group && config.my.proxy.recoverStrictExit;
+      survey_dns = mode == "rules" && healthConfig.dns_leaf_group && config.my.proxy.profileRefreshPolicy == "auto";
       real_dns_port = if mode == "proxy-only" then port.coreRealDns else null;
       ip_tunnel = if mode == "proxy-only" then config.my.proxy.ipTunnelSettings else null;
       tun_route_classes = if mode == "proxy-only"

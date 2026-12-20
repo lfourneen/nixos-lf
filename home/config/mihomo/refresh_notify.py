@@ -26,7 +26,10 @@ def notify(refresh, directory, send, health=None, fetch=None):
         if fetch and fetch['result'] == 'failed':
             key = 'download:' + str(fetch['at'])
             if key not in seen:
-                messages.append('Subscription download failed · ' + (fetch.get('reason') or fetch.get('phase') or 'worker failure'))
+                detail = fetch.get('reason') or fetch.get('phase') or 'worker failure'
+                if fetch.get('phase') == 'pin-addresses':
+                    detail = 'node address validation · ' + detail
+                messages.append('Subscription download failed · ' + detail)
                 seen.append(key)
         if refresh and refresh['result'] in ('fallback', 'rolled_back', 'refused'):
             key = refresh['result'] + ':' + refresh['digest']
@@ -39,11 +42,15 @@ def notify(refresh, directory, send, health=None, fetch=None):
         old_states = old_states if isinstance(old_states, dict) else {}
         states = {}
         reason = (health or {}).get('reason')
-        if reason not in ('node', 'tun', 'dns', 'config', 'route', 'obs', 'direct-mode', 'no-tun', 'core-gone'):
+        if reason not in ('node', 'tun', 'dns', 'config', 'route', 'obs', 'direct-mode', 'no-tun', 'core-gone',
+                          'application', 'rules-degraded', 'controller-unavailable', 'observer-unavailable'):
             reason = 'obs'
         if health:
             states['health'] = 'ok' if health.get('ok') is True else reason
-            if states['health'] != 'ok' and old_states.get('health') != states['health']:
+            if (reason in ('rules-degraded', 'obs', 'node', 'application', 'dns')
+                    and not health.get('ok') and health.get('failure_streak') in (0, 1)):
+                states['health'] = old_states.get('health', 'ok')
+            elif states['health'] != 'ok' and old_states.get('health') != states['health']:
                 messages.append('Proxy health warning: ' + reason)
         if messages:
             # Combine failures in one message and advance deduplication only

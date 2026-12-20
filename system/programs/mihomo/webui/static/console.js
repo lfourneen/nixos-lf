@@ -24,6 +24,19 @@ const terms = {
   preparing: "准备中",
   verifying: "验证中",
   downloading: "下载中",
+  fetching: "正在获取订阅",
+  retrying: "暂时失败，正在重试",
+  downloaded: "已下载",
+  discarded: "请求条件已改变，已丢弃",
+  deferred: "已推迟",
+  "names-deferred": "仅名称变化，沿用当前连接",
+  "pin-addresses": "节点地址解析与校验",
+  "validator-dns": "受管 DNS 解析失败",
+  "application-dns": "系统 DNS 解析失败",
+  "remote-outage": "远端链路异常",
+  "target-unavailable": "探测目标不可用",
+  "session-unavailable": "节点会话不可用",
+  "node-auth": "节点认证被拒绝",
   failed: "失败",
   refused: "已拒绝",
   rejected: "已拒绝",
@@ -109,6 +122,26 @@ const englishErrors = {
 };
 
 const english = {
+  "远端连接异常": "Remote connection degraded",
+  "系统正在复查远端连接，完整检查通过后自动续租。": "Remote connectivity is being rechecked. A successful full check renews the lease.",
+  "DNS 节点会话失败，缓存仍可能回答查询。": "The DNS node session failed. Cached answers may still be available.",
+  "三路检查": "Test current paths",
+  "{time} 已自动切换 lf-dns。": "lf-dns switched automatically at {time}.",
+  "检查缓存": "Check cache",
+  "已选订阅，请使用缓存或授权重新下载。": "Source selected. Use the cache or authorize a download.",
+  "严格入口未响应，系统会复测 lf-remote。": "The strict inlet did not respond. The system will recheck lf-remote.",
+  "受管 DNS 查询失败，系统会检查 lf-dns 和备选节点。": "Managed DNS lookup failed. The system will check lf-dns and its alternatives.",
+  "多个路径使用同一节点。": "Several paths share a node.",
+  "系统会自动复查，验证通过后恢复联网。也可在“节点与出口”查看三路检查结果或直接切换节点。": "Automatic checks continue. Service resumes after verification. You can also test current paths or switch nodes under Nodes.",
+  "保护模式下，切换只会选择订阅。请使用可用缓存或授权重新下载，验证后才会启用。": "In protected mode, switching selects the source. Use an eligible cache or authorize a download to verify and activate it.",
+  "模式 C 只测受管远端节点到指定 DNS 端点的 HTTPS 会话延迟。成功仅表示该会话可用。可边测边切换节点。": "Mode C measures only HTTPS sessions through managed remote nodes to configured DNS endpoints. A successful sample verifies that session alone. You can switch nodes during testing.",
+  "严格入口 HTTP": "Strict HTTP",
+  "受管 DNS": "Managed DNS",
+  "系统 DNS": "System DNS",
+  "近 30 分钟 DNS 候选已测 {tested}/{total}，可用 {ok}": "DNS sessions over 30 min · {tested}/{total} sampled, {ok} passed",
+  "{time} 已自动切换 lf-remote，严格入口的公网 IP 可能改变。": "lf-remote switched automatically at {time}. The public IP of the strict inlet may have changed.",
+  "{time} 已自动切换默认应用节点，新连接的公网 IP 可能改变。": "The default application node switched automatically at {time}. New connections may use a different public IP.",
+  "未响应": "No response",
   "跳过主内容": "Skip to main content",
   "控制台导航": "Console navigation",
   "Mihomo 概览": "Mihomo overview",
@@ -401,6 +434,19 @@ const englishTerms = {
   preparing: "preparing",
   verifying: "verifying",
   downloading: "downloading",
+  fetching: "fetching subscription",
+  retrying: "retrying after a failed attempt",
+  downloaded: "downloaded",
+  discarded: "request changed, discarded",
+  deferred: "deferred",
+  "names-deferred": "only names changed, keeping connections",
+  "pin-addresses": "node address resolution and validation",
+  "validator-dns": "managed DNS lookup failed",
+  "application-dns": "system DNS lookup failed",
+  "remote-outage": "remote path unavailable",
+  "target-unavailable": "probe target unavailable",
+  "session-unavailable": "node session unavailable",
+  "node-auth": "node authentication rejected",
   failed: "failed",
   refused: "refused",
   rejected: "rejected",
@@ -524,6 +570,9 @@ const state = {
   ruleEgress: null,
   ruleEgressRead: 0,
   delays: new Map(),
+  delayJob: null,
+  selecting: false,
+  noticeVersion: 0,
   sourceError: "",
   nodeError: "",
   pending: false,
@@ -669,15 +718,16 @@ function make(tag, className, value) {
   return item;
 }
 
-function control(label, listener, disabled = false) {
+function control(label, listener, disabled = false, pending = state.pending) {
   const button = make("button", "button small outline", label);
   button.type = "button";
-  button.disabled = disabled || state.pending;
+  button.disabled = disabled || pending;
   button.addEventListener("click", listener);
   return button;
 }
 
 function notice(message, kind = "", variables = null) {
+  state.noticeVersion += 1;
   const box = element("notice");
   box.textContent = tr(message, variables);
   if (box.firstChild && Object.hasOwn(english, message)) {
@@ -729,7 +779,11 @@ function renderSessionControls() {
 }
 
 function setSession(token, expiresAt) {
-  if (token !== state.token) clearSpeeds();
+  if (token !== state.token) {
+    clearSpeeds();
+    state.delayJob = null;
+    state.delays.clear();
+  }
   window.clearTimeout(state.sessionExpiry);
   if (!token && state.token && readSession()?.token === state.token) {
     try { window.localStorage.removeItem(SESSION_KEY); } catch {}
@@ -813,23 +867,31 @@ async function updateStatus() {
   const previous = state.status;
   const routeChanged = previous?.routing_epoch !== status.routing_epoch || previous?.routing_applied !== status.routing_applied
     || previous?.egress_requested !== status.egress_requested || previous?.mode !== status.mode || previous?.ready !== status.ready;
-  const generationChanged = previous?.speed_binding !== status.speed_binding;
+  const generationChanged = previous?.speed_binding !== status.speed_binding
+    || previous?.node_generation !== status.node_generation || previous?.routing_requested !== status.routing_requested;
   const sourceChanged = previous?.node_source !== status.node_source;
   if (sourceChanged) resetNodeChoice();
   const changed = generationChanged || routeChanged || sourceChanged;
   if (changed) {
     clearSpeeds();
+    state.delayJob = null;
+    state.delays.clear();
     state.ruleEgress = null;
     state.ruleEgressRead += 1;
     state.exitDelays.clear();
     state.nodeRead += 1;
     state.groups = [];
     state.leaves = [];
+  } else if (rulesRecovery(status)) {
+    for (const [key, item] of state.delays) {
+      if (performance.now() - item.at > 120000) state.delays.delete(key);
+    }
   }
   state.status = status;
   renderStatus();
   if (changed && state.view === "nodes") renderNodes();
-  return changed;
+  return changed || previous?.application_health?.recovered_at !== status.application_health?.recovered_at
+    || previous?.last_proxy_health?.dns_switched_at !== status.last_proxy_health?.dns_switched_at;
 }
 
 function resetNodeChoice() {
@@ -899,10 +961,24 @@ function renderEgress() {
   select.value = state.egress.some((node) => node.id === choice) ? choice : "";
 }
 
+function rulesMode(status) {
+  return (status.routing_requested || status.routing_applied) === "rules"
+    && status.routing_applied !== "proxy-only" && !status.egress_requested;
+}
+
+function rulesRecovery(status = state.status) {
+  return status?.mode === "blocked" && rulesMode(status);
+}
+
+function rulesDegraded(status) {
+  return status?.mode === "proxy" && rulesMode(status) && status.last_proxy_health?.ok === false
+    && status.last_proxy_health.failure_stages?.includes("mixed-request");
+}
+
 async function updateRuleEgress() {
   const token = state.token;
   const read = ++state.ruleEgressRead;
-  if (state.status?.mode !== "proxy" || !state.status.ready) return "";
+  if (!rulesRecovery() && (state.status?.mode !== "proxy" || (!state.status.ready && !rulesMode(state.status)))) return "";
   let result = null;
   let issue = "";
   try {
@@ -934,7 +1010,7 @@ async function updateNodes() {
     return error;
   }
   state.nodeError = "";
-  state.delays.clear();
+  if (!rulesRecovery() && !state.delayJob) state.delays.clear();
   try {
     const result = await request("/api/nodes");
     if (read !== state.nodeRead) return "";
@@ -970,8 +1046,10 @@ function renderStatus() {
     description = "系统正在停止核心并恢复直连，完成后会自动更新。";
     badge = "关闭中";
   } else if (mode === "proxy") {
-    headline = ready ? "代理运行中" : "代理验证中";
-    description = "策略验证、TUN 和 DNS 状态由系统服务维护。";
+    headline = rulesDegraded(status) ? "远端连接异常" : ready ? "代理运行中" : "代理验证中";
+    description = rulesDegraded(status)
+      ? failureSummary(status) + " · " + tr("系统正在复查远端连接，完整检查通过后自动续租。")
+      : "策略验证、TUN 和 DNS 状态由系统服务维护。";
     badge = "模式 B";
   } else if (mode === "direct") {
     headline = "直连模式";
@@ -990,8 +1068,9 @@ function renderStatus() {
     } else {
       const failure = failureSummary(status);
       headline = "流量已阻断";
-      description = failure
-        ? tr("代理验证未通过。失败原因：{reason}。请在“路由控制”中选择一个固定出口并应用，验证通过后会恢复代理。", {reason: failure})
+      description = rulesRecovery(status)
+        ? (failure ? tr("代理未通过验证：") + failure + " · " : "") + tr("系统会自动复查，验证通过后恢复联网。也可在“节点与出口”查看三路检查结果或直接切换节点。")
+        : failure ? tr("代理验证未通过。失败原因：{reason}。请在“路由控制”中选择一个固定出口并应用，验证通过后会恢复代理。", {reason: failure})
         : "系统处于保护状态。请在“路由控制”中选择一个固定出口并应用。验证通过后会恢复代理。";
       badge = "模式 C";
     }
@@ -1005,6 +1084,7 @@ function renderStatus() {
   const fixed = state.egress.find((item) => item.id === status.egress_requested);
   const activeFixed = activeRoute === "proxy-only";
   const rule = state.ruleEgress;
+  const ruleDelay = rulesRecovery(status) ? state.delays.get(rule?.node)?.delay : rule?.delay;
   const fixedDelay = state.exitDelays.has(fixed?.id) ? state.exitDelays.get(fixed.id)
     : (!fixed?.name || fixed.name === rule?.node ? rule?.delay : null);
   text("egress-head", mode === "direct" ? tr("出站方式")
@@ -1016,7 +1096,7 @@ function renderStatus() {
     : activeFixed ? [fixed?.protocol || rule?.type, fixedDelay ? fixedDelay + " ms" : tr("延迟未测"), tr("固定出口")]
         .filter(Boolean).join(" · ")
     : activeRoute === "rules" ? (rule?.node
-        ? [rule.group || tr("规则组"), rule.delay ? rule.delay + " ms" : tr("延迟未测"), rule.type]
+        ? [rule.group || tr("规则组"), ruleDelay ? ruleDelay + " ms" : tr("延迟未测"), rule.type]
             .filter(Boolean).join(" · ")
         : tr("未读取到规则默认出口")) : "—");
   for (const id of ["overview-route", "route-applied"]) text(id, term(activeRoute));
@@ -1082,6 +1162,16 @@ function renderSources() {
   const note = state.sourceError || (records.length ? "" : tr("暂无登记来源，请先导入订阅。"));
   hidden("source-empty", !note);
   text("source-empty", note);
+  const blocked = state.status?.mode === "blocked";
+  const fetch = state.status?.source_fetch;
+  const info = fetch ? [fetch.result, fetch.phase, fetch.application].filter(Boolean).map(term) : [];
+  if (fetch?.http_status) info.push("HTTP " + fetch.http_status);
+  if (blocked) info.push(tr("保护模式下，切换只会选择订阅。请使用可用缓存或授权重新下载，验证后才会启用。"));
+  text("source-detail", info.join(" · "));
+  hidden("source-detail", !info.length);
+  text("refresh-source", tr(blocked ? "重新下载" : "刷新当前订阅"));
+  hidden("source-cached", !blocked || state.status.source_recovery_cache !== "eligible");
+  element("source-cached").disabled = state.pending;
   element("refresh-source").disabled = state.pending || !state.sources?.selected;
   element("add-source").disabled = state.pending;
   for (const source of records) {
@@ -1091,10 +1181,11 @@ function renderSources() {
     if (active) label.append(tag(tr("运行中"), true));
     if (selected && !active) label.append(tag(tr("已请求")));
     actions.append(
-      control(tr("切换"), () => change("source.use", {id: source.id}, tr("已提交来源切换。"), {
+      control(tr(blocked && selected ? "检查缓存" : "切换"), () => change("source.use", {id: source.id},
+        tr(blocked ? "已选订阅，请使用缓存或授权重新下载。" : "已提交来源切换。"), blocked ? null : {
         title: tr("切换订阅"),
         copy: tr("更换来源后，代理会重新验证新配置。当前连接可能短暂中断。"),
-      }), selected && active),
+      }), !blocked && selected && active),
       control(tr("修改"), () => openSource(source)),
       control(tr("撤销"), () => change("source.revoke", {id: source.id}, tr("已撤销来源。"), {
         title: tr("撤销来源"),
@@ -1105,18 +1196,67 @@ function renderSources() {
   }
 }
 
+function currentPaths() {
+  const groups = new Map(state.groups.map(group => [group.name, group.selected]));
+  return [["MATCH", state.ruleEgress?.node], ["lf-remote", groups.get("lf-remote")], ["lf-dns", groups.get("lf-dns")]];
+}
+
 function renderNodeChecks(status) {
+  const health = status.last_proxy_health || {};
+  const recovery = rulesRecovery(status);
+  const extra = [];
+  if (recovery || rulesDegraded(status)) {
+    const failed = failureSummary(status);
+    if (failed) extra.push(failed);
+    const paths = currentPaths();
+    const names = paths.map(([, name]) => name).filter(Boolean);
+    if (new Set(names).size < names.length) extra.push(tr("多个路径使用同一节点。"));
+    for (const [role, name] of paths) {
+      const delay = state.delays.get(name)?.delay;
+      extra.push(role + " " + (name || "—") + (delay ? " " + delay + " ms" : state.delays.has(name) ? " ×" : ""));
+    }
+    extra.push(tr("严格入口 HTTP") + " " + resultText(health.data_plane_ok),
+      tr("受管 DNS") + " " + resultText(health.managed_dns_ok),
+      tr("系统 DNS") + " " + resultText(health.application_dns_ok),
+      "TUN " + resultText(health.tun_ok));
+    if (["node-auth", "session-unavailable"].includes(health.dns_leaf_session)) {
+      extra.push(tr("DNS 节点会话失败，缓存仍可能回答查询。"));
+    }
+    if (health.managed_dns_ok === false) extra.push(tr("受管 DNS 查询失败，系统会检查 lf-dns 和备选节点。"));
+    else if (health.failure_stages?.includes("mixed-request")) {
+      extra.push(tr("严格入口未响应，系统会复测 lf-remote。"));
+    }
+  }
+  if ((recovery || status.mode === "proxy") && health.dns_survey_total) {
+    extra.push(tr("近 30 分钟 DNS 候选已测 {tested}/{total}，可用 {ok}", {
+      tested: health.dns_survey_tested, total: health.dns_survey_total, ok: health.dns_survey_ok}));
+  }
+  if (health.dns_switched_at) {
+    extra.push(tr("{time} 已自动切换 lf-dns。", {
+      time: new Date(health.dns_switched_at * 1000).toLocaleTimeString()}));
+  }
+  if (health.remote_recovered_at) {
+    extra.push(tr("{time} 已自动切换 lf-remote，严格入口的公网 IP 可能改变。", {
+      time: new Date(health.remote_recovered_at * 1000).toLocaleTimeString()}));
+  }
   const sample = status.application_health;
   const visible = status.mode === "proxy" && status.routing_applied === "rules" && sample?.checks;
-  hidden("node-checks", !visible);
-  if (!visible) return;
+  if (visible && sample.recovered_at) {
+    extra.push(tr("{time} 已自动切换默认应用节点，新连接的公网 IP 可能改变。", {
+      time: new Date(sample.recovered_at * 1000).toLocaleTimeString()}));
+  }
+  hidden("node-checks", !visible && !extra.length);
+  if (!visible) {
+    text("node-checks", extra.join(" · "));
+    return;
+  }
   const time = new Date(sample.at * 1000).toLocaleString(language === "en" ? "en" : "zh-CN");
   const parts = [tr("核心探测") + " " + resultText(status.last_proxy_health?.ok), tr("上次检查 {time}", {time})];
   for (const [key, label] of [["rules-https", "桌面 HTTPS"], ["strict-https", "严格入口 HTTPS"]]) {
     const value = sample.checks[key];
     if (value) parts.push(tr(label) + " " + resultText(value === "not-probed" ? null : value === "passed"));
   }
-  text("node-checks", parts.join(" · "));
+  text("node-checks", parts.concat(extra).join(" · "));
 }
 
 function defaultNodeGroup() {
@@ -1172,17 +1312,28 @@ function activeFixedExit() {
     ? status.egress_requested : null;
 }
 
+function remoteMembers() {
+  return new Set(state.groups.find(item => item.name === "lf-remote")?.members.map(node => node.name));
+}
+
 function renderNodes() {
   const fixed = state.status?.routing_applied === "proxy-only";
   const activeExit = activeFixedExit();
   const canTestExits = Boolean(activeExit && state.egressBinding);
-  const source = state.sources?.selected;
+  const recovery = rulesRecovery();
+  renderNodeChecks(state.status || {});
+  const eligible = remoteMembers();
+  hidden("test-paths", !recovery);
+  element("test-paths").disabled = !state.token || !!state.delayJob || !currentPaths().some(([, name]) => eligible.has(name));
+  const source = state.sources?.active_source || state.sources?.selected;
   text("nodes-title", fixed ? tr("已审核出口") : tr("规则组节点"));
-  text("nodes-description", fixed
+  text("nodes-description", recovery
+    ? tr("模式 C 只测受管远端节点到指定 DNS 端点的 HTTPS 会话延迟。成功仅表示该会话可用。可边测边切换节点。")
+    : fixed
     ? (source ? tr("订阅 {source} · ", {source}) : "") + tr("仅显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请到“订阅”页切换。")
       + tr("可先测速，再选择要应用的出口。")
     : tr("在规则组内切换节点、测速或测延迟。"));
-  element("nodes-description").append(" " + tr("上下行速率为短样本估计值。单节点最多 6 MiB，测速站可见出口 IP。"));
+  if (!recovery) element("nodes-description").append(" " + tr("上下行速率为短样本估计值。单节点最多 6 MiB，测速站可见出口 IP。"));
   hidden("node-group-wrapper", fixed);
   const group = selectedNodeGroup();
   if (fixed) hidden("node-group-help", true);
@@ -1191,7 +1342,8 @@ function renderNodes() {
   state.speedRows.clear();
   renderSpeedProgress();
   element("speed-all-nodes").disabled = !targets.size || !!state.speedJob || state.pending;
-  element("test-all-nodes").disabled = !state.token || state.pending || !!state.speedJob
+  element("test-all-nodes").disabled = !state.token || (state.pending && !recovery) || !!state.speedJob || !!state.delayJob
+    || (recovery && !group?.members.some(node => eligible.has(node.name)))
     || (fixed ? !canTestExits || !state.egress.length : !group?.name || !group.members.length);
   const nodes = fixed ? state.egress : (group?.members || []);
   const query = element("node-filter").value.trim().toLocaleLowerCase();
@@ -1217,11 +1369,12 @@ function renderNodes() {
     const delay = fixed
       ? (state.exitDelays.has(node.id) ? state.exitDelays.get(node.id)
         : (node.id === activeExit && state.ruleEgress?.node === name ? state.ruleEgress.delay : null))
-      : (state.delays.has(name) ? state.delays.get(name) : node.delay);
-    actions.append(make("span", "data-latency", delay ? delay + " ms" : tr("延迟未测")));
+      : (state.delays.has(name) || recovery ? state.delays.get(name)?.delay : node.delay);
+    actions.append(make("span", "data-latency", delay ? delay + " ms"
+      : !fixed && state.delays.has(name) ? tr("未响应") : tr("延迟未测")));
     actions.append(control(tr("测速"), () => measureSpeed(key), !!state.speedJob || !targets.has(key)));
     actions.append(control(tr("测延迟"), () => fixed ? measureExits(node.id) : measure(name),
-      !!state.speedJob || (fixed && !canTestExits)));
+      !!state.speedJob || !!state.delayJob || (fixed && !canTestExits) || (recovery && !eligible.has(name)), state.pending && !recovery));
     if (fixed) {
       actions.append(control(tr("使用出口"), () => change("egress.use",
         {id: node.id, binding: state.egressBinding}, tr("已提交固定出口切换。"), {
@@ -1229,8 +1382,8 @@ function renderNodes() {
         copy: tr("所有受管应用和 DNS 将只通过该节点出网，规则中的 DIRECT 不再生效。系统会先进入保护模式 C，验证失败会停在 C。"),
       }), selected));
     } else if (group.name) {
-      actions.append(control(tr("选择"), () => change("nodes.use", {group: group.name, name},
-        tr("「{group}」已切换到「{name}」。已有连接可能继续使用原节点。", {group: group.name, name})), selected));
+      actions.append(control(tr("选择"), () => useNode(group.name, name), selected || state.selecting,
+        state.pending && !recovery));
     }
     list.append(item);
   }
@@ -1358,7 +1511,7 @@ async function refresh({foreground = true, full = true} = {}) {
     if (token !== state.token) return {};
     const details = [updateSources(), updateRuleEgress()];
     const nodes = state.view === "nodes";
-    if (nodes && (full || nodesChanged)) details.push(updateNodes());
+    if (nodes && (full || nodesChanged || state.nodeError || rulesRecovery() || rulesDegraded(state.status))) details.push(updateNodes());
     if (full && !nodes) details.push(updateEgress());
     const issues = [...new Set((await Promise.all(details)).filter(Boolean))];
     return {issues};
@@ -1382,6 +1535,24 @@ async function refreshStatus() {
   } finally {
     state.refreshing = false;
     renderSessionControls();
+  }
+}
+
+async function useNode(group, name) {
+  const token = state.token;
+  if (state.selecting || !token || (state.pending && !rulesRecovery())) return;
+  stopSpeed();
+  state.selecting = true;
+  renderNodes();
+  try {
+    await request("/api/action", {action: "nodes.use", group, name});
+    if (token === state.token) notice("「{group}」已切换到「{name}」。已有连接可能继续使用原节点。", "", {group, name});
+  } catch (error) {
+    if (token === state.token) notice(error.message, "error");
+  } finally {
+    state.selecting = false;
+    renderNodes();
+    if (token === state.token) void refresh({foreground: false});
   }
 }
 
@@ -1579,20 +1750,44 @@ async function measureSpeed(key = null) {
   }
 }
 
-async function measure(name) {
-  const token = state.token;
-  if (state.pending || !token) return;
-  setPending(true);
-  notice(tr("正在测量节点延迟。"));
+async function measure(name = null, paths = false) {
+  const group = paths ? tr("三路检查") : selectedNodeGroup()?.name;
+  const recovery = rulesRecovery();
+  if ((state.pending && !recovery) || state.delayJob || !state.token || (!name && !group) || (paths && !recovery)) return;
+  const job = {};
+  state.delayJob = job;
+  renderNodes();
+  notice(name ? tr("正在测量节点延迟。") : tr("正在测量「{group}」的节点延迟。", {group}));
+  const version = state.noticeVersion;
   try {
-    const value = await request("/api/action", {action: "nodes.delay", name});
-    if (token !== state.token) return;
-    state.delays.set(name, value.delay);
-    notice(value.delay ? tr("已更新节点延迟。") : tr("该节点未返回有效延迟。"));
+    let results;
+    if (paths || name) {
+      const remote = remoteMembers();
+      const names = paths ? [...new Set(currentPaths().map(([, leaf]) => leaf).filter(leaf => remote.has(leaf)))] : [name];
+      results = await Promise.all(names.map(async leaf => {
+        const value = await request("/api/action", {action: "nodes.delay", name: leaf, recovery});
+        return [leaf, value.delay];
+      }));
+    } else {
+      const members = selectedNodeGroup().members;
+      const value = await request("/api/action", {action: "nodes.delay-group", group, recovery});
+      if (state.delayJob !== job) return;
+      for (const node of members) state.delays.delete(node.name);
+      results = Object.entries(value.delays);
+    }
+    if (state.delayJob !== job) return;
+    for (const [key, delay] of results) state.delays.set(key, {delay, at: performance.now()});
+    const count = results.filter(([, delay]) => delay).length;
+    if (state.noticeVersion === version) notice(name ? tr(count ? "已更新节点延迟。" : "该节点未返回有效延迟。")
+      : tr("「{group}」延迟测试完成，{count}/{total} 个节点返回延迟。", {group, count, total: results.length}), count ? "" : "error");
   } catch (error) {
-    notice(error.message, "error");
+    if (state.delayJob === job && state.noticeVersion === version) notice(error.message, "error");
   } finally {
-    setPending(false);
+    if (state.delayJob === job) {
+      state.delayJob = null;
+      renderStatus();
+      renderNodes();
+    }
   }
 }
 
@@ -1613,30 +1808,6 @@ async function measureExits(id = null) {
     const count = entries.filter(([, delay]) => delay).length;
     notice(id ? tr(count ? "已更新节点延迟。" : "该节点未返回有效延迟。")
       : tr("「{group}」延迟测试完成，{count}/{total} 个节点返回延迟。", {group, count, total: entries.length}), count ? "" : "error");
-  } catch (error) {
-    notice(error.message, "error");
-  } finally {
-    setPending(false);
-  }
-}
-
-async function measureGroup() {
-  const token = state.token;
-  const group = selectedNodeGroup();
-  if (!token || state.pending || !group?.members.length || state.status?.routing_applied === "proxy-only") return;
-  setPending(true);
-  notice(tr("正在测量「{group}」的节点延迟。", {group: group.name}));
-  try {
-    const {delays} = await request("/api/action", {action: "nodes.delay-group", group: group.name});
-    if (state.token !== token) return;
-    const results = Object.entries(delays);
-    let count = 0;
-    for (const [name, delay] of results) {
-      state.delays.set(name, delay);
-      if (delay) count += 1;
-    }
-    notice(tr("「{group}」延迟测试完成，{count}/{total} 个节点返回延迟。",
-      {group: group.name, count, total: results.length}), count ? "" : "error");
   } catch (error) {
     notice(error.message, "error");
   } finally {
@@ -1724,7 +1895,9 @@ element("pair-form").addEventListener("submit", async (event) => {
 window.addEventListener("hashchange", showView);
 element("reload").addEventListener("click", () => { void refreshStatus(); });
 element("add-source").addEventListener("click", () => openSource());
+element("source-cached").addEventListener("click", () => element("recover-cached").click());
 element("refresh-source").addEventListener("click", () => {
+  if (state.status?.mode === "blocked") return element("recover-download").click();
   void change("source.refresh", {}, tr("已处理刷新请求。"));
 });
 element("node-group").addEventListener("change", (event) => {
@@ -1743,9 +1916,10 @@ element("cancel-speed").addEventListener("click", () => {
   notice("已取消测速，保留已完成的数据。");
 });
 window.addEventListener("pagehide", () => { stopSpeed(); renderNodes(); });
+element("test-paths").addEventListener("click", () => void measure(null, true));
 element("test-all-nodes").addEventListener("click", () => {
   if (state.status?.routing_applied === "proxy-only") void measureExits();
-  else void measureGroup();
+  else void measure();
 });
 element("reload-nodes").addEventListener("click", () => {
   void refresh({foreground: false});

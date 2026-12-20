@@ -62,6 +62,8 @@ The strict inlet requires `my.proxy.strictBrowser=true`. Inside it, the browser 
 
 Inside the core, the fixed `lf-strict` inlet routes through `lf-remote` and rejects `DIRECT`, `COMPATIBLE`, and private targets. In `rules` mode this group keeps its own node selection; in runtime `proxy-only`, it is bound to the same fixed leaf as ordinary apps and DNS, changeable only via a root exit transaction. Neither WebUI selections nor Global mode can relax those rules, and the browser has no direct path to host TCP, LAN, native DNS, or the internet. Already-queued or transmitted bytes cannot be recalled, and unconfined processes under the desktop UID remain trusted.
 
+This host enables [automatic recovery of the strict inlet](proxy.md) in `rules`. After repeated failures in **C**, the supervisor can switch `lf-remote` to a verified alternative. New strict Firefox connections may have a different public IP. A fixed exit stays pinned.
+
 Both daily and identity profiles lock HTTPS-only mode as well as phishing, malware, and download protection, with certificate-warning bypass disabled (note that Safe Browsing can disclose query or download metadata, as [Mozilla explains](https://support.mozilla.org/en-US/kb/how-does-phishing-and-malware-protection-work)).
 
 On a fresh boot in **A**, `firefox-portal 192.168.1.1` opens `http://192.168.1.1/` once the firewall policy is verified, even with DNS offline. Only this temporary browser disables HTTPS-only mode.

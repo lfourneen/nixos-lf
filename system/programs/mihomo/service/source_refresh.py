@@ -419,13 +419,16 @@ def restart_source(settings, stage, validate=None, activate=None, expected=None,
             status = selection_status(settings, stage, expected, request)
             if status:
                 return status
-            serving = serving_runtime(settings, stage)
+            serving = serving_runtime(settings, stage, require_probe=request is not None)
+            if request is not None and serving is None:
+                # A queued refresh is maintenance, never an implicit C recovery.
+                # Wait without locks and revalidate the request on every retry.
+                return 'busy'
     if serving is not None:
         settings = dict(settings, _prepare_deadline=time.monotonic() + 11)
         compare_names = (request is not None and settings.get('refresh_policy') == 'auto'
                          and settings.get('audit_policy') == 'enforce'
-                         and serving.get('routing_requested', 'rules') == 'rules'
-                         and fresh_probe(settings, stage, serving))
+                         and serving.get('routing_requested', 'rules') == 'rules')
         decision = check_candidate(settings, stage, validate, serving=serving if compare_names else None)
         if decision is None:
             return 'busy'
@@ -444,7 +447,7 @@ def restart_source(settings, stage, validate=None, activate=None, expected=None,
                     status = selection_status(settings, stage, expected, request)
                     if status:
                         return status
-                    if serving_runtime(settings, stage) != serving:
+                    if serving_runtime(settings, stage, require_probe=request is not None) != serving:
                         return 'busy'
                     if decision is not None:
                         if decision['binding'] is not None:
@@ -456,8 +459,7 @@ def restart_source(settings, stage, validate=None, activate=None, expected=None,
                                 return 'source changed during validation'
                         finalize_candidate(settings, stage, decision)
                         current = serving['digest']
-                        if (decision['accepted'] and decision['names_only']
-                                and fresh_probe(settings, stage, serving)):
+                        if decision['accepted'] and decision['names_only']:
                             # The candidate remains downloaded. Only a real activation
                             # can change the settled snapshot, authority or visible names.
                             return 'names-deferred'

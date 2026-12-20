@@ -182,12 +182,13 @@ def real_resolver(settings):
     def resolve(host, kind, deadline):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return []
+            return None
         try:
             answer = backend.resolve(host, kind, search=False, lifetime=remaining)
-        except dns.exception.DNSException:
-            # Keep the other family's validated answers within this gateway.
+        except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
             return []
+        except dns.exception.DNSException:
+            return None
         return [ipaddress.ip_address(item.address) for item in answer]
 
     def addresses_for(host):
@@ -208,7 +209,15 @@ def real_resolver(settings):
             try:
                 ipv4 = family_pool.submit(resolve, host, 'A', deadline)
                 ipv6 = resolve(host, 'AAAA', deadline)
-                pending.set_result(ipv4.result() + ipv6)
+                ipv4 = ipv4.result()
+                addresses = (ipv4 or []) + (ipv6 or [])
+                if not addresses and (ipv4 is None or ipv6 is None):
+                    # Coalesce concurrent clients, but never cache a timeout
+                    # or SERVFAIL as a negative answer for the whole import.
+                    with lock:
+                        del inflight[host]
+                    raise socket.gaierror(socket.EAI_AGAIN, 'temporary gateway failure')
+                pending.set_result(addresses)
             except BaseException as error:
                 pending.set_exception(error)
         return pending.result()
@@ -729,7 +738,7 @@ def ordered_results(function, items, workers):
 
 
 def pin_servers(config, resolver=socket.getaddrinfo, sanitize_insecure=False, counts=None, nat64=(),
-                allow_alternates=True):
+                allow_alternates=True, deadline=None):
     document = load(config)
     nodes, unresolved, loopback, excluded = [], [], [], []
     translation = translation_prefixes(nat64)
@@ -757,17 +766,27 @@ def pin_servers(config, resolver=socket.getaddrinfo, sanitize_insecure=False, co
         endpoints.setdefault(key, (server, port))
         eligible.append((node, server, key))
 
+    transient = object()
+
     def resolve(endpoint):
         host, port = endpoint
+        if deadline is not None and time.monotonic() >= deadline:
+            raise Refused('deadline')
         try:
             return public_addresses(resolver, host, port, translation)
-        except OSError:
-            return None
+        except OSError as error:
+            return transient if error.errno == socket.EAI_AGAIN or isinstance(error, TimeoutError) else None
 
     answers = dict(zip(endpoints, ordered_results(resolve, list(endpoints.values()), HOST_WORKERS)))
+    # Let the gateway finish cold validation while the other hosts resolve.
+    # Retry only missing answers, using the same worker and downloaded bytes.
+    missing = [key for key, value in answers.items() if value is transient]
+    if missing and (deadline is None or deadline - time.monotonic() >= 5):
+        time.sleep(.5)
+        answers.update(zip(missing, ordered_results(resolve, [endpoints[key] for key in missing], HOST_WORKERS)))
     for node, server, key in eligible:
         addresses = answers[key]
-        if addresses is None:
+        if addresses is None or addresses is transient:
             unresolved.append(node.get('name'))
             continue
         normalized = []
@@ -857,7 +876,7 @@ def prepare(request, download=None, resolver=socket.getaddrinfo):
     pinned_config, _ = step('pin-addresses', pin_servers, yaml.safe_dump(source).encode(),
                             resolver, request.get('sanitize_insecure') is True, drop_counts,
                             nat64,
-                            targets.get('require-protected-node-transport') is True)
+                            targets.get('require-protected-node-transport') is True, deadline=deadline)
     pinned = load(pinned_config)['proxies']
     retained = {node['name'] for node in pinned}
     removed = {node['name'] for node in source['proxies']} - retained

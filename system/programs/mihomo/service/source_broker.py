@@ -217,21 +217,24 @@ def _publish_fetch(settings, result, phase, reason, http_status, at):
     atomic(state / 'source-fetch.json', (json.dumps(value) + '\n').encode(), mode=0o644)
 
 
-def refresh(settings, root, *, downloaded=None):
+def refresh(settings, root, *, downloaded=None, retry=False):
     publish_fetch(settings, 'fetching')
     try:
         generation = refresh_generation(settings, root)
         at = time.time()
         if downloaded is not None:
             downloaded(generation, at)
-    except SourceFailure as error:
-        publish_fetch(settings, 'failed', error.phase, error.reason, error.http_status)
-        raise
     except RequestChanged:
         publish_fetch(settings, 'discarded')
         raise
-    except Exception:
-        publish_fetch(settings, 'failed', 'worker', 'worker failure')
+    except Exception as error:
+        failure = error if isinstance(error, SourceFailure) else SourceFailure('worker failure')
+        again = retry and isinstance(error, (OSError, ValueError, subprocess.SubprocessError))
+        publish_fetch(settings, 'retrying' if again else 'failed', failure.phase, failure.reason, failure.http_status)
+        if again:
+            # No exception text, URLs or registration data in the journal.
+            reason = failure.reason if failure.reason in FETCH_REASONS else 'worker failure'
+            print('mihomo: subscription retry · ' + reason, file=sys.stderr)
         raise
     publish_fetch(settings, 'downloaded', at=at)
     return generation
@@ -338,9 +341,19 @@ def cached_generation(root, stage, stage_settings, *, apply=True):
         accepted = stage.read_record(approved / 'settled.json').get('digest')
     except stage.RefreshError:
         raise CacheUnavailable('policy-mismatch') from None
-    if accepted == expected:
+    # A previously accepted download can still be a real change when the
+    # operator selects a different source in C. Re-verify the live manifest.
+    switching = False
+    if accepted and state and stage_settings.get('runtime'):
+        try:
+            active = effective_source(stage_settings, stage)
+            switching = bool(active and active['id'] != root.name
+                             and stage.read_record(Path(state) / 'state.json').get('mode') == 'blocked')
+        except (OSError, ValueError, stage.RefreshError):
+            pass
+    if accepted == expected and not switching:
         raise CacheUnavailable('already-accepted')
-    if isinstance(accepted, str) and re.fullmatch('[a-f0-9]{64}', accepted):
+    if not switching and isinstance(accepted, str) and re.fullmatch('[a-f0-9]{64}', accepted):
         baseline = approved / accepted
         previous = stage.read_record(baseline / 'source-manifest.json')
         # Local routing renders can have different provenance with identical inputs.
@@ -901,8 +914,11 @@ def refresh_due(settings, root, manual, stage, stage_settings):
     now = time.clock_gettime(time.CLOCK_BOOTTIME)
     started = record.get('started')
     with manual.queue_lock(state):
+        # A discarded download did not service this interval. Re-enter the
+        # usual stability gate instead of losing the next half hour.
+        interval = 60 if record.get('result') == 'discarded' else 1800
         if (not all(record.get(key) == value for key, value in binding.items())
-                or type(started) not in (float, int) or not 0 <= now - started < 1800):
+                or type(started) not in (float, int) or not 0 <= now - started < interval):
             (state / 'source-refresh-pending').touch(mode=0o600)
 
 
@@ -951,9 +967,11 @@ def run_automatic(settings, root, lock, manual, stage, stage_settings, requested
                 if manual.download_gate(stage_settings, stage) is not None:
                     raise RequestChanged('download protection changed')
             refresh(dict(settings, _fetch_lock=lock, _expected_selection=path,
-                         _before_publish=check), path, downloaded=downloaded)
+                         _before_publish=check), path, downloaded=downloaded, retry=retry < 2)
             return
         except RequestChanged:
+            # The gate can also change between retries, outside refresh().
+            publish_fetch(settings, 'discarded')
             stage.atomic_record(attempt_path, dict(attempt, result='discarded'), mode=0o600)
             return
         except (OSError, ValueError, subprocess.SubprocessError):

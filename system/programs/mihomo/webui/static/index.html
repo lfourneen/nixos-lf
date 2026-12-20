@@ -179,10 +179,12 @@
               <div class="section-toolbar">
                 <div><h2>已登记来源</h2><p>切换成功后，运行来源才会更新。</p></div>
                 <div class="button-group">
+                  <button id="source-cached" type="button" class="button outline" hidden>使用缓存</button>
                   <button id="refresh-source" type="button" class="button outline">刷新当前订阅</button>
                   <button id="add-source" type="button" class="button primary">导入订阅 <span aria-hidden="true">+</span></button>
                 </div>
               </div>
+              <p id="source-detail" class="hint" hidden></p>
               <div id="source-list" class="data-list"></div>
               <p id="source-empty" class="empty" hidden></p>
             </div>
@@ -193,6 +195,7 @@
               <div class="section-toolbar">
                 <div><h2 id="nodes-title">规则组</h2><p id="nodes-description">在规则组内切换节点、测速或测延迟。</p></div>
                 <div class="button-group">
+                  <button id="test-paths" type="button" class="button outline" hidden>三路检查</button>
                   <button id="speed-all-nodes" type="button" class="button outline" disabled>全部测速</button>
                   <button id="test-all-nodes" type="button" class="button outline" disabled>全部测延迟</button>
                   <button id="reload-nodes" type="button" class="button outline">重新读取</button>

@@ -13,6 +13,21 @@ spec.loader.exec_module(notify)
 
 
 class NotificationTests(unittest.TestCase):
+    def test_retries_and_transient_observations_are_not_terminal_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sent = []
+            fetch = dict(result='retrying', at=1000, phase='pin-addresses', reason='node resolution failed')
+            health = dict(ok=False, reason='rules-degraded', failure_streak=1)
+            notify.notify(None, directory, sent.append, fetch=fetch, health=health)
+            notify.notify(None, directory, sent.append, fetch=dict(fetch, result='downloaded'), health={'ok': True})
+            self.assertEqual(sent, [])
+            for _ in range(2):
+                notify.notify(None, directory, sent.append, fetch=dict(fetch, result='failed'),
+                              health=dict(health, failure_streak=2))
+            self.assertEqual(len(sent), 1)
+            self.assertIn('node address validation', sent[0])
+            self.assertIn('rules-degraded', sent[0])
+
     def test_failure_is_deduplicated_and_state_is_private(self):
         with tempfile.TemporaryDirectory() as directory:
             sent = []

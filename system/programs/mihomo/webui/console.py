@@ -329,6 +329,18 @@ def node_action(settings, action, args):
         return public_nodes(settings)
 
     catalog = node_catalog(settings)
+    if args.get("recovery"):
+        remote = catalog.get("lf-remote")
+        allowed = remote.get("all") if isinstance(remote, dict) and remote.get("type") == "Selector" else None
+        if not isinstance(allowed, list):
+            raise RequestError("controller-denied", 403)
+        eligible = {name for name in allowed if node_name(name) and speed_leaf(catalog.get(name))}
+        if action == "nodes.delay":
+            name = args["name"]
+            if name not in eligible:
+                raise RequestError("node-not-in-group")
+            value = controller(settings, "GET", f"/proxies/{quote(name, safe='')}/recovery-delay")
+            return {"delay": delay_ms(value.get("delay"))}
     if action in ("nodes.use", "nodes.delay-group"):
         group = args["group"]
         record = catalog.get(group)
@@ -342,6 +354,13 @@ def node_action(settings, action, args):
             controller(settings, "PUT", "/proxies/" + quote(group, safe=""), {"name": name})
             return {"selected": name}
 
+        if args.get("recovery"):
+            names = eligible.intersection(name for name in members if node_name(name))
+            if not names:
+                raise RequestError("node-not-in-group")
+            delays = controller(settings, "GET", f"/proxies/{quote(group, safe='')}/recovery-delay",
+                                timeout=GROUP_DELAY_SECONDS)
+            return {"delays": {name: delay_ms(value) for name, value in delays.items() if name in names}}
         query = urlencode({"timeout": DELAY_PROBE_MS, "url": settings["delay_url"]})
         # The managed core budgets up to 30 additional seconds for queued probes.
         # Its group endpoint returns 504 when no member produces a result.
@@ -387,9 +406,11 @@ def public_status(settings):
         ("authorization_lease", ("active", "remaining")),
         ("last_proxy_health", ("ok", "reason", "failure_stage", "failure_stages",
                                 "failure_streak", "duration_ms", "data_plane_ok", "tun_ok",
-                                "route_ok", "dns_ok", "managed_dns_ok")),
+                                "route_ok", "dns_ok", "managed_dns_ok", "application_dns_ok",
+                                "dns_leaf_session", "remote_recovered_at", "dns_switched_at", "dns_survey_total",
+                                "dns_survey_ok", "dns_survey_tested", "remote_leaf_ok")),
         ("profile_refresh", ("result", "phase")),
-        ("source_fetch", ("result", "phase")),
+        ("source_fetch", ("result", "phase", "application", "http_status")),
     ):
         record = state.get(key)
         if not isinstance(record, dict):
@@ -411,6 +432,9 @@ def public_status(settings):
             if code is not None:
                 item[field] = code
         public[key] = item
+    health = state.get("last_proxy_health")
+    if isinstance(health, dict) and valid_digest(health.get("digest")) and health.get("core_stamp"):
+        public["node_generation"] = hashlib.sha256(json_bytes([health["digest"], health["core_stamp"]])).hexdigest()
     # Identify the running subscription before the independent source list
     # arrives. Ordinary snapshot refreshes keep this marker unchanged.
     source = state.get("source_trust")
@@ -427,6 +451,9 @@ def public_status(settings):
                   if sample["checks"].get(key) in ("passed", "failed", "not-probed")}
         if checks:
             public["application_health"] = {"at": int(sample["at"]), "checks": checks}
+            recovered = sample.get("recovered_at")
+            if type(recovered) in (int, float) and 0 < recovered <= sample["at"]:
+                public["application_health"]["recovered_at"] = int(recovered)
     if public.get("ready") is True and settings.get("authorization"):
         public["speed_binding"] = speed_binding(settings)
     return public
@@ -501,9 +528,9 @@ def validate_action(action, args):
     elif action == "nodes.use":
         required, optional = {"group": node_name, "name": node_name}, {}
     elif action == "nodes.delay":
-        required, optional = {"name": node_name}, {}
+        required, optional = {"name": node_name}, {"recovery": lambda value: type(value) is bool}
     elif action == "nodes.delay-group":
-        required, optional = {"group": node_name}, {}
+        required, optional = {"group": node_name}, {"recovery": lambda value: type(value) is bool}
     elif action == "speed.measure":
         required = {"generation": valid_digest, "sample": lambda s: s in ("single", "batch"),
                     "direction": lambda d: d in ("download", "upload")}
@@ -1487,7 +1514,9 @@ def cli_args(name):
         use.add_argument("group")
         use.add_argument("name", nargs="?")
         use.add_argument("--fixed", action="store_true")
-        commands.add_parser("delay").add_argument("name")
+        delay = commands.add_parser("delay")
+        delay.add_argument("name")
+        delay.add_argument("--recovery", action="store_true", help="Test a managed HTTPS session in blocked Rules mode")
     elif name == "routing":
         parser.add_argument("mode", choices=("rules", "proxy-only"))
         parser.add_argument("egress", nargs="?")
@@ -1527,7 +1556,7 @@ def cli_operation(name, parsed):
         if parsed.action == "list":
             return ("egress.list" if parsed.fixed else "nodes.list"), {}
         if parsed.action == "delay":
-            return "nodes.delay", {"name": parsed.name}
+            return "nodes.delay", {"name": parsed.name, "recovery": parsed.recovery}
         if parsed.fixed and parsed.name is None:
             return "egress.use", {"id": parsed.group}
         return "nodes.use", {"group": parsed.group, "name": parsed.name}

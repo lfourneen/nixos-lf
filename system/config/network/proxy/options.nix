@@ -450,6 +450,18 @@ in
     description = "Fixed HTTP(S) URL for an advisory system-DNS and actual DIRECT-route check during a Rules outage.";
   };
 
+  options.my.proxy.recoverStrictExit = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = "Allow the managed lf-remote selector to change the strict inlet's public IP after repeated mixed failures in blocked runtime rules mode.";
+  };
+
+  options.my.proxy.recoverApplicationExit = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = "Periodically verify the desktop HTTPS path in ready Rules mode and recover a failed MATCH selector within its remote members. The public IP for new connections can change.";
+  };
+
   options.my.proxy.delayTestFallbackUrl = lib.mkOption {
     type = lib.types.nullOr (lib.types.strMatching "https://[^[:space:]]+");
     default = null;

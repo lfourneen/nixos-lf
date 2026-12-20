@@ -193,7 +193,7 @@ def rows(state):
     yield 'Publisher signature', 'Not checked · verification is not implemented'
     fetch = state.get('source_fetch') or {}
     if fetch:
-        label = {'fetching': 'fetching', 'downloaded': 'downloaded · import and health are separate',
+        label = {'fetching': 'fetching', 'retrying': 'retrying', 'downloaded': 'downloaded · import and health are separate',
                  'failed': 'failed', 'deferred': 'deferred', 'discarded': 'request changed'}[fetch['result']]
         if fetch.get('application') == 'pending':
             label = 'downloaded · waiting to apply'
@@ -280,6 +280,8 @@ def rows(state):
         results = {'passed': 'Passed', 'failed': 'Failed', 'not-probed': 'Not proven'}
         yield 'Desktop path check', ' · '.join(f'{labels[key]} {results[value]}'
             for key, value in application['checks'].items()) + ' · ' + stamp(application['at'])
+        if application.get('recovered_at'):
+            yield 'Default application exit', 'Switched automatically · public IP may have changed · ' + stamp(application['recovered_at'])
     if state.get('mode') == 'direct':
         encryption = {'strict': 'Strict encryption', 'opportunistic': 'Bounded plaintext recovery allowed'}.get(state.get('dns_encryption'), 'Unknown policy')
         yield 'DNS policy', encryption
@@ -314,6 +316,15 @@ def rows(state):
             yield 'Probe failure sequence', ' → '.join(HEALTH_STAGES.get(stage, clean(stage)) for stage in stages)
         if health.get('dns_leaf'):
             yield 'lf-dns leaf', health['dns_leaf'] + ' · ' + SESSION_RESULTS.get(health.get('dns_leaf_session'), 'Session not sampled')
+        if health.get('dns_survey_total'):
+            yield 'DNS candidate sessions', (f"{health['dns_survey_ok']} passed · "
+                f"{health['dns_survey_tested']}/{health['dns_survey_total']} sampled in the last 30 min")
+        if health.get('dns_switched_at'):
+            yield 'DNS transport', 'lf-dns switched automatically · ' + stamp(health['dns_switched_at'])
+        if health.get('remote_recovered_at'):
+            yield 'Strict exit', 'lf-remote switched automatically · strict Firefox exit IP may have changed · ' + stamp(health['remote_recovered_at'])
+        if mode == 'blocked' and state.get('routing_requested') == 'rules':
+            yield 'Recovery', 'Automatic rechecks · optional session tests in mihomo-ui → Nodes'
         if samples := health.get('leaf_sessions'):
             yield 'Leaf session sample', f"{samples['ok']} passed · {samples['node-auth']} auth rejected · {samples['session-unavailable']} unavailable at DoH endpoints"
         fields = [('data_plane_ok', 'Mixed HTTP'), ('route_ok', 'Route'),

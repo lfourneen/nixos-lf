@@ -942,9 +942,19 @@ class SourceRoutingTests(unittest.TestCase):
         self.assertEqual(pin.read_bytes(), previous)
         self.assertEqual(stage.read_record(self.state / 'profile-refresh.json')['reason'], 'recent health failure')
         self.activate.assert_not_called()
-        self.validate.side_effect = lambda _: (self.state / 'health.json').write_text('{}')
-        self.assertEqual(self.apply_download(self.rename_download('newer')), 'verifying')
-        self.activate.assert_called_once()
+        health = self.state / 'health.json'
+        proof = health.read_bytes()
+        self.validate.side_effect = lambda _: health.write_text('{}')
+        refresh.queue_application(self.settings, stage, self.rename_download('newer'), time.time())
+        def restore(_):
+            self.activate.assert_not_called()
+            self.validate.side_effect = None
+            health.write_bytes(proof)
+        wait = Mock(side_effect=restore)
+        refresh.apply_queued(self.settings, stage, validate=self.validate, activate=self.activate, wait=wait)
+        wait.assert_called_once()
+        self.assertEqual(stage.read_record(self.state / 'source-apply-status.json')['decision'], 'names-deferred')
+        self.activate.assert_not_called()
 
     def test_invalid_or_rejected_rename_cannot_be_deferred(self):
         self.serving_source()

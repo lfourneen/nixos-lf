@@ -426,6 +426,14 @@ class RegistryTests(unittest.TestCase):
             b.atomic(approved / 'settled.json', json.dumps({'digest': expected}).encode())
             with self.assertRaisesRegex(ValueError, 'already the accepted snapshot'):
                 b.cached_generation(source, stage_tool, settings)
+            runtime = dict(settings, runtime=str(self.root / 'core'))
+            stage_tool.atomic_record(pin_state / 'state.json', {'mode': 'blocked'})
+            with patch.object(b, 'effective_source', return_value={'id': 'two'}) as live:
+                self.assertEqual(b.cached_generation(source, stage_tool, runtime, apply=False), expected)
+                live.return_value = {'id': 'one'}
+                with self.assertRaisesRegex(ValueError, 'already the accepted snapshot'):
+                    b.cached_generation(source, stage_tool, runtime, apply=False)
+            self.assertEqual((source / 'current').resolve(), local)
             policy.write_text('{"changed": true}')
             with self.assertRaisesRegex(ValueError, 'does not match the active routing policy'):
                 b.cached_generation(source, stage_tool, settings)
@@ -537,6 +545,38 @@ class RegistryTests(unittest.TestCase):
         self.assertFalse((self.root / 'sources/one/current').exists())
         self.assertEqual(stage_tool.read_record(state / 'source-refresh-attempt.json')['result'], 'discarded')
 
+    def test_automatic_failures_publish_retrying_until_the_last_attempt(self):
+        self.register('one')
+        state = self.root / 'state'
+        state.mkdir()
+        (state / 'boot-id').write_text('00000000-1111-2222-3333-444444444444')
+        (state / 'intent').write_text('direct')
+        (state / 'state.json').write_text('{"mode":"direct"}')
+        config = self.root / 'stage'
+        stage_settings = dict(state=str(state))
+        config.write_text(json.dumps(stage_settings))
+        failure = b.SourceFailure('private detail', 'pin-addresses', 'node resolution failed')
+        def status():
+            record = stage_tool.read_record(state / 'source-fetch.json')
+            self.assertNotIn('private', str(record))
+            return record['result']
+        def wait(seconds):
+            self.assertEqual(seconds, 15)
+            self.assertEqual(status(), 'retrying')
+        with patch.object(b, 'refresh_generation') as fetch, (self.root / 'source.lock').open('a') as lock:
+            b.acquire(lock)
+            def run():
+                b.run_automatic({'stageSettings': str(config)}, self.root, lock, refresh_tool, stage_tool,
+                                stage_settings, True, wait)
+            fetch.side_effect = [failure, self.root]
+            run()
+            self.assertEqual(status(), 'downloaded')
+            fetch.side_effect = [failure] * 3
+            with self.assertRaises(b.SourceFailure):
+                run()
+            self.assertEqual(status(), 'failed')
+            self.assertEqual(fetch.call_count, 5)
+
     def test_root_scheduler_refreshes_on_fixed_interval_without_desktop(self):
         raw = self.register('one')
         state = self.root / 'state'
@@ -551,6 +591,15 @@ class RegistryTests(unittest.TestCase):
             pending = state / 'source-refresh-pending'
             self.assertFalse(pending.exists())
             clock.return_value = 1900
+            b.refresh_due({}, self.root, refresh_tool, stage_tool, settings)
+            self.assertTrue(pending.exists())
+            pending.unlink()
+            attempt = state / 'source-refresh-attempt.json'
+            stage_tool.atomic_record(attempt, dict(stage_tool.read_record(attempt), result='discarded'))
+            clock.return_value = 159
+            b.refresh_due({}, self.root, refresh_tool, stage_tool, settings)
+            self.assertFalse(pending.exists())
+            clock.return_value = 160
             b.refresh_due({}, self.root, refresh_tool, stage_tool, settings)
             self.assertTrue(pending.exists())
 

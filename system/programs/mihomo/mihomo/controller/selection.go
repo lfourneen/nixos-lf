@@ -70,23 +70,40 @@ func (s *selectionState) advance() {
 	s.original = ""
 }
 
-func controlledSelector(name string) bool { return name == "lf-remote" || name == "lf-dns" }
+func applicationSelector() string {
+	rules := tunnel.Rules()
+	if len(rules) == 0 || rules[len(rules)-1].RuleType() != C.MATCH {
+		return ""
+	}
+	name := rules[len(rules)-1].Adapter()
+	if name == "lf-remote" || name == "lf-dns" {
+		return ""
+	}
+	group := tunnel.Proxies()[name]
+	if group == nil {
+		return ""
+	}
+	if _, ok := group.Adapter().(*outboundgroup.Selector); !ok {
+		return ""
+	}
+	return name
+}
+
+func controlledSelector(name string) bool {
+	return name == "lf-remote" || name == "lf-dns" || name != "" && name == applicationSelector()
+}
 
 // This lock also surrounds ordinary GUI writes, even if the GUI picks the
 // same leaf that a probe provisionally selected.
-func lfLockSelection(proxy C.Proxy) func() {
-	if !controlledSelector(proxy.Name()) {
-		return func() {}
-	}
+func lfLockSelection(_ C.Proxy) func() {
+	// Serialise writes even when a concurrent reload changes the MATCH rule.
 	selections.Lock()
 	return selections.Unlock
 }
 
 func lfChangedSelection(proxy C.Proxy) {
-	if controlledSelector(proxy.Name()) {
-		if state := selections.slots[proxy.Name()]; state != nil {
-			state.advance()
-		}
+	if state := selections.slots[proxy.Name()]; state != nil {
+		state.advance()
 	}
 }
 
@@ -125,7 +142,11 @@ func lfSelection(w http.ResponseWriter, r *http.Request) {
 	}
 	token := func() string { return selections.boot + ":" + strconv.FormatUint(state.revision, 10) }
 	if r.Method == http.MethodGet {
-		render.JSON(w, r, render.M{"now": selector.Now(), "token": token()})
+		result := render.M{"now": selector.Now(), "token": token()}
+		if proxy.Name() == "lf-remote" {
+			result["match"] = applicationSelector()
+		}
+		render.JSON(w, r, result)
 		return
 	}
 	if request.Token != token() {
@@ -139,6 +160,19 @@ func lfSelection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		original := selector.Now()
+		if proxy.Name() != "lf-remote" && proxy.Name() != "lf-dns" {
+			// The only application trial is between two direct remote leaf
+			// members of the live MATCH selector. Never traverse nested groups.
+			leaves, _ := lfRecoveryLeaves(proxy, tunnel.Proxies()["lf-remote"])
+			eligible := make(map[string]bool, len(leaves))
+			for _, leaf := range leaves {
+				eligible[leaf.Name()] = true
+			}
+			if !eligible[original] || !eligible[request.Name] {
+				lfRefuseDelay(w, r, http.StatusForbidden, "remote application leaves required")
+				return
+			}
+		}
 		if request.Name == original || selector.Set(request.Name) != nil {
 			lfRefuseDelay(w, r, http.StatusBadRequest, "invalid selector candidate")
 			return

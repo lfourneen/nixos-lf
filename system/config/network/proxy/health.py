@@ -460,6 +460,7 @@ class Probe:
         self.core_mode = 'unknown'
         self.tun_name = None
         self.sessions = {}
+        self.session_ms = {}
         self.remote_auth_rejected = False
         self.dns_transport_leaf = None
         self.failure_stages = []
@@ -569,7 +570,7 @@ class Probe:
         if self.routing.get('routing_requested') == 'proxy-only' or self.routing.get('egress_requested'):
             return None, []
         if self.settings.get('dns_leaf_group'):
-            record = self.api('/proxies/' + group)
+            record = self.api('/proxies/' + quote(group, safe=''))
         else:
             record = self.api('/proxies').get('proxies', {}).get(group, {})
         members, current = record.get('all'), record.get('now')
@@ -610,7 +611,7 @@ class Probe:
                       and delays[name] > 0 else float('inf'))
 
     def selection_binding(self, group, current):
-        path = '/proxies/' + group + '/selection'
+        path = '/proxies/' + quote(group, safe='') + '/selection'
         observed = self.api(path)
         if observed.get('now') != current or not isinstance(observed.get('token'), str):
             raise ProbeFailure('obs', 'recorded leaf no longer matches the selector generation')
@@ -1083,6 +1084,115 @@ class Probe:
                 return True
         return False
 
+    def blocked_rules(self):
+        if (self.routing.get('routing_requested') != 'rules' or self.routing.get('egress_requested')
+                or not self.snapshot or self.core_mode != 'rule'):
+            return False
+        runtime = Path(self.settings['runtime'])
+        try:
+            return ((runtime / 'status').read_text().strip() == 'blocked'
+                    and (runtime / 'intent').read_text().strip() == 'proxy'
+                    and (runtime / 'authorized-config').read_text().strip() == self.snapshot
+                    and not (runtime.parent / 'dns-policy/sleeping').exists()
+                    and not (runtime.parent / 'netsec/failed').exists())
+        except OSError:
+            return False
+
+    def blocked_selection(self):
+        """Bind a failed mixed round to the strict selector before sending traffic."""
+        if (not self.settings.get('recover_strict_exit') or not self.settings.get('require_tun')
+                or not self.blocked_rules()):
+            return None
+        runtime = Path(self.settings['runtime'])
+        try:
+            current, members = self.selector('lf-remote')
+            if not members:
+                return None
+            binding = self.selection_binding('lf-remote', current)
+            token = hashlib.sha256(binding['token'].encode()).hexdigest()
+            self.diagnostics['remote_selection'] = token
+            previous = json.loads((runtime / 'health.json').read_text())
+            if (previous['ok'] is not False or previous['digest'] != self.snapshot
+                    or previous['boot_id'] != (runtime / 'boot-id').read_text().strip()
+                    or previous['policy_version'] != int((runtime / 'version').read_text())
+                    or previous.get('remote_selection') != token or previous.get('managed_dns_ok') is not True
+                    or previous.get('reason') not in ('node', 'obs')
+                    or previous.get('failure_stage') not in ('leaf-unavailable', 'target-unavailable')
+                    or 'mixed-request' not in previous['failure_stages']
+                    or not 0 <= time.clock_gettime(time.CLOCK_BOOTTIME) - previous['monotonic_seconds'] <= 35
+                    or not all(previous.get(key) == value for key, value in self.routing.items())):
+                return None
+            return current, members, binding
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return None
+
+    def remote_alternative(self, current, members, url):
+        """Confirm failure and a working alternative against the same HTTPS endpoint."""
+        if not members or not url.startswith('https://'):
+            return None
+        preferred = self.survey(members)[:2]
+        if self.dns_transport_leaf in members:
+            preferred.append(self.dns_transport_leaf)
+        # Spread the remaining probes across the subscription on each round.
+        width = (len(members) + 2) // 3
+        offset = int(time.clock_gettime(time.CLOCK_BOOTTIME) // 10) % width
+        subset = members[offset::width]
+        candidates = list(dict.fromkeys(preferred + subset + members))[:5]
+
+        def check(name):
+            path = '/proxies/' + quote(name, safe='') + '/health-delay?' + urlencode(dict(url=url))
+            return self.api(path, 1.6).get('ok')
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            live, *results = pool.map(check, [current, *candidates])
+        self.diagnostics['remote_leaf_ok'] = live is True
+        if live is not False:
+            return None
+        return next((name for name, ok in zip(candidates, results) if ok is True), None)
+
+    def application_selection(self):
+        remote = self.api('/proxies/lf-remote/selection')
+        group = remote.get('match')
+        if not group or group in ('lf-dns', 'lf-remote') or self.routing.get('routing_requested') != 'rules':
+            return None
+        current, members = self.selector(group)
+        strict, alternatives = self.selector('lf-remote')
+        eligible = set(alternatives + [strict])
+        if not current or current not in eligible:
+            return None
+        members = [name for name in members if name in eligible and name != current]
+        if not members:
+            return None
+        return current, members, self.selection_binding(group, current)
+
+    def recover_strict(self, selection, url, log_path):
+        """In C only, try a proven remote leaf without changing the MATCH group."""
+        if (not selection or self.deadline - self.clock() < 6
+                or self.diagnostics.get('managed_dns_ok') is not True):
+            return False
+        current, members, binding = selection
+        candidate = self.remote_alternative(current, members, url)
+        if not candidate or self.deadline - self.clock() < 4 or self.blocked_selection() != selection:
+            return False
+        identity = hashlib.sha256(candidate.encode()).hexdigest()
+
+        def prove():
+            self.target_slots = 1
+            self.target(url, log_path, maximum=2.5)
+            self.timed('tun', lambda: self.tun_test(log_path))
+            self.timed('real_dns', self.real_dns)
+            if not all(self.exit_identities.get(path) == identity for path in ('mixed', 'TUN')):
+                raise ProbeFailure('route', 'recovery probe used a different remote leaf')
+            if self.routing_binding() != self.routing or not self.blocked_rules():
+                raise ProbeFailure('interrupted', 'routing changed during recovery')
+            return True
+
+        if self.try_leaf(binding, candidate, prove):
+            self.diagnostics['remote_leaf_rotated'] = True
+            self.diagnostics['remote_leaf_ok'] = True
+            return True
+        return False
+
     def dns_answer(self, name):
         if not self.settings.get('dns_leaf_group'):
             # A cold validator may need one bounded leaf attempt before the
@@ -1121,7 +1231,8 @@ class Probe:
         until = self.deadline - (DNS_TRIAL_RESERVE if current_first else 0)
         if not targets or not pending or until - self.clock() < SESSION_MIN_REMAINING:
             return
-        working_session = threading.Event() if current_first else None
+        survey = current_first and self.settings.get('survey_dns')
+        working_session = threading.Event() if current_first and not survey else None
 
         def sample(name):
             outcome = None
@@ -1134,14 +1245,17 @@ class Probe:
                     # An incomplete background check cannot justify a switch.
                     return None if current_first else outcome
                 path = '/proxies/' + quote(name, safe='') + '/session?' + urlencode(dict(url=target))
+                started = self.clock()
                 try:
                     result = self.api(path, 1.5).get('session')
                 except ProbeFailure as error:
                     if error.layer != 'obs':
                         raise
                     continue
-                if result == 'ok' and working_session is not None:
-                    working_session.set()
+                if result == 'ok':
+                    self.session_ms[name] = max(1, round((self.clock() - started) * 1000))
+                    if working_session is not None:
+                        working_session.set()
                 if result in ('ok', 'node-auth'):
                     return result
                 if result == 'session-unavailable':
@@ -1150,7 +1264,7 @@ class Probe:
 
         with ThreadPoolExecutor(max_workers=4) as workers:
             probes = {}
-            if current_first:
+            if current_first and not survey:
                 current = names[0]
                 if current in pending:
                     pending.remove(current)
@@ -1168,6 +1282,42 @@ class Probe:
         measured = list(self.sessions.values())
         self.diagnostics['leaf_sessions'] = {result: measured.count(result)
                                             for result in ('ok', 'node-auth', 'session-unavailable')}
+
+    def survey(self, names, *, update=False):
+        """Rank only the current catalog. A prior session can nominate, never authorize."""
+        if not (self.settings.get('survey_dns') and self.snapshot
+                and self.routing.get('routing_requested') == 'rules' and not self.routing.get('egress_requested')):
+            return []
+        runtime = Path(self.settings['runtime'])
+        path = runtime / 'dns-sessions.json'
+        now = time.clock_gettime(time.CLOCK_BOOTTIME)
+        binding = dict(self.routing, boot_id=(runtime / 'boot-id').read_text().strip(), digest=self.snapshot)
+        try:
+            data = json.loads(path.read_text())
+            previous = data['samples'] if data['binding'] == binding else {}
+        except (OSError, ValueError, KeyError, TypeError):
+            previous = {}
+        samples, good = {}, []
+        for name in names:
+            key = hashlib.sha256(name.encode()).hexdigest()
+            record = previous.get(key) if isinstance(previous, dict) else None
+            if name in self.sessions:
+                record = [now, self.session_ms.get(name, 0) if self.sessions[name] == 'ok' else 0]
+            if (isinstance(record, list) and len(record) == 2 and type(record[0]) in (int, float)
+                    and 0 <= now - record[0] < 1800 and type(record[1]) is int):
+                samples[key] = record
+                if 0 < record[1] <= 2000:
+                    good.append((int((now - record[0]) // 300), record[1], name))
+        if update:
+            self.diagnostics.update(dns_survey_total=len(names), dns_survey_tested=len(samples),
+                                    dns_survey_ok=len(good))
+            try:
+                with tempfile.NamedTemporaryFile(mode='w', dir=runtime, delete=False) as stream:
+                    json.dump(dict(binding=binding, samples=samples), stream)
+                Path(stream.name).replace(path)
+            except OSError:
+                pass
+        return [item[2] for item in sorted(good)]
 
     def sample_leaf_batch(self, group, current, leaves, *, current_first=False):
         """Advance past previously sampled alternatives within the same routing transaction."""
@@ -1187,11 +1337,17 @@ class Probe:
             offset = identities.index(record['last']) + 1 if record['binding'] == binding else 0
         except (OSError, ValueError, KeyError, TypeError):
             offset = 0
-        alternatives = (ordered[offset:] + ordered[:offset])[:3]
+        rotating = (ordered[offset:] + ordered[:offset])[:3]
+        # Keep a slot for unexplored regions even after many good samples.
+        pending = runtime / 'source-refresh-pending'
+        preferred = [] if current_first and not pending.exists() else self.survey(leaves)[:2]
+        alternatives = list(dict.fromkeys(preferred + rotating))[:3]
         self.sample_sessions([current, *alternatives], current_first=current_first)
-        if current_first and self.sessions.get(current) not in FAILED_DOH_SAMPLES:
+        if group == 'dns':
+            self.survey([current, *leaves], update=True)
+        if current_first and not self.settings.get('survey_dns') and self.sessions.get(current) not in FAILED_DOH_SAMPLES:
             return []
-        measured = [leaf for leaf in alternatives if leaf in self.sessions]
+        measured = [leaf for leaf in rotating if leaf in alternatives and leaf in self.sessions]
         if measured:
             record = dict(binding=binding, last=hashlib.sha256(measured[-1].encode()).hexdigest())
             temporary = path.with_suffix('.new')
@@ -1200,7 +1356,7 @@ class Probe:
                 temporary.replace(path)
             except OSError:
                 pass
-        return alternatives
+        return sorted(alternatives, key=lambda leaf: self.session_ms.get(leaf, float('inf')))
 
     def recover_dns(self, name):
         self.diagnostics['managed_dns_ok'] = False
@@ -1265,31 +1421,43 @@ class Probe:
         self.fake_ip_failures.clear()
         return ready
 
-    def observe_dns_leaf(self, current, leaves):
+    def observe_dns_leaf(self, current, leaves, *, outage=False):
         """Retire a failed DNS selection even if the alternate resolver kept B healthy."""
         self.dns_leaf(current)
         if (self.routing.get('routing_requested', 'rules') != 'rules' or self.routing.get('egress_requested')
                 or not self.settings.get('session_urls')
-                or self.deadline - self.clock() < DNS_TRIAL_RESERVE + SESSION_MIN_REMAINING):
+                or self.deadline - self.clock() < (6 if outage else DNS_TRIAL_RESERVE + SESSION_MIN_REMAINING)):
             return
         runtime = Path(self.settings['runtime'])
         checked = runtime / 'dns-leaf-observed'
         try:
-            if checked.exists() and 0 <= time.time() - checked.stat().st_mtime < 60:
-                return
+            interval = 30 if self.settings.get('survey_dns') else 60
+            if outage:
+                interval = 10
+                checked = runtime / 'dns-leaf-outage-observed'
+            if checked.exists() and 0 <= time.time() - checked.stat().st_mtime < interval:
+                # The supervisor calls the download gate after this round.
+                # Recheck the transport once per new pending refresh.
+                pending = runtime / 'source-refresh-pending'
+                if (outage or not self.settings.get('survey_dns') or not pending.exists()
+                        or pending.stat().st_mtime_ns <= checked.stat().st_mtime_ns):
+                    return
             checked.touch(mode=0o600)
         except OSError:
             return
-        sampled = self.sample_leaf_batch('dns', current, leaves, current_first=True)
+        binding = self.selection_binding('lf-dns', current)
+        sampled = self.sample_leaf_batch('dns', current, leaves, current_first=not outage)
         self.dns_leaf(current)
         if self.sessions.get(current) not in FAILED_DOH_SAMPLES:
             return
         candidate = next((leaf for leaf in sampled if self.sessions.get(leaf) == 'ok'), None)
-        if candidate and self.deadline - self.clock() >= DNS_TRIAL_RESERVE:
+        if candidate and self.deadline - self.clock() >= (3 if outage else DNS_TRIAL_RESERVE):
             name = urlsplit(self.settings['urls'][0]).hostname
-            binding = self.selection_binding('lf-dns', current)
-            if self.try_leaf(binding, candidate, lambda: self.dns_answer(name)):
+            def prove():
+                return self.dns_answer(name) and (not outage or self.blocked_rules())
+            if self.try_leaf(binding, candidate, prove):
                 self.dns_leaf(candidate)
+                self.dns_transport_leaf = candidate
                 self.diagnostics['dns_leaf_rotated'] = True
 
     def application_path(self):
@@ -1354,6 +1522,7 @@ class Probe:
 
     def data_paths(self, log_path):
         recovered = False
+        selection = self.blocked_selection()
         try:
             self.attempt_targets(log_path)
         except ProbeFailure as error:
@@ -1372,6 +1541,15 @@ class Probe:
                     raise
                 self.note_failure(failure_stage(failure.detail))
                 dns_error = failure
+            # A cached validator answer can coexist with a dead DoH transport.
+            # Normal background sampling is skipped during a failed mixed round.
+            if (resolved_name and self.settings.get('survey_dns')
+                    and not self.diagnostics.get('dns_leaf_rotated') and self.deadline - self.clock() >= 6):
+                blocked = self.blocked_rules()
+                if blocked or self.rules_outage(error):
+                    leaf, alternatives = self.selector('lf-dns')
+                    if leaf and alternatives:
+                        self.timed('session_sample', lambda: self.observe_dns_leaf(leaf, alternatives, outage=blocked))
             # A DNS recovery can make the current leaf usable again.
             if resolved_name and resolved_name != name:
                 url = next(target for target in self.settings['urls'] if urlsplit(target).hostname == resolved_name)
@@ -1390,6 +1568,8 @@ class Probe:
                     raise ProbeFailure('node', 'sampled leaves rejected authentication') from None
                 if dns_error:
                     raise dns_error from None
+                if self.timed('strict_recovery', lambda: self.recover_strict(selection, url, log_path)):
+                    return
                 self.timed('application_path', self.application_path)
                 if 'ok' in observed:
                     raise ProbeFailure('obs', 'sampled sessions passed but HTTP targets did not respond') from None

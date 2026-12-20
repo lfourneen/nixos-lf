@@ -69,6 +69,9 @@ def source():
             'rules': ['MATCH,Choice']}
     if SETTINGS.get('routing'):
         data['rules'] = ['DOMAIN,domestic.fixture.example,DIRECT', 'DOMAIN,denied.fixture.example,REJECT', 'MATCH,Choice']
+    if SETTINGS.get('automaticRecovery'):
+        data['proxies'].append(dict(data['proxies'][0], name='Unavailable', port=18084))
+        data['proxy-groups'][0]['proxies'].append('Unavailable')
     if SETTINGS.get('egress'):
         data['proxies'].append(dict(data['proxies'][0], name='Other', port=18081))
         data['proxies'].append(dict(data['proxies'][0], name='NoUDP', port=18081, udp=False))

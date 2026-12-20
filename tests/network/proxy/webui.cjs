@@ -184,7 +184,13 @@ async function check(browser, {fixed, language, width}) {
         groups[2].selected = rule.node = body.name;
         return route.fulfill({json: {ok: true, result: {selected: body.name}}});
       }
+      if (body.action === "nodes.delay") {
+        return route.fulfill({json: {ok: true, result: {delay: body.name === "Orion" ? null : 32}}});
+      }
       if (hold) await hold;
+      if (body.action === "nodes.delay-group") {
+        return route.fulfill({json: {ok: true, result: {delays: {Aurora: 41, Gemini: null}}}});
+      }
       result = single ? single[body.direction] : body.direction === "upload" && (body.id === ids[0] || body.name === "Aurora")
         ? {status: "timeout"} : {status: "ok", mbps: 16.75, setup_ms: 34};
     }
@@ -312,6 +318,53 @@ async function check(browser, {fixed, language, width}) {
       await page.evaluate(() => refresh());
       assert.equal(await picker.inputValue(), appGroup);
       assert.equal(calls.length, 12);
+      const healthy = {...status};
+      status.application_health = {...status.application_health, recovered_at: 1700000000};
+      status.last_proxy_health = {ok: true, dns_switched_at: 1700000000, remote_recovered_at: 1700000000};
+      await page.evaluate(() => refresh({full: false}));
+      assert.match(await page.locator("#node-checks").innerText(), cn
+        ? /已自动切换 lf-dns.*已自动切换 lf-remote.*已自动切换默认应用节点/
+        : /lf-dns switched automatically.*lf-remote switched automatically.*default application node switched automatically/);
+      status.last_proxy_health = {ok: false, reason: "rules-degraded", failure_stages: ["mixed-request", "remote-outage"]};
+      await page.evaluate(() => refresh());
+      assert.match(await page.locator("#mode-title").textContent(), cn ? /远端连接异常/ : /Remote connection degraded/);
+      Object.assign(status, {mode: "blocked", ready: false, speed_binding: null,
+        routing_requested: "rules", node_generation: ids[1],
+        source_fetch: {result: "retrying", phase: "pin-addresses"},
+        last_proxy_health: {ok: false, data_plane_ok: false, managed_dns_ok: true,
+          failure_stages: ["mixed-request", "leaf-unavailable"]}});
+      await page.evaluate(() => refresh());
+      assert.equal(await picker.inputValue(), appGroup);
+      assert.match(await page.locator("#source-detail").textContent(), cn ? /重试.*节点地址/ : /retrying.*node address/);
+      assert.match(await page.locator("#node-checks").innerText(), /MATCH Aurora.*lf-remote Orion.*lf-dns Aurora/);
+      assert.doesNotMatch(await first.innerText(), /23 ms/);
+      await page.locator("#test-paths").click();
+      await page.waitForFunction(() => document.querySelector("#node-checks").innerText.includes("MATCH Aurora 32 ms"));
+      assert.match(await page.locator("#node-checks").innerText(), /lf-remote Orion ×.*lf-dns Aurora 32 ms/);
+      assert.deepEqual(calls.slice(12).map(call => call.name).sort(), ["Aurora", "Orion"]);
+      assert(calls.slice(12).every(call => call.recovery));
+      assert(await all.isDisabled());
+      assert(await page.locator("#node-list .data-row").last().locator("button").nth(1).isDisabled());
+      hold = new Promise(resolve => { release = resolve; });
+      await page.locator("#test-all-nodes").click();
+      await page.waitForSelector("#test-all-nodes:disabled");
+      assert(await page.locator("#proxy-toggle").isEnabled());
+      const second = page.locator("#node-list .data-row").nth(1);
+      await second.locator("button").last().click();
+      await page.waitForFunction(() => document.querySelector("#current-egress").textContent === "Gemini");
+      assert.deepEqual(calls.slice(14), [{action: "nodes.delay-group", group: appGroup, recovery: true},
+        {action: "nodes.use", group: appGroup, name: "Gemini"}]);
+      release();
+      await page.waitForSelector("#test-all-nodes:enabled");
+      assert.match(await first.innerText(), /41 ms/);
+      assert.match(await second.innerText(), cn ? /未响应/ : /No response/);
+      await page.evaluate(() => refresh());
+      assert.match(await first.innerText(), /41 ms/);
+      status.node_generation = ids[2];
+      await page.evaluate(() => refresh());
+      assert.doesNotMatch(await first.innerText(), /41 ms/);
+      Object.assign(status, healthy);
+      await page.evaluate(() => refresh());
     }
     await checkOverview(page, fixed);
     if (!fixed && language === "en") await checkInstrumentMotion(page);

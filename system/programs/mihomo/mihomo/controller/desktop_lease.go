@@ -17,17 +17,23 @@ import (
 )
 
 type desktopGeneration struct {
-	Boot     string `json:"boot_id"`
-	Digest   string `json:"digest"`
-	Revoked  string `json:"authorization_epoch"`
-	Version  int64  `json:"policy_version"`
-	Route    int64  `json:"routing_epoch"`
-	Policy   string `json:"routing_policy_digest"`
-	Egress   string `json:"egress_requested"`
-	Exit     int64  `json:"egress_epoch"`
+	Boot    string `json:"boot_id"`
+	Digest  string `json:"digest"`
+	Revoked string `json:"authorization_epoch"`
+	Version int64  `json:"policy_version"`
+	Route   int64  `json:"routing_epoch"`
+	Policy  string `json:"routing_policy_digest"`
+	Egress  string `json:"egress_requested"`
+	Exit    int64  `json:"egress_epoch"`
 }
 
 func desktopAuthority(root, snapshot string, now float64) (desktopGeneration, bool) {
+	return controllerAuthority(root, snapshot, now, false)
+}
+
+// Recovery has a separate cancellation domain. It never authorizes desktop
+// DNS, general delay tests, provider checks, or speed tests.
+func controllerAuthority(root, snapshot string, now float64, recovery bool) (desktopGeneration, bool) {
 	var want desktopGeneration
 	read := func(path string, dst any) bool {
 		data, err := os.ReadFile(filepath.Join(root, path))
@@ -55,8 +61,17 @@ func desktopAuthority(root, snapshot string, now float64) (desktopGeneration, bo
 	}
 	if snapshot == "" || now < 0 || text("intent") != "proxy" || !absent("dns-policy/sleeping") ||
 		!absent("netsec/failed") ||
-		!read("proxy-mode/state.json", &state) || state.Mode != "proxy" || state.Version <= 0 ||
+		!read("proxy-mode/state.json", &state) || state.Version <= 0 ||
 		!read("proxy-mode/source.json", &source) || source.Snapshot != snapshot {
+		return want, false
+	}
+	if recovery {
+		if state.Mode != "blocked" || state.Requested != "rules" || state.Egress != "" ||
+			(state.Applied != "" && state.Applied != "rules") ||
+			(state.Phase != "ready" && state.Phase != "verifying" && state.Phase != "failed") {
+			return want, false
+		}
+	} else if state.Mode != "proxy" {
 		return want, false
 	}
 	want = state.desktopGeneration
@@ -78,11 +93,12 @@ func desktopAuthority(root, snapshot string, now float64) (desktopGeneration, bo
 			Applied   string `json:"routing_applied"`
 			Phase     string `json:"routing_phase"`
 		}
-		if state.Phase != "ready" || state.Requested != state.Applied ||
+		if (!recovery && (state.Phase != "ready" || state.Requested != state.Applied)) ||
 			(state.Requested != "rules" && state.Requested != "proxy-only") ||
 			!read("proxy-mode/routing.json", &selection) || selection.Boot != want.Boot ||
 			selection.Requested != state.Requested || selection.Applied != state.Applied ||
-			selection.Phase != "ready" || selection.Route != want.Route || selection.Policy != want.Policy ||
+			selection.Phase != state.Phase || (recovery && selection.Egress != "") ||
+			selection.Route != want.Route || selection.Policy != want.Policy ||
 			want.Route <= 0 || want.Policy == "" {
 			return want, false
 		}
@@ -96,13 +112,17 @@ func desktopAuthority(root, snapshot string, now float64) (desktopGeneration, bo
 		return want, false
 	}
 	var verified struct {
-		Boot    string  `json:"boot_id"`
-		Version int64   `json:"version"`
-		Result  string  `json:"result"`
+		Boot    string `json:"boot_id"`
+		Version int64  `json:"version"`
+		Result  string `json:"result"`
+		Detail  string `json:"detail"`
 	}
 	if !read("netsec/state.json", &verified) || verified.Boot != want.Boot || verified.Version != want.Version ||
 		(verified.Result != "ok" && verified.Result != "degraded") {
 		return want, false
+	}
+	if recovery {
+		return want, verified.Detail == "blocked"
 	}
 	if state.Seconds == nil {
 		// In deployments without lease expiry, current B policy remains authoritative.
@@ -118,10 +138,10 @@ func desktopAuthority(root, snapshot string, now float64) (desktopGeneration, bo
 
 type desktopLease struct {
 	sync.Mutex
-	read func() (desktopGeneration, bool)
-	binding desktopGeneration
-	revoked chan struct{}
-	active int
+	read     func() (desktopGeneration, bool)
+	binding  desktopGeneration
+	revoked  chan struct{}
+	active   int
 	watching bool
 }
 
@@ -195,6 +215,10 @@ var desktopController = desktopLease{read: func() (desktopGeneration, bool) {
 	}
 	return desktopAuthority("/run", os.Getenv("LF_CONTROLLER_SNAPSHOT"),
 		float64(ts.Sec)+float64(ts.Nsec)/1e9)
+}}
+
+var recoveryController = desktopLease{read: func() (desktopGeneration, bool) {
+	return controllerAuthority("/run", os.Getenv("LF_CONTROLLER_SNAPSHOT"), 0, true)
 }}
 
 func lfRecoveryDNSAllowed(name, qtype string) bool {

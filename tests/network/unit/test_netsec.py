@@ -127,6 +127,104 @@ class ApplicationHealthTests(unittest.TestCase):
                 self.assertEqual(args[args.index('--reuid') + 1], '1000')
                 self.assertEqual(report.exists(), selected == 'same')
 
+    def test_automatic_application_recovery_rechecks_healthy_paths_and_respects_manual_reselection(self):
+        settings = dict(max_age=120, verification_max_age=420, ip='ip', group_socket='controller',
+                        strict_url='https://strict.example/', recovery_tool='health.py')
+        ready = dict(ready=True, routing_requested='rules', routing_applied='rules',
+                     routing_phase='ready', last_proxy_health={'ok': True})
+        binding = dict(snapshot='f' * 64, routing_epoch=7, routing_policy_digest='abc')
+        passed = {'system-dns': 'passed', 'rules-https': 'passed'}
+        failed = passed | {'rules-https': 'failed'}
+        tools = unittest.mock.Mock()
+        probe = tools.Probe.return_value
+        probe.application_selection.side_effect = [
+            ('a', ['b'], {'token': token}) for token in ('initial', 'operator', 'operator')]
+        probe.remote_alternative.return_value = 'b'
+        probe.try_leaf.side_effect = lambda selector, candidate, check: check()
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(state, 'readiness', return_value=ready), \
+                patch.object(state, 'application_probe_binding', return_value=binding), \
+                patch.object(app_health, 'has_uplink', return_value=True), \
+                patch.object(app_health, 'selections', return_value='same'), \
+                patch.object(app_health, 'load_recovery', return_value=tools), \
+                patch.object(app_health, 'desktop_sample', side_effect=[passed, failed, failed, failed, passed]) as check, \
+                contextlib.redirect_stdout(io.StringIO()):
+            root = Path(directory)
+            report = root / 'proxy-application-health/status.json'
+            report.parent.mkdir()
+            def run_after(seconds):
+                if report.exists():
+                    data = state.read(report)
+                    data['monotonic_seconds'] -= seconds
+                    report.write_text(json.dumps(data))
+                app_health.run(settings, 'settings', state, root)
+
+            run_after(0)
+            run_after(30)
+            self.assertEqual(check.call_count, 1)
+            run_after(31)
+            run_after(16)
+            probe.remote_alternative.assert_not_called()
+            run_after(16)
+            probe.remote_alternative.assert_called_once_with('a', ['b'], settings['strict_url'])
+            probe.try_leaf.assert_called_once()
+            self.assertEqual(check.call_count, 5)
+            result = state.application_health(root)
+            self.assertIn('recovered_at', result)
+            self.assertEqual(result['checks'], passed)
+            self.assertNotIn('failed_selection', state.read(report))
+
+    def test_recent_strict_switch_confirms_twice_without_waiting_for_the_timer(self):
+        settings = dict(max_age=120, verification_max_age=420, ip='ip', group_socket='controller',
+                        strict_url='https://strict.example/', recovery_tool='health.py')
+        ready = dict(ready=True, routing_requested='rules', routing_applied='rules', routing_phase='ready',
+                     last_proxy_health={'ok': True, 'remote_recovered_at': time.time()})
+        binding = dict(snapshot='f' * 64, routing_epoch=7, routing_policy_digest='abc')
+        passed = {'system-dns': 'passed', 'rules-https': 'passed'}
+        failed = passed | {'rules-https': 'failed'}
+        for token in ('initial', 'operator'):
+            tools = unittest.mock.Mock()
+            probe = tools.Probe.return_value
+            probe.application_selection.side_effect = [('a', ['b'], {'token': t}) for t in ('initial', token)]
+            probe.remote_alternative.return_value = 'b'
+            probe.try_leaf.side_effect = lambda selector, candidate, check: check()
+            with tempfile.TemporaryDirectory() as directory, \
+                    patch.object(state, 'readiness', return_value=ready), \
+                    patch.object(state, 'application_probe_binding', return_value=binding), \
+                    patch.object(app_health, 'has_uplink', return_value=True), \
+                    patch.object(app_health, 'selections', return_value='same'), \
+                    patch.object(app_health, 'load_recovery', return_value=tools), \
+                    patch.object(app_health.time, 'sleep') as pause, \
+                    patch.object(app_health, 'desktop_sample', side_effect=[failed, failed, passed]) as check, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                root = Path(directory)
+                (root / 'proxy-application-health').mkdir()
+                app_health.run(settings, 'settings', state, root)
+                pause.assert_called_once_with(2)
+                self.assertEqual(check.call_count, 3 if token == 'initial' else 2)
+                self.assertEqual(probe.try_leaf.called, token == 'initial')
+
+    def test_application_trial_rolls_back_on_failed_desktop_proof_or_lost_authority(self):
+        settings = dict(group_socket='controller', strict_url='https://strict.example/', recovery_tool='health.py')
+        binding = dict(snapshot='f' * 64, routing_epoch=7, routing_policy_digest='abc')
+        failed = {'system-dns': 'passed', 'rules-https': 'failed'}
+        previous = dict(checks=failed, failed_selection=app_health.hashlib.sha256(b'initial').hexdigest())
+        for authorized, result in [([True, False], 'passed'), ([True], 'failed')]:
+            requests = []
+            def api(self, path, *args, body=None, **kwargs):
+                requests.append(body['action'])
+                return {'token': 'trial'}
+
+            with patch.object(app_health, 'load_recovery', return_value=health), \
+                    patch.object(health.Probe, 'application_selection', return_value=(
+                        'a', ['b'], {'path': '/fixture', 'token': 'initial'})), \
+                    patch.object(health.Probe, 'remote_alternative', return_value='b'), \
+                    patch.object(health.Probe, 'api', api):
+                sample = lambda: failed | {'rules-https': result}
+                outcome = app_health.repair(settings, binding, previous, sample, iter(authorized).__next__, Path('/run'))
+                self.assertIsNone(outcome[1])
+                self.assertEqual(requests, ['trial', 'rollback'])
+
     def test_scheduled_probe_skips_when_only_defaults_are_down(self):
         settings = dict(max_age=120, verification_max_age=420, ip='ip')
         routes = [subprocess.CompletedProcess([], 0, b'[{"dev":"ens1","flags":["linkdown"]}]'),

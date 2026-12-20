@@ -1,4 +1,4 @@
-{ pkgs, runtime, restricted ? false, strictDns ? false, ech ? null, targetPolicy ? false, guests ? false, uniformProxy ? false, refresh ? false, hermesContainers ? false, managedSources ? false, assurance ? false, routing ? false, egressBrowser ? null, evidenceIdentity ? {}, ipTunnelRelay ? null, arpProtection ? false, recoveryOnly ? false, sourceAuditAutoApproveIdentity ? false }:
+{ pkgs, runtime, restricted ? false, strictDns ? false, ech ? null, targetPolicy ? false, guests ? false, uniformProxy ? false, refresh ? false, hermesContainers ? false, managedSources ? false, assurance ? false, routing ? false, egressBrowser ? null, evidenceIdentity ? {}, ipTunnelRelay ? null, arpProtection ? false, recoveryOnly ? false, automaticRecovery ? false, sourceAuditAutoApproveIdentity ? false }:
 
 let
   desktop = runtime.desktopIdentity;
@@ -23,7 +23,8 @@ let
     inherit pkgs;
     extraDnsNames = [ "source.fixture.example" "dot.fixture.test" "v4.egress.fixture.example" "v6.egress.fixture.example" ]
       ++ pkgs.lib.optional (egressBrowser != null) "speed.cloudflare.com"
-      ++ pkgs.lib.optional ipTunnel "tunnel.egress.fixture.example";
+      ++ pkgs.lib.optional ipTunnel "tunnel.egress.fixture.example"
+      ++ pkgs.lib.optional automaticRecovery "node.fixture.example";
     extraIpAddresses = pkgs.lib.optional assurance "203.0.113.53";
   };
 
@@ -37,7 +38,7 @@ let
 
 in
 pkgs.testers.runNixOSTest {
-  name = if recoveryOnly then "proxy-routing-recovery" else if arpProtection then "proxy-arp-protection" else if ipTunnel then "proxy-ip-tunnel" else if routing then "proxy-runtime-routing" else if assurance then "proxy-authorization-and-dnssec" else if managedSources then "managed-core-namespace" else if hermesContainers then "hermes-container-network" else if refresh then "managed-profile-refresh" else if uniformProxy then (if ech != null then "browser-ech-uniform" else "proxy-uniform-policy") else if guests then "guest-trust-layers" else if targetPolicy then "proxy-target-authorization" else if ech != null then "browser-ech" else if strictDns then "strict-dns-policy" else if restricted then "restricted-egress-core" else "proxy-control-privileges";
+  name = if automaticRecovery then "proxy-routing-automatic" else if recoveryOnly then "proxy-routing-recovery" else if arpProtection then "proxy-arp-protection" else if ipTunnel then "proxy-ip-tunnel" else if routing then "proxy-runtime-routing" else if assurance then "proxy-authorization-and-dnssec" else if managedSources then "managed-core-namespace" else if hermesContainers then "hermes-container-network" else if refresh then "managed-profile-refresh" else if uniformProxy then (if ech != null then "browser-ech-uniform" else "proxy-uniform-policy") else if guests then "guest-trust-layers" else if targetPolicy then "proxy-target-authorization" else if ech != null then "browser-ech" else if strictDns then "strict-dns-policy" else if restricted then "restricted-egress-core" else "proxy-control-privileges";
   node.pkgs = pkgs.lib.mkForce (pkgs.extend (_final: prev: { unstable = prev; }));
   nodes.machine = { config, lib, pkgs, ... }: {
     imports = [
@@ -75,6 +76,7 @@ pkgs.testers.runNixOSTest {
       ../../../system/config/network/network.nix
       ../../../system/config/network/dns/blocklist.nix
       ../../../system/config/network/proxy/coordinator.nix
+      ../../../system/config/network/proxy/application-health.nix
       ../../../system/config/network/proxy/udp-health.nix
       ../../../system/config/network/dns/upstream.nix
       ../../../system/config/network/firewall/alert.nix
@@ -120,6 +122,14 @@ pkgs.testers.runNixOSTest {
     };
 
     my.proxy.subscriptionAudit = if refresh || managedSources then "enforce" else "warn";
+    # The legacy refresh fixture declares three static fallback records and
+    # a private SOCKS peer. Keep the extra undeclared host in the negative test.
+    my.proxy.subscriptionAuditServerCidrs = lib.mkIf refresh [ "100.67.0.1/32" ];
+    my.proxy.subscriptionAuditAllowedHosts = lib.mkIf refresh {
+      "fallback.fixture.example" = [ "203.0.113.11" "203.0.113.10" ];
+      "fallback6.fixture.example" = [ "203.0.113.11" "2001:db8:ffff::10" ];
+      "fallback-mixed.fixture.example" = [ "203.0.113.10" "100.67.0.1" ];
+    };
     # The rotation fixtures change only a registered node's identity. Cached
     # recovery also changes authentication and transport for its new leaves.
     my.proxy.subscriptionAuditAutoApprove = lib.optional (sourceAuditAutoApproveIdentity || recoveryOnly) "node_identity"
@@ -127,7 +137,11 @@ pkgs.testers.runNixOSTest {
     my.proxy.controlledSources = managedSources;
     my.proxy.runtimeRouting = routing;
     my.proxy.startupRecoveryFetch = recoveryOnly;
-    my.proxy.transparentApplications = ipTunnel;
+    my.proxy.transparentApplications = ipTunnel || automaticRecovery;
+    my.proxy.recoverStrictExit = automaticRecovery;
+    my.proxy.recoverApplicationExit = automaticRecovery;
+    my.proxy.applicationProbeUrl = lib.mkIf automaticRecovery "https://v4.egress.fixture.example/desktop";
+    my.proxy.probeDomains = lib.mkIf automaticRecovery [ "v4.egress.fixture.example" ];
     my.proxy.udpHealth = lib.mkIf ipTunnel { address = "9.9.9.99"; port = 18091; };
     systemd.timers.proxy-udp-health = lib.mkIf ipTunnel { timerConfig.OnActiveSec = lib.mkForce "30min"; };
 
@@ -153,8 +167,10 @@ pkgs.testers.runNixOSTest {
     my.proxy.strictBrowser = managedSources;
     my.proxy.subscriptionTrust = lib.mkIf managedSources "fixed";
     my.proxy.remoteOnlyCatchAll = managedSources;
-    my.proxy.nodeProbeUrls = [ "http://node.fixture.example:8080/" ];
-    my.proxy.delayTestUrl = lib.mkIf (egressBrowser != null) "https://v4.egress.fixture.example:18443/delay";
+    my.proxy.nodeProbeUrls = if automaticRecovery then [ "https://node.fixture.example:17443/probe" ]
+      else [ "http://node.fixture.example:8080/" ];
+    my.proxy.delayTestUrl = lib.mkIf (automaticRecovery || egressBrowser != null)
+      (if automaticRecovery then "https://node.fixture.example:17443/probe" else "https://v4.egress.fixture.example:18443/delay");
 
     my.proxy.tunProbeName = "tun.fixture.example";
     my.proxy.subscriptionAuditProtectedRoutes."tun.fixture.example" = lib.mkIf (!uniformProxy && !managedSources) "direct";
@@ -239,7 +255,7 @@ pkgs.testers.runNixOSTest {
     };
 
     environment.etc."netsec-managed.json" = lib.mkIf managedSources {
-      text = builtins.toJSON { tls = sourceTls; inherit routing ipTunnel; egress = egressBrowser != null; stage = ../../../system/programs/mihomo/service/mihomo-stage.py;
+      text = builtins.toJSON { tls = sourceTls; inherit routing ipTunnel automaticRecovery; egress = egressBrowser != null; stage = ../../../system/programs/mihomo/service/mihomo-stage.py;
         stageSettings = config.my.proxy.stageSettings; launcher = config.my.proxy.coreLauncher; };
     };
 
@@ -367,6 +383,10 @@ pkgs.testers.runNixOSTest {
     machine.succeed("systemd-run --unit=managed-source-origin ip netns exec outside ${pkgs.python3}/bin/python3 /etc/netsec-managed.py source")
     machine.wait_for_file("/run/managed-source-ready", timeout=30)
     machine.succeed("python3 /etc/netsec-managed.py setup", timeout=90)
+    ''}
+    ${pkgs.lib.optionalString automaticRecovery ''
+    machine.succeed("systemd-run --unit=netsec-auto-origin ip netns exec outside ${pkgs.python3}/bin/python3 /etc/netsec-routing.py automatic-origin")
+    machine.wait_for_file("/run/netsec-delay-ready", timeout=25)
     ''}
     ${pkgs.lib.optionalString guests ''
     machine.succeed("python3 /etc/netsec-guests.py prepare")
@@ -763,10 +783,18 @@ pkgs.testers.runNixOSTest {
             print(machine.execute("cat /run/proxy-mode/state.json /run/proxy-mode/routing.json /run/proxy-mode/health.json /run/proxy-mode/routing-firewall.json 2>/dev/null || true; journalctl -u proxy-mode -u mihomo -u proxy-real-dns -u mihomo-real-dns --no-pager -n 70; nft -j list table inet lf_routing"))
             raise
     ''}
-    ${pkgs.lib.optionalString recoveryOnly ''
+    ${pkgs.lib.optionalString automaticRecovery ''
+    with subtest("all three selectors recover from a shared failed node without operator intervention"):
+        try:
+            print(machine.succeed("python3 -u /etc/netsec-routing.py automatic-recovery", timeout=470))
+        except Exception:
+            print(machine.execute("cat /run/proxy-mode/{state,routing,health,health-observations}.json /run/proxy-application-health/status.json; journalctl -u proxy-mode -u mihomo -u proxy-application-health --no-pager -n 55"))
+            raise
+    ''}
+    ${pkgs.lib.optionalString (recoveryOnly && !automaticRecovery) ''
     with subtest("failed accepted source, cached and leased startup recovery"):
         try:
-            print(machine.succeed("python3 -u /etc/netsec-routing.py cached-recovery", timeout=680))
+            print(machine.succeed("python3 -u /etc/netsec-routing.py cached-recovery", timeout=840))
         except Exception:
             print(machine.execute("cat /run/proxy-mode/{state,routing,health,health-observations,profile-refresh,source-fetch}.json; journalctl -u proxy-mode -u mihomo --no-pager -n 60"))
             raise
@@ -1064,6 +1092,9 @@ pkgs.testers.runNixOSTest {
     machine.succeed("${runtime.managedCore}/bin/mihomo -v; systemctl reload nftables.service")
     wait_proxy()
 
+    # The refresh fixture ends by starting a new 60s observation. Stopping the
+    # supervisor during that window would trigger an unrelated rollback.
+    ${pkgs.lib.optionalString refresh waitForSettledProfile}
     # Observe C after a policy reload without a concurrent transition back to B.
     machine.succeed("systemctl stop proxy-mode.service; ip netns exec lf-mihomo-core nft -s -j list table inet mihomo >/tmp/mihomo-before.json; systemctl reload nftables.service; systemctl stop proxy-mode.service${pkgs.lib.optionalString (dataplane || guests) "; ${maskSupervisor}"}")
     machine.succeed("jq -e '.mode == \"blocked\"' /run/proxy-mode/state.json; nft list chain inet lf_filter lf_blocked_guard | grep -q drop; ip netns exec lf-mihomo-core nft -s -j list table inet mihomo >/tmp/mihomo-after.json; cmp /tmp/mihomo-before.json /tmp/mihomo-after.json; python3 /etc/netsec-control.py check")

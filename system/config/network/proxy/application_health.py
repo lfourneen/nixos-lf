@@ -1,4 +1,4 @@
-"""Observe the ordinary desktop and strict-browser paths without granting B."""
+"""Check desktop paths and optionally repair a manual MATCH group within a live B lease."""
 
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -113,32 +113,132 @@ def has_uplink(ip):
     return False
 
 
+def desktop_sample(settings, settings_path):
+    worker = subprocess.run([settings['setpriv'], '--reuid', str(settings['uid']), '--regid', str(settings['gid']),
+                             '--clear-groups', '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs',
+                             settings['python'], __file__, settings_path, '--sample'],
+                            capture_output=True, timeout=6, check=True)
+    return json.loads(worker.stdout)
+
+
+def failed_application(checks):
+    return (isinstance(checks, dict) and checks.get('system-dns') == 'passed'
+            and checks.get('rules-https') == 'failed')
+
+
+def load_recovery(path):
+    spec = importlib.util.spec_from_file_location('desktop_recovery', path)
+    health = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(health)
+    return health
+
+
+def repair(settings, binding, previous, sample, authorized, root):
+    """A second failure must refer to the same selector revision, even on a same-name PUT."""
+    health = load_recovery(settings['recovery_tool'])
+    probe = health.Probe(dict(socket=settings['group_socket'], runtime=str(root / 'proxy-mode'),
+                              budget_seconds=12, survey_dns=True, dns_leaf_group=True))
+    probe.routing = dict(routing_requested='rules', routing_epoch=binding['routing_epoch'],
+                         routing_policy_digest=binding['routing_policy_digest'])
+    probe.snapshot = binding['snapshot']
+    try:
+        choice = probe.application_selection()
+        if not choice:
+            return None, None
+        current, members, selector = choice
+        stamp = hashlib.sha256(selector['token'].encode()).hexdigest()
+        if previous.get('failed_selection') != stamp or not failed_application(previous.get('checks')):
+            return stamp, None
+        candidate = probe.remote_alternative(current, members, settings['strict_url'])
+        if not candidate or not authorized():
+            return stamp, None
+
+        def prove():
+            result = sample()
+            if (isinstance(result, dict) and result.get('rules-https') == 'passed'
+                    and result.get('system-dns') == 'passed' and authorized()):
+                return result
+            return None
+
+        return None, probe.try_leaf(selector, candidate, prove)
+    except health.ProbeFailure:
+        return None, None
+
+
 def run(settings, settings_path, state, root=Path('/run')):
-    def authority():
-        view = state.readiness(root=root, target='proxy', path='core', maximum=settings['max_age'],
+    def readiness():
+        return state.readiness(root=root, target='proxy', path='core', maximum=settings['max_age'],
                                verification_maximum=settings['verification_max_age'])
+
+    def authority(view=None, *, recover=False):
+        if view is None:
+            view = readiness()
+        if recover and (view.get('routing_requested') != 'rules' or view.get('routing_applied') != 'rules'
+                        or view.get('routing_phase') != 'ready' or view.get('alarm')
+                        or view.get('last_proxy_health', {}).get('ok') is not True):
+            return None
         return state.application_probe_binding(root) if view['ready'] else None
 
     report = root / 'proxy-application-health/status.json'
-    binding = authority()
+    initial = readiness()
+    binding = authority(initial)
     if binding is None or not has_uplink(settings['ip']):
         return
     try:
         selected = selections(settings)
         previous = state.read(report)
+        automatic = settings.get('recovery_tool') and authority(initial, recover=True) == binding
+        now = time.clock_gettime(time.CLOCK_BOOTTIME)
+        same = previous.get('binding') == binding and previous.get('selections') == selected
         attempts = 1
-        if previous.get('binding') == binding and previous.get('selections') == selected:
+        if same:
             attempts = previous.get('attempts', 1) + 1
-            if ('failed' not in previous.get('checks', {}).values() or attempts > 3
-                    or state.fresh(previous.get('monotonic_seconds'), time.clock_gettime(time.CLOCK_BOOTTIME), 45)):
+            failed = 'failed' in previous.get('checks', {}).values()
+            if not automatic and (not failed or attempts > 3):
                 return
-        worker = subprocess.run([settings['setpriv'], '--reuid', str(settings['uid']), '--regid', str(settings['gid']),
-                                 '--clear-groups', '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs',
-                                 settings['python'], __file__, settings_path, '--sample'],
-                                capture_output=True, timeout=6, check=True)
-        checks = json.loads(worker.stdout)
-        if authority() != binding or selections(settings) != selected:
-            return
+            interval = (15 if failed and attempts <= 3 else 60) if automatic else 45
+            if state.fresh(previous.get('monotonic_seconds'), now, interval):
+                return
+
+        def take_sample():
+            return desktop_sample(settings, settings_path)
+
+        def authorized():
+            return authority(recover=True) == binding
+
+        activity = {}
+        if same and state.fresh(previous.get('recovered_at'), time.time(), 600):
+            activity['recovered_at'] = previous['recovered_at']
+        recent = same and state.fresh(previous.get('monotonic_seconds'), now, 120)
+        evidence = previous if recent else {}
+        strict_switch = initial.get('last_proxy_health', {}).get('remote_recovered_at')
+        for attempt in range(2):
+            checks = take_sample()
+            if authority() != binding or selections(settings) != selected:
+                return
+            if not automatic or not failed_application(checks):
+                break
+            stamp, recovered = repair(settings, binding, evidence, take_sample, authorized, root)
+            # After strict recovery the same dead node may still serve MATCH.
+            # Confirm within this job, keeping both samples and the selector
+            # revision check. Do not increase the healthy polling rate.
+            if stamp and not attempt and not recent and state.fresh(strict_switch, time.time(), 90):
+                evidence = dict(checks=checks, failed_selection=stamp)
+                time.sleep(2)
+                if not authorized():
+                    return
+                continue
+            if stamp:
+                activity['failed_selection'] = stamp
+            if recovered:
+                checks, selected = recovered, selections(settings)
+                activity['recovered_at'] = time.time()
+                print('desktop proxy health: switched the default application selector after HTTPS verification')
+            if authority() != binding:
+                return
+            break
+        if automatic and ('failed' not in checks.values() or 'failed' not in previous.get('checks', {}).values()):
+            attempts = 1
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return
     if not isinstance(checks, dict) or not checks or any(
@@ -147,7 +247,7 @@ def run(settings, settings_path, state, root=Path('/run')):
         return
     with tempfile.NamedTemporaryFile(mode='w', dir=report.parent, prefix='.status-', delete=False) as stream:
         path = Path(stream.name)
-        json.dump(dict(binding=binding, selections=selected, checks=checks, attempts=attempts, at=time.time(),
+        json.dump(dict(activity, binding=binding, selections=selected, checks=checks, attempts=attempts, at=time.time(),
                        monotonic_seconds=time.clock_gettime(time.CLOCK_BOOTTIME)), stream)
     try:
         path.chmod(0o644)

@@ -508,6 +508,29 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual((self.record()['result'], self.record()['reason']), ('rolled_back', 'obs'))
         self.assertTrue(self.record('profile-refresh-pin.json')['health'])
 
+    def test_serving_candidate_waits_through_a_soft_miss_but_cannot_settle_on_it(self):
+        old = self.auto_baseline()
+        self.config.write_text(self.config.read_text() + '# candidate\n')
+        self.restart()
+        path = self.state / 'profile-refresh-verifying.json'
+        pending = self.record(path.name)
+        pending['monotonic_seconds'] -= 61
+        path.write_text(json.dumps(pending))
+        (self.state / 'state.json').write_text(json.dumps(dict(mode='proxy', policy_version=7)))
+        for reason, streak in [('node', 1), ('dns', 1), ('rules-degraded', 3)]:
+            (self.state / 'health.json').write_text(json.dumps(dict(
+                ok=False, reason=reason, at=time.time(), boot_id=pending['boot_id'], digest=pending['digest'],
+                failure_streak=streak, policy_version=7, scope={'requests': ['mixed-tcp', 'fake-ip-tcp']})))
+            stage.verify_refresh(self.settings, restart=lambda: self.fail('premature rollback'))
+            self.assertEqual(self.record()['result'], 'verifying')
+            self.assertFalse((self.state / 'profile-refresh-pin.json').exists())
+        pending['monotonic_seconds'] -= 30
+        path.write_text(json.dumps(pending))
+        restarted = []
+        stage.verify_refresh(self.settings, restart=lambda: restarted.append(self.verify()))
+        self.assertEqual(restarted, [old])
+        self.assertEqual(self.record()['result'], 'rolled_back')
+
     def test_profile_stays_pending_until_local_observation_recovers(self):
         self.auto_baseline()
         self.config.write_text(self.config.read_text() + '# candidate\n')
@@ -917,6 +940,161 @@ class HealthLeafTests(unittest.TestCase):
             return api(path, *args, **kwargs)
         probe.api.side_effect = reply
         return probe
+
+    def test_background_survey_covers_all_dns_members_without_switching_a_healthy_leaf(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            alternatives = ['n' + str(i) for i in range(8)]
+            for _ in range(3):
+                probe = self.dns_observer(runtime, lambda name: 'node-auth' if name == 'n3' else 'ok')
+                probe.settings['survey_dns'] = True
+                probe.observe_dns_leaf('b', alternatives)
+                self.assertLessEqual(len(probe.sessions), 4)
+                self.assertEqual(self.trials(probe), [])
+                os.utime(runtime / 'dns-leaf-observed', (1, 1))
+            self.assertEqual(probe.diagnostics['dns_survey_tested'], 9)
+            self.assertEqual(probe.diagnostics['dns_survey_ok'], 8)
+            path = runtime / 'dns-sessions.json'
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn('"n3"', path.read_text())
+            later = self.dns_observer(runtime, lambda name: 'ok')
+            later.settings['survey_dns'] = True
+            self.assertEqual(set(later.survey(alternatives)), set(alternatives) - {'n3'})
+            with patch.object(health_probe.time, 'clock_gettime',
+                              return_value=time.clock_gettime(time.CLOCK_BOOTTIME) + 1801):
+                self.assertEqual(later.survey(alternatives), [])
+            later.snapshot = 'c' * 64
+            self.assertEqual(later.survey(alternatives), [])
+
+    def test_new_refresh_rechecks_current_dns_and_retests_recent_backup_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            probe = self.dns_observer(runtime, lambda name: 'ok' if name == 'backup' else 'session-unavailable')
+            probe.settings['survey_dns'] = True
+            probe.sessions['backup'] = 'ok'
+            probe.session_ms['backup'] = 25
+            probe.survey(['backup'], update=True)
+            probe.sessions.clear()
+            checked = runtime / 'dns-leaf-observed'
+            checked.touch()
+            os.utime(checked, (time.time() - 1,) * 2)
+            (runtime / 'source-refresh-pending').touch()
+            probe.dns_answer = Mock(return_value=True)
+            probe.observe_dns_leaf('b', ['a', 'c', 'd', 'e', 'backup'])
+            self.assertEqual(self.trials(probe), [('lf-dns', 'backup')])
+            self.assertEqual(probe.diagnostics['dns_leaf_session'], 'ok')
+            self.assertIn('backup', probe.sessions)
+            probe.dns_answer.assert_called_once()
+            calls = probe.api.call_count
+            probe.observe_dns_leaf('backup', ['a', 'b', 'c'])
+            self.assertEqual(probe.api.call_count, calls)
+
+    def blocked_probe(self, runtime, *, live=('c',), session=lambda name: 'ok'):
+        probe = self.dns_observer(runtime, session)
+        probe.settings.update(recover_strict_exit=True, survey_dns=True, require_tun=True)
+        probe.core_mode = 'rule'
+        for name, value in [('intent', 'proxy'), ('status', 'blocked'), ('version', '7'),
+                            ('authorized-config', probe.snapshot)]:
+            (runtime / name).write_text(value)
+        probe.routing_binding = Mock(return_value=probe.routing)
+        probe.attempt_targets = Mock(side_effect=health_probe.ProbeFailure('obs', 'mixed HTTP request failed'))
+        probe.dns_answer = Mock(return_value=True)
+        probe.application_path = Mock()
+        api = probe.api.side_effect
+        def reply(path, *args, **kwargs):
+            if '/health-delay?' in path:
+                return {'ok': path.split('/')[2] in live}
+            return api(path, *args, **kwargs)
+        probe.api.side_effect = reply
+        identity = hashlib.sha256(b'c').hexdigest()
+        probe.target = Mock(side_effect=lambda *args, **kwargs: probe.exit_identities.update(mixed=identity))
+        probe.tun_test = Mock(side_effect=lambda *args: probe.exit_identities.update(TUN=identity))
+        probe.real_dns = Mock()
+        return probe
+
+    def previous_failure(self, runtime, probe, **changes):
+        record = dict(probe.routing, boot_id='boot', ok=False, reason='node', digest=probe.snapshot,
+                      failure_stage='leaf-unavailable', failure_stages=['mixed-request', 'leaf-unavailable'],
+                      managed_dns_ok=True, policy_version=7, remote_selection=hashlib.sha256(b'b').hexdigest(),
+                      monotonic_seconds=time.clock_gettime(time.CLOCK_BOOTTIME))
+        (runtime / 'health.json').write_text(json.dumps(record | changes))
+
+    def test_cached_dns_answer_does_not_hide_a_dead_doh_session_in_c(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            probe = self.blocked_probe(runtime, session=lambda name: 'ok' if name == 'c' else 'session-unavailable')
+            probe.data_paths(None)
+            self.assertEqual(self.trials(probe), [('lf-dns', 'c')])
+            self.assertEqual(probe.selection_requests[-1][1]['action'], 'commit')
+            self.assertEqual(probe.dns_answer.call_count, 2)
+            self.assertTrue(probe.diagnostics['dns_leaf_rotated'])
+            probe.tun_test.assert_called_once()
+
+    def test_application_recovery_only_considers_shared_manual_remote_members(self):
+        probe = self.probe()
+        probe.routing = dict(routing_requested='rules')
+        probe.selection_binding = health_probe.Probe.selection_binding.__get__(probe)
+        group = {'type': 'Selector', 'now': 'b', 'all': ['nested', 'b', 'DIRECT', 'c', 'ech']}
+        records = {'/proxies/lf-remote/selection': {'match': 'My Group'},
+                   '/proxies/My%20Group': group, '/proxies/My%20Group/selection': {'now': 'b', 'token': 'v1'},
+                   '/proxies/lf-remote': {'type': 'Selector', 'all': ['b', 'c', 'd'], 'now': 'c'}}
+        probe.api.side_effect = records.__getitem__
+        self.assertEqual(probe.application_selection(),
+                         ('b', ['c'], {'path': '/proxies/My%20Group/selection', 'token': 'v1'}))
+        group['now'] = 'nested'
+        self.assertIsNone(probe.application_selection())
+        group.update(type='URLTest', now='b')
+        self.assertIsNone(probe.application_selection())
+        group.update(type='Selector')
+        probe.routing.update(routing_requested='proxy-only')
+        self.assertIsNone(probe.application_selection())
+
+    def test_blocked_strict_recovery_requires_two_bound_failures_and_full_same_leaf_proof(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            first = self.blocked_probe(runtime)
+            with self.assertRaises(health_probe.ProbeFailure):
+                first.data_paths(None)
+            self.assertEqual(self.trials(first), [])
+            probe = self.blocked_probe(runtime)
+            self.previous_failure(runtime, probe, remote_selection=first.diagnostics['remote_selection'])
+            probe.data_paths(None)
+            self.assertEqual(self.trials(probe), [('lf-remote', 'c')])
+            self.assertEqual(probe.selection_requests[-1][1]['action'], 'commit')
+            self.assertTrue(probe.diagnostics['remote_leaf_rotated'])
+            probe.target.assert_called_once()
+            probe.tun_test.assert_called_once()
+            probe.real_dns.assert_called_once()
+
+    def test_strict_recovery_rejects_stale_manual_fixed_or_working_selections(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            probe = self.blocked_probe(runtime, live=('b', 'c'))
+            for change in [dict(boot_id='previous'), dict(policy_version=4), dict(routing_epoch=2),
+                           dict(remote_selection='operator'), dict(managed_dns_ok=False),
+                           dict(monotonic_seconds=time.clock_gettime(time.CLOCK_BOOTTIME) - 40)]:
+                self.previous_failure(runtime, probe, **change)
+                self.assertIsNone(probe.blocked_selection())
+            self.previous_failure(runtime, probe)
+            with self.assertRaises(health_probe.ProbeFailure):
+                probe.data_paths(None)
+            self.assertEqual(self.trials(probe), [])
+            (runtime / 'status').write_text('proxy')
+            self.assertIsNone(probe.blocked_selection())
+            (runtime / 'status').write_text('blocked')
+            probe.routing.update(routing_requested='proxy-only', egress_requested='fixed')
+            self.assertIsNone(probe.blocked_selection())
+
+    def test_strict_recovery_rolls_back_on_different_tun_leaf(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            probe = self.blocked_probe(runtime)
+            self.previous_failure(runtime, probe)
+            probe.tun_test = Mock(side_effect=lambda *args: probe.exit_identities.update(TUN='other'))
+            with self.assertRaises(health_probe.ProbeFailure) as failure:
+                probe.data_paths(None)
+            self.assertEqual(failure.exception.layer, 'route')
+            self.assertEqual(probe.selection_requests[-1][1]['action'], 'rollback')
 
     def test_healthy_dns_observation_keeps_the_cursor_and_minute_interval(self):
         with tempfile.TemporaryDirectory() as directory:

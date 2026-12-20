@@ -30,6 +30,8 @@ var ErrDesktopRevoked = errors.New("desktop network requests require active prox
 var (
 	delaySlots       = make(chan struct{}, BackgroundDelayConcurrency)
 	healthDelaySlots = make(chan struct{}, BackgroundDelayConcurrency)
+	recoverySlots    = make(chan struct{}, 8)
+	recoveryRate     = rate.NewLimiter(8, 8)
 	delayRate        = rate.NewLimiter(10, 24)
 	interactiveSlots = make(chan struct{}, interactiveConcurrency)
 	interactiveRate  = rate.NewLimiter(64, 128)
@@ -37,6 +39,7 @@ var (
 
 type healthDelayKey struct{}
 type sessionCheckKey struct{}
+type recoveryCheckKey struct{}
 type interactiveDelayKey struct{}
 type desktopDNSKey struct{}
 type interactiveTargetKey struct{}
@@ -62,6 +65,21 @@ func WithSessionCheck(ctx context.Context, target string) (context.Context, bool
 
 func SessionCheck(ctx context.Context, target string) bool {
 	return target != "" && ctx.Value(sessionCheckKey{}) == target
+}
+
+// A literal DoH endpoint works even when the validator has lost its upstream.
+// The caller never supplies a URL and the sample never updates URLTest history.
+func RecoverySession(ctx context.Context, index int) (context.Context, string) {
+	p := current.Load()
+	if p == nil || p.ProxyOnly || !p.RequireProtectedTransport || index < 0 || index >= len(p.sessionTargets) {
+		return ctx, ""
+	}
+	target := p.sessionTargets[index]
+	check, ok := WithSessionCheck(ctx, target)
+	if !ok {
+		return ctx, ""
+	}
+	return context.WithValue(check, recoveryCheckKey{}, true), target
 }
 
 func WithInteractiveDelay(ctx context.Context) context.Context {
@@ -215,7 +233,9 @@ func BeginDelay(ctx context.Context, target string) (context.Context, func(), er
 	}
 	interactive, _ := ctx.Value(interactiveDelayKey{}).(bool)
 	slots, limiter := delaySlots, delayRate
-	if health {
+	if ctx.Value(recoveryCheckKey{}) == true {
+		slots, limiter = recoverySlots, recoveryRate
+	} else if health {
 		slots, limiter = healthDelaySlots, nil
 	} else if interactive {
 		slots, limiter = interactiveSlots, interactiveRate

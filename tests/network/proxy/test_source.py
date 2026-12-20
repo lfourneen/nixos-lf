@@ -182,6 +182,40 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(saved['proxies'][0]['lf-source-server'], 'proxy.example')
         self.assertNotIn('lf-remote', [group['name'] for group in saved['proxy-groups']])
 
+    def test_retries_only_transient_missing_hosts_on_the_same_download_and_gateway(self):
+        import dns.resolver
+        calls = Counter()
+        class Backend:
+            def resolve(self, host, kind, **kwargs):
+                calls[host, kind] += 1
+                if kind == 'AAAA':
+                    raise dns.resolver.NoAnswer()
+                if host == 'proxy.example' and calls[host, kind] == 1:
+                    raise dns.resolver.NoNameservers()
+                return [SimpleNamespace(address='1.1.1.1')]
+        document = dict(DOC, proxies=[NODE, dict(NODE, name='other', server='good.example')])
+        request = {'registry': {'subscription': {'url': 'https://source.example/sub'}}, 'policy': {}}
+        with patch('dns.resolver.Resolver', return_value=Backend()), patch.object(w.time, 'sleep') as sleep, \
+                patch.object(socket, 'getaddrinfo', side_effect=AssertionError('unsafe system DNS fallback')):
+            lookup = w.real_resolver({'address': '127.0.0.1', 'port': 1056})
+            def download(*args):
+                calls['download'] += 1
+                return json.dumps(document).encode()
+            result = w.prepare(request, download, lookup)
+        self.assertEqual(len(json.loads(result['source_data'])['proxies']), 2)
+        self.assertEqual(calls['download'], 1)
+        self.assertEqual(calls['proxy.example', 'A'], 2)
+        self.assertEqual(calls['good.example', 'A'], 1)
+        sleep.assert_called_once()
+
+    def test_address_retry_is_bounded_by_error_type_and_remaining_budget(self):
+        for code, remaining, attempts in [(socket.EAI_AGAIN, 20, 2), (socket.EAI_NONAME, 20, 1),
+                                          (socket.EAI_AGAIN, 2, 1)]:
+            with patch.object(socket, 'getaddrinfo', side_effect=socket.gaierror(code, 'failure')) as lookup, \
+                    patch.object(w.time, 'sleep'), self.assertRaises(w.Refused):
+                w.pin_servers(json.dumps(DOC).encode(), lookup, deadline=time.monotonic() + remaining)
+            self.assertEqual(lookup.call_count, attempts)
+
     def test_a_validated_family_survives_an_unavailable_other_family(self):
         import dns.resolver
         class Backend:

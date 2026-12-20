@@ -190,7 +190,7 @@ replace(root / "adapter/adapter.go", '\tinstance, err := p.DialContext(ctx, &add
 replace(root / "adapter/adapter.go", '\tvar satisfied bool',
         '\tsessionCheck := lfguard.SessionCheck(ctx, url)\n\tvar satisfied bool')
 replace(root / "adapter/adapter.go", '\t\talive := err == nil',
-        '\t\tif sessionCheck || context.Cause(ctx) == lfguard.ErrDesktopRevoked { return }\n\t\talive := err == nil')
+        '\t\tif lfguard.HealthDelay(ctx) || context.Cause(ctx) == lfguard.ErrDesktopRevoked { return }\n\t\talive := err == nil')
 # Recovery probes need the first successful response within their short deadline.
 replace(root / "adapter/adapter.go", '\tif unifiedDelay {', '\tif unifiedDelay && !lfguard.HealthDelay(ctx) {')
 # Unified delay may issue a second HEAD on the same connection.
@@ -405,6 +405,7 @@ replace(root / "hub/route/proxies.go", '\n\t"strconv"\n\t"time"\n', '\n')
 replace(root / "hub/route/proxies.go", '\n\t"github.com/metacubex/mihomo/common/utils"', '')
 replace(root / "hub/route/proxies.go", '\t\tr.Get("/delay", getProxyDelay)',
         '\t\tr.Get("/delay", lfDesktopRequest(getProxyDelay, false))\n\t\tr.Get("/session", lfSessionCheck)\n'
+        '\t\tr.Get("/recovery-delay", lfRecoveryDelay)\n'
         '\t\tr.Get("/speed", lfSpeed)\n'
         '\t\tr.Get("/selection", lfSelection)\n\t\tr.Put("/selection", lfSelection)\n'
         '\t\tr.Get("/health-delay", lfHealthDelay)')
