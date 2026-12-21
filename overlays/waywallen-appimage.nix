@@ -2,10 +2,10 @@
 
 let
   pname = "waywallen";
-  version = "0.7.1";
+  version = "0.7.2";
   src = pkgs.fetchurl {
     url = "https://github.com/waywallen/waywallen/releases/download/v${version}/waywallen-${version}-x86_64.AppImage";
-    hash = "sha256-eoLy3gOCcofwp5GAQVA31LZyTj7SoXfVBC4ZCs+U+hk=";
+    hash = "sha256-V2mE8IHeybmQEQxvV3q0prDig17UBYzHzSX0dPjDczg=";
   };
 
   # Single extraction, reused for the runtime AppDir plus the desktop entry,
@@ -67,4 +67,3 @@ pkgs.appimageTools.wrapAppImage {
     platforms = pkgs.lib.platforms.linux;
   };
 }
-
