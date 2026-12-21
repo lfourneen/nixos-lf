@@ -400,6 +400,8 @@ def run_audit(settings, directory, baseline, *, catalog=None):
         argv += ['--baseline', str(Path(baseline) / 'mihomo.yaml')]
     if catalog is not None:
         argv.append('--compare-names')
+    elif settings.get('_retain_defaults'):
+        argv.append('--retain-defaults')
     timeout = min(10, settings.get('_prepare_deadline', time.monotonic() + 10) - time.monotonic())
     if timeout <= 0:
         return error
@@ -1114,6 +1116,12 @@ def stage_locked(settings, config, validate):
         except FileNotFoundError:
             pass
         window.unlink(missing_ok=True)
+        automatic_recovery = prepared.startswith('automatic:')
+        if automatic_recovery:
+            prepared = prepared.removeprefix('automatic:')
+        activation = state / 'source-activation.json'
+        permit = read_record(activation)
+        activation.unlink(missing_ok=True)
         if authorized:
             clear_refresh(state, runtime, keep_health_pin=bool(settings.get('source_root')), settings=settings)
 
@@ -1206,7 +1214,19 @@ def stage_locked(settings, config, validate):
             if settings.get('source_root'):
                 baseline, baseline_digest, baseline_at = source_baseline(settings, runtime, gid)
                 audit_policy = audit_context(settings)
+            # A warm queued activation has already checked the live choices.
+            # At cold recovery or an unrelated restart no catalog is available.
+            # Account for every possible cached choice on the same source.
+            if (settings.get('preserve_exits') and policy == 'auto' and baseline is not None
+                    and candidate_digest != baseline_digest and (not prepared or automatic_recovery)
+                    and routing_binding(settings).get('routing_requested') == 'rules'
+                    and not (not authorized and permit.get('candidate') == candidate_digest
+                             and permit.get('boot_id') == boot_id(state)
+                             and 0 <= time.monotonic() - permit.get('at', 0) <= 90)):
+                settings = dict(settings, _retain_defaults=True)
             findings = run_audit(settings, candidate, baseline)
+            if settings.get('_retain_defaults') and not (findings and findings.pop('exits_preserved', False) is True):
+                raise RefreshError('operator authorization required')
             auto_approve_semantics(settings, findings, candidate_digest, baseline_digest)
             findings, used_approval = apply_semantic_approval(settings, findings, candidate_digest, baseline_digest)
             enforce_audit(settings, findings)

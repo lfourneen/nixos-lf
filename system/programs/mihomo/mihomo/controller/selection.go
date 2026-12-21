@@ -12,6 +12,7 @@ import (
 	"github.com/metacubex/http"
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	"github.com/metacubex/mihomo/component/lfguard"
+	"github.com/metacubex/mihomo/component/profile/cachefile"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/tunnel"
 )
@@ -47,10 +48,14 @@ func lfHealthDelay(w http.ResponseWriter, r *http.Request) {
 const selectionTrialTimeout = 7 * time.Second
 
 type selectionState struct {
-	proxy    C.Proxy
-	revision uint64
-	original string
-	timer    *time.Timer
+	proxy     C.Proxy
+	revision  uint64
+	original  string
+	timer     *time.Timer
+	exit      lfguard.ObservedExit
+	observed  time.Time
+	nextCheck time.Time
+	matches   map[string]time.Time
 }
 
 var selections = struct {
@@ -68,6 +73,81 @@ func (s *selectionState) advance() {
 		s.timer = nil
 	}
 	s.original = ""
+	s.matches = nil
+}
+
+func (s *selectionState) freshExit(now time.Time) bool {
+	return s.exit.Complete() && !now.Before(s.observed) && now.Sub(s.observed) < 15*time.Minute
+}
+
+// Called with selections locked. Network I/O must never block a manual PUT.
+// Observe the healthy selection only. A failed leaf cannot establish a new
+// reference via a candidate, even after rollback or expiry.
+func (s *selectionState) compareExit(ctx context.Context, selector *outboundgroup.Selector, action, name string) string {
+	current := selector.Now()
+	now := time.Now().Round(0)
+	if s.proxy.Name() == "lf-dns" || s.original != "" {
+		return "unavailable"
+	}
+	if action == "observe" {
+		if name != current {
+			return "unavailable"
+		}
+		if now.Before(s.nextCheck) {
+			if s.freshExit(now) {
+				return "ready"
+			}
+			return "unavailable"
+		}
+		s.nextCheck = now.Add(time.Minute)
+	} else if name == current || !s.freshExit(now) {
+		return "unobserved"
+	}
+	leaves, _ := lfRecoveryLeaves(s.proxy, tunnel.Proxies()["lf-remote"])
+	allowed := make(map[string]C.Proxy, len(leaves))
+	for _, leaf := range leaves {
+		allowed[leaf.Name()] = leaf
+	}
+	if allowed[name] == nil || allowed[current] == nil {
+		return "unavailable"
+	}
+	revision := s.revision
+	selections.Unlock()
+	exit := func() lfguard.ObservedExit {
+		defer selections.Lock()
+		return lfguard.ObserveExit(ctx, allowed[name])
+	}()
+	if revision != s.revision || selector.Now() != current || tunnel.Proxies()[s.proxy.Name()] != s.proxy ||
+		!controlledSelector(s.proxy.Name()) || ctx.Err() != nil {
+		return "unavailable"
+	}
+	now = time.Now().Round(0)
+	if action == "observe" {
+		if !exit.Complete() || s.exit.Complete() && exit != s.exit {
+			// A failed renewal may indicate a rotating pool. Do not let
+			// earlier observations authorize a switch after that signal.
+			s.observed = time.Time{}
+			s.matches = nil
+			if exit.Complete() {
+				return "different"
+			}
+			return "unavailable"
+		}
+		s.exit, s.observed, s.nextCheck = exit, now, now.Add(5*time.Minute)
+		return "ready"
+	}
+	delete(s.matches, name)
+	if !exit.Complete() || !s.freshExit(now) {
+		return "unavailable"
+	}
+	if exit != s.exit {
+		return "different"
+	}
+	if s.matches == nil {
+		s.matches = make(map[string]time.Time)
+	}
+	s.matches[name] = now
+	return "matched"
 }
 
 func applicationSelector() string {
@@ -104,7 +184,47 @@ func lfLockSelection(_ C.Proxy) func() {
 func lfChangedSelection(proxy C.Proxy) {
 	if state := selections.slots[proxy.Name()]; state != nil {
 		state.advance()
+		state.exit = lfguard.ObservedExit{}
+		state.observed, state.nextCheck = time.Time{}, time.Time{}
 	}
+}
+
+// Record the exact live choices before a queued reload. An implicit first
+// member may have no cache entry, or a stale entry for a removed node.
+func retainSelections(choices map[string]string) bool {
+	proxies := tunnel.Proxies()
+	saved := make(map[string]string)
+	for _, name := range []string{"lf-remote", applicationSelector()} {
+		for name != "" {
+			group := proxies[name]
+			if group == nil {
+				return false
+			}
+			selector, ok := group.Adapter().(*outboundgroup.Selector)
+			if !ok {
+				break
+			}
+			selected := selector.Now()
+			state := selections.slots[name]
+			if saved[name] != "" || selected == "" || choices[name] != selected ||
+				state != nil && state.original != "" {
+				return false
+			}
+			saved[name] = selected
+			name = selected
+		}
+	}
+	cache := cachefile.Cache()
+	for group, name := range saved {
+		cache.SetSelected(group, name)
+	}
+	actual := cache.SelectedMap()
+	for group, name := range saved {
+		if actual[group] != name {
+			return false
+		}
+	}
+	return saved["lf-remote"] != ""
 }
 
 func lfSelection(w http.ResponseWriter, r *http.Request) {
@@ -116,9 +236,10 @@ func lfSelection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Token  string `json:"token"`
-		Action string `json:"action"`
-		Name   string `json:"name"`
+		Choices map[string]string `json:"choices"`
+		Token   string            `json:"token"`
+		Action  string            `json:"action"`
+		Name    string            `json:"name"`
 	}
 	if r.Method != http.MethodGet && render.DecodeJSON(r.Body, &request) != nil {
 		lfRefuseDelay(w, r, http.StatusBadRequest, "invalid selector operation")
@@ -126,6 +247,10 @@ func lfSelection(w http.ResponseWriter, r *http.Request) {
 	}
 	selections.Lock()
 	defer selections.Unlock()
+	if r.Method == http.MethodPut && request.Action == "retain" {
+		render.JSON(w, r, render.M{"retained": proxy.Name() == "lf-remote" && retainSelections(request.Choices)})
+		return
+	}
 	if selections.boot == "" {
 		var nonce [16]byte
 		if _, err := rand.Read(nonce[:]); err != nil {
@@ -154,22 +279,21 @@ func lfSelection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch request.Action {
+	case "observe", "compare":
+		result := state.compareExit(r.Context(), selector, request.Action, request.Name)
+		render.JSON(w, r, render.M{"exit": result})
+		return
 	case "trial":
 		if state.original != "" {
 			lfRefuseDelay(w, r, http.StatusConflict, "selector already being tested")
 			return
 		}
 		original := selector.Now()
-		if proxy.Name() != "lf-remote" && proxy.Name() != "lf-dns" {
-			// The only application trial is between two direct remote leaf
-			// members of the live MATCH selector. Never traverse nested groups.
-			leaves, _ := lfRecoveryLeaves(proxy, tunnel.Proxies()["lf-remote"])
-			eligible := make(map[string]bool, len(leaves))
-			for _, leaf := range leaves {
-				eligible[leaf.Name()] = true
-			}
-			if !eligible[original] || !eligible[request.Name] {
-				lfRefuseDelay(w, r, http.StatusForbidden, "remote application leaves required")
+		if proxy.Name() != "lf-dns" {
+			now := time.Now().Round(0)
+			proved := state.matches[request.Name]
+			if !state.freshExit(now) || now.Before(proved) || now.Sub(proved) > 5*time.Second {
+				lfRefuseDelay(w, r, http.StatusForbidden, "matching exit observation required")
 				return
 			}
 		}

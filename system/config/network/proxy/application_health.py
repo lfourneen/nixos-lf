@@ -133,7 +133,7 @@ def load_recovery(path):
     return health
 
 
-def repair(settings, binding, previous, sample, authorized, root):
+def repair(settings, binding, previous, sample, authorized, root, *, healthy=False, activity=None):
     """A second failure must refer to the same selector revision, even on a same-name PUT."""
     health = load_recovery(settings['recovery_tool'])
     probe = health.Probe(dict(socket=settings['group_socket'], runtime=str(root / 'proxy-mode'),
@@ -146,10 +146,21 @@ def repair(settings, binding, previous, sample, authorized, root):
         if not choice:
             return None, None
         current, members, selector = choice
+        if healthy:
+            if authorized():
+                result = probe.observe_exit(selector, current)
+                if activity is not None and result in ('ready', 'different', 'unavailable'):
+                    activity['exit_check'] = result
+            return None, None
         stamp = hashlib.sha256(selector['token'].encode()).hexdigest()
         if previous.get('failed_selection') != stamp or not failed_application(previous.get('checks')):
             return stamp, None
-        candidate = probe.remote_alternative(current, members, settings['strict_url'])
+        probe.remote_cursor = previous.get('remote_cursor', 0)
+        candidate = probe.remote_alternative(current, members, settings['strict_url'], selector)
+        if activity is not None:
+            for key in ('exit_check', 'alternatives_ok', 'remote_leaf_ok', 'remote_cursor'):
+                if key in probe.diagnostics:
+                    activity[key] = probe.diagnostics[key]
         if not candidate or not authorized():
             return stamp, None
 
@@ -216,9 +227,16 @@ def run(settings, settings_path, state, root=Path('/run')):
             checks = take_sample()
             if authority() != binding or selections(settings) != selected:
                 return
-            if not automatic or not failed_application(checks):
+            if not automatic or checks.get('system-dns') != 'passed':
                 break
-            stamp, recovered = repair(settings, binding, evidence, take_sample, authorized, root)
+            if checks.get('rules-https') == 'passed':
+                repair(settings, binding, evidence, take_sample, authorized, root, healthy=True, activity=activity)
+                if not authorized() or selections(settings) != selected:
+                    return
+                break
+            if not failed_application(checks):
+                break
+            stamp, recovered = repair(settings, binding, evidence, take_sample, authorized, root, activity=activity)
             # After strict recovery the same dead node may still serve MATCH.
             # Confirm within this job, keeping both samples and the selector
             # revision check. Do not increase the healthy polling rate.

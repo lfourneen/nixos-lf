@@ -255,6 +255,8 @@ def begin(settings, target, egress_id=None, prepared=None):
         if target == 'proxy-only' and settings.get('ip_tunnel'):
             ip_tunnel(settings).start(settings['ip_tunnel'])
         if prepared is not None:
+            if target == 'rules' and os.environ.get('LF_AUTOMATIC_RECOVERY'):
+                prepared = 'automatic:' + prepared
             stage.atomic_text(state / 'authorize-window', prepared, mode=0o600)
         else:
             (state / 'authorize-window').touch(mode=0o600)

@@ -453,13 +453,13 @@ in
   options.my.proxy.recoverStrictExit = lib.mkOption {
     type = lib.types.bool;
     default = false;
-    description = "Allow the managed lf-remote selector to change the strict inlet's public IP after repeated mixed failures in blocked runtime rules mode.";
+    description = "Recover lf-remote after repeated blocked Rules failures only through a leaf with matching dual-stack Cloudflare exit observations.";
   };
 
   options.my.proxy.recoverApplicationExit = lib.mkOption {
     type = lib.types.bool;
     default = false;
-    description = "Periodically verify the desktop HTTPS path in ready Rules mode and recover a failed MATCH selector within its remote members. The public IP for new connections can change.";
+    description = "Verify desktop HTTPS in ready Rules mode and recover a failed manual MATCH selector only through a remote leaf with matching dual-stack Cloudflare exit observations.";
   };
 
   options.my.proxy.delayTestFallbackUrl = lib.mkOption {

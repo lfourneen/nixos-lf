@@ -200,6 +200,52 @@ def rename_projection(before, after, catalog=None):
     return renames, {**other, 'proxies': leaves, 'proxy-groups': projected}
 
 
+def retains_exits(before, after, catalog=None):
+    """Keep each manual choice and its logical peer across automatic reloads.
+
+    Without a running catalog a saved selector could name any former member.
+    Preserve all of them, including the implicit default used on a cache miss.
+    """
+    old, groups, _ = graph(before)
+    new, updated, _ = graph(after)
+
+    def catchall(document):
+        kind, name = document['rules'][-1].split(',')
+        if kind.strip().upper() != 'MATCH':
+            raise ValueError('unknown catch-all')
+        return name.strip()
+
+    match = catchall(before)
+    if match != catchall(after):
+        return False
+
+    def retained(name, seen):
+        if name in old:
+            return name in new and node_policy(old[name])[0] == node_policy(new[name])[0]
+        if name in seen or name not in groups or name not in updated:
+            return False
+        a, b = groups[name], updated[name]
+        if a['type'] != 'select' or b['type'] != 'select':
+            # An explicitly chosen automatic group owns its own switching.
+            # Do not allow a refresh to replace it or change its membership.
+            return (a == b and a['type'] in ('url-test', 'fallback')
+                    and all(retained(item, seen | {name}) for item in a['proxies']))
+        choices, candidates = a['proxies'], b['proxies']
+        if not choices or not candidates:
+            return False
+        selected = choices
+        if catalog is not None:
+            live = catalog[name]
+            if live['type'] != 'Selector' or live['all'] != choices or live['now'] not in choices:
+                return False
+            selected = [live['now']]
+        elif choices[0] != candidates[0] or set(choices) != set(candidates):
+            return False
+        return all(item in candidates and retained(item, seen | {name}) for item in selected)
+
+    return all(retained(name, set()) for name in ('lf-remote', match))
+
+
 def only_node_names(baseline, candidate, before, after, catalog):
     """Check both canonical worker outputs. A failed proof never changes the audit verdict."""
     targets = before['lf-private-targets']
@@ -440,6 +486,7 @@ def main():
     parser.add_argument('candidate')
     parser.add_argument('--baseline')
     parser.add_argument('--compare-names', action='store_true')
+    parser.add_argument('--retain-defaults', action='store_true')
     args = parser.parse_args()
     resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
     resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
@@ -447,11 +494,13 @@ def main():
         candidate = load(args.candidate)
         baseline = load(args.baseline) if args.baseline else None
         result = audit(candidate, baseline, json.loads(Path(args.settings).read_text()))
-        if args.compare_names and baseline is not None and result['verdict'] in ('pass', 'warn'):
+        if (args.compare_names or args.retain_defaults) and baseline is not None:
             try:
-                result['names_only'] = only_node_names(args.baseline, args.candidate, baseline, candidate,
-                                                      json.load(sys.stdin)['proxies'])
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError, RecursionError):
+                catalog = json.load(sys.stdin)['proxies'] if args.compare_names else None
+                result['exits_preserved'] = retains_exits(baseline, candidate, catalog)
+                if args.compare_names and result['verdict'] in ('pass', 'warn'):
+                    result['names_only'] = only_node_names(args.baseline, args.candidate, baseline, candidate, catalog)
+            except (OSError, ValueError, IndexError, KeyError, TypeError, AttributeError, yaml.YAMLError, RecursionError):
                 result['names_only'] = False
     except (OSError, ValueError, yaml.YAMLError, RecursionError, MemoryError):
         result = dict(verdict='deny', deny={'yaml_structure': 1}, warn={}, unknown={})

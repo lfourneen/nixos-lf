@@ -408,7 +408,7 @@ def public_status(settings):
                                 "failure_streak", "duration_ms", "data_plane_ok", "tun_ok",
                                 "route_ok", "dns_ok", "managed_dns_ok", "application_dns_ok",
                                 "dns_leaf_session", "remote_recovered_at", "dns_switched_at", "dns_survey_total",
-                                "dns_survey_ok", "dns_survey_tested", "remote_leaf_ok")),
+                                "dns_survey_ok", "dns_survey_tested", "remote_leaf_ok", "alternatives_ok", "exit_check")),
         ("profile_refresh", ("result", "phase")),
         ("source_fetch", ("result", "phase", "application", "http_status")),
     ):
@@ -451,6 +451,10 @@ def public_status(settings):
                   if sample["checks"].get(key) in ("passed", "failed", "not-probed")}
         if checks:
             public["application_health"] = {"at": int(sample["at"]), "checks": checks}
+            if sample.get("exit_check") in ("ready", "different", "matched", "unavailable", "unobserved"):
+                public["application_health"]["exit_check"] = sample["exit_check"]
+            if type(sample.get("alternatives_ok")) is int and 0 <= sample["alternatives_ok"] <= 5:
+                public["application_health"]["alternatives_ok"] = sample["alternatives_ok"]
             recovered = sample.get("recovered_at")
             if type(recovered) in (int, float) and 0 < recovered <= sample["at"]:
                 public["application_health"]["recovered_at"] = int(recovered)

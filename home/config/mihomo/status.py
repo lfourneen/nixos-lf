@@ -47,6 +47,18 @@ PHASES = {'prepare-policy': 'Certificate or subscription policy rejected', 'prep
 APPROVAL_CATEGORIES = frozenset(('node_identity', 'node_authentication', 'node_transport', 'sensitive_route'))
 
 
+def exit_evidence(sample):
+    parts = []
+    if type(sample.get('alternatives_ok')) is int:
+        parts.append(f"{sample['alternatives_ok']} alternatives passed independent HTTPS")
+    result = {'ready': 'Dual-stack reference available', 'unobserved': 'No fresh reference, keeping selection',
+              'different': 'Exit IP mismatch, keeping selection', 'unavailable': 'Dual-stack check incomplete, keeping selection',
+              'matched': 'Both exit addresses matched'}.get(sample.get('exit_check'))
+    if result:
+        parts.append(result)
+    return ' · '.join(parts)
+
+
 def clean(value):
     return ''.join(c if not unicodedata.category(c).startswith('C') else ' ' for c in str(value))[:1000]
 
@@ -199,6 +211,8 @@ def rows(state):
             label = 'downloaded · waiting to apply'
         elif fetch.get('application') == 'names-deferred':
             label = 'checked · node name changes deferred'
+        elif fetch.get('application') == 'exit-deferred':
+            label = 'update could change the exit · keeping the current profile'
         elif fetch.get('application') == 'discarded':
             label = 'downloaded · application discarded'
         detail = fetch.get('reason') or fetch.get('phase') or ''
@@ -280,8 +294,10 @@ def rows(state):
         results = {'passed': 'Passed', 'failed': 'Failed', 'not-probed': 'Not proven'}
         yield 'Desktop path check', ' · '.join(f'{labels[key]} {results[value]}'
             for key, value in application['checks'].items()) + ' · ' + stamp(application['at'])
+        if evidence := exit_evidence(application):
+            yield 'MATCH exit check', evidence
         if application.get('recovered_at'):
-            yield 'Default application exit', 'Switched automatically · public IP may have changed · ' + stamp(application['recovered_at'])
+            yield 'Default application exit', 'Switched automatically after both exit addresses matched · ' + stamp(application['recovered_at'])
     if state.get('mode') == 'direct':
         encryption = {'strict': 'Strict encryption', 'opportunistic': 'Bounded plaintext recovery allowed'}.get(state.get('dns_encryption'), 'Unknown policy')
         yield 'DNS policy', encryption
@@ -321,8 +337,10 @@ def rows(state):
                 f"{health['dns_survey_tested']}/{health['dns_survey_total']} sampled in the last 30 min")
         if health.get('dns_switched_at'):
             yield 'DNS transport', 'lf-dns switched automatically · ' + stamp(health['dns_switched_at'])
+        if evidence := exit_evidence(health):
+            yield 'lf-remote exit check', evidence
         if health.get('remote_recovered_at'):
-            yield 'Strict exit', 'lf-remote switched automatically · strict Firefox exit IP may have changed · ' + stamp(health['remote_recovered_at'])
+            yield 'Strict exit', 'lf-remote switched automatically after both exit addresses matched · ' + stamp(health['remote_recovered_at'])
         if mode == 'blocked' and state.get('routing_requested') == 'rules':
             yield 'Recovery', 'Automatic rechecks · optional session tests in mihomo-ui → Nodes'
         if samples := health.get('leaf_sessions'):

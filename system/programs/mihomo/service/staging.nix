@@ -15,6 +15,8 @@ let
     runtime = "/run/mihomo-core";
     state = "/run/proxy-mode";
     refresh_policy = config.my.proxy.profileRefreshPolicy;
+    preserve_exits = config.my.proxy.runtimeRouting && config.my.proxy.controlledSources
+      && (config.my.proxy.recoverStrictExit || config.my.proxy.recoverApplicationExit);
     refresh_failure_grace_seconds = config.my.proxy.profileRefreshFailureGraceSeconds;
     systemctl = "${pkgs.systemd}/bin/systemctl";
     audit_policy = config.my.proxy.subscriptionAudit;

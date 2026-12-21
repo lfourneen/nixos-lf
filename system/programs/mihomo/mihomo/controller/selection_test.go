@@ -57,10 +57,16 @@ func TestLFManagedRecoveryTestsOnlyApprovedLeafObjects(t *testing.T) {
 }
 
 func TestLFManagedSelectorTrialRespectsOperatorSelectingTheSameLeaf(t *testing.T) {
+	for _, name := range []string{"lf-remote", "lf-dns"} {
+		t.Run(name, func(t *testing.T) { testLFTrial(t, name) })
+	}
+}
+
+func testLFTrial(t *testing.T, name string) {
 	provider := lfSelectionProvider{lfDelayFixtureProvider{proxies: []C.Proxy{
 		lfDelayFixtureProxy{name: "a"}, lfDelayFixtureProxy{name: "b"},
 	}}}
-	selector, err := outboundgroup.NewSelector(outboundgroup.GroupCommonOption{Name: "lf-remote"},
+	selector, err := outboundgroup.NewSelector(outboundgroup.GroupCommonOption{Name: name},
 		outboundgroup.SelectorOption{DefaultSelected: "a"}, provider.proxies[0], []P.ProxyProvider{provider})
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +83,7 @@ func TestLFManagedSelectorTrialRespectsOperatorSelectingTheSameLeaf(t *testing.T
 	call := func(method, action, token string, root bool, status int) string {
 		t.Helper()
 		body, _ := json.Marshal(map[string]string{"action": action, "token": token, "name": "b"})
-		req, err := http.NewRequest(method, "/proxies/lf-remote/selection", strings.NewReader(string(body)))
+		req, err := http.NewRequest(method, "/proxies/"+name+"/selection", strings.NewReader(string(body)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,6 +102,13 @@ func TestLFManagedSelectorTrialRespectsOperatorSelectingTheSameLeaf(t *testing.T
 	}
 	call(http.MethodGet, "", "", false, http.StatusForbidden)
 	initial := call(http.MethodGet, "", "", true, 0)
+	if name == "lf-remote" {
+		call(http.MethodPut, "trial", initial, true, http.StatusForbidden)
+		if selector.Now() != "a" {
+			t.Fatal("unproven exit reached the live selector")
+		}
+		return
+	}
 	first := call(http.MethodPut, "trial", initial, true, 0)
 	next := call(http.MethodPut, "rollback", first, true, 0)
 	if selector.Now() != "a" {

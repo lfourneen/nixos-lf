@@ -325,18 +325,21 @@ async function check(browser, {fixed, language, width}) {
       assert.match(await page.locator("#node-checks").innerText(), cn
         ? /已自动切换 lf-dns.*已自动切换 lf-remote.*已自动切换默认应用节点/
         : /lf-dns switched automatically.*lf-remote switched automatically.*default application node switched automatically/);
+      status.application_health = {...status.application_health, exit_check: "unobserved", alternatives_ok: 1};
       status.last_proxy_health = {ok: false, reason: "rules-degraded", failure_stages: ["mixed-request", "remote-outage"]};
       await page.evaluate(() => refresh());
       assert.match(await page.locator("#mode-title").textContent(), cn ? /远端连接异常/ : /Remote connection degraded/);
+      assert.match(await page.locator("#node-checks").innerText(), cn ? /MATCH 缺少有效的出口基准/ : /MATCH kept.*no fresh/);
       Object.assign(status, {mode: "blocked", ready: false, speed_binding: null,
         routing_requested: "rules", node_generation: ids[1],
         source_fetch: {result: "retrying", phase: "pin-addresses"},
-        last_proxy_health: {ok: false, data_plane_ok: false, managed_dns_ok: true,
+        last_proxy_health: {ok: false, data_plane_ok: false, managed_dns_ok: true, alternatives_ok: 2, exit_check: "different",
           failure_stages: ["mixed-request", "leaf-unavailable"]}});
       await page.evaluate(() => refresh());
       assert.equal(await picker.inputValue(), appGroup);
       assert.match(await page.locator("#source-detail").textContent(), cn ? /重试.*节点地址/ : /retrying.*node address/);
       assert.match(await page.locator("#node-checks").innerText(), /MATCH Aurora.*lf-remote Orion.*lf-dns Aurora/);
+      assert.match(await page.locator("#node-checks").innerText(), cn ? /2 个备选.*出口 IP 不一致/ : /2 alternatives.*exit IPs differ/);
       assert.doesNotMatch(await first.innerText(), /23 ms/);
       await page.locator("#test-paths").click();
       await page.waitForFunction(() => document.querySelector("#node-checks").innerText.includes("MATCH Aurora 32 ms"));

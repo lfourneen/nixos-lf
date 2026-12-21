@@ -569,6 +569,8 @@ replace(root / "main.go", 'if len(os.Args) > 1 && os.Args[1] == "convert-ruleset
 (root / "config/lf_managed_grants.go").write_text((source / "config/managed_grants.go").read_text())
 (root / "component/lfguard/delay.go").write_text((source / "guard/delay.go").read_text())
 (root / "component/lfguard/speed.go").write_text((source / "guard/speed.go").read_text())
+(root / "component/lfguard/egress.go").write_text((source / "guard/egress.go").read_text())
+(root / "component/lfguard/egress_test.go").write_text((source / "guard/egress_test.go").read_text())
 (root / "component/lfguard/speed_test.go").write_text((source / "guard/speed_test.go").read_text())
 (root / "component/lfguard/validated_answers.go").write_text((source / "guard/validated_answers.go").read_text())
 (root / "component/lfguard/validated_answers_test.go").write_text((source / "guard/validated_answers_test.go").read_text())

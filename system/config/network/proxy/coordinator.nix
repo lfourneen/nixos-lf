@@ -1484,7 +1484,8 @@ let
             systemctl stop mihomo.service
             systemctl restart --no-block gost-relay.service || echo 'Could not queue the Gost relay restart' >&2
             transaction_step=prepare
-            LF_ROUTING_SOURCE_FD="$source_lock_fd" ${config.my.proxy.routingCommand} begin "$2" "''${egress_args[@]}"
+            LF_AUTOMATIC_RECOVERY="''${failed_startup_digest:-}" LF_ROUTING_SOURCE_FD="$source_lock_fd" \
+              ${config.my.proxy.routingCommand} begin "$2" "''${egress_args[@]}"
             if [ -n "$source_lock_fd" ]; then exec 6>&-; source_lock_fd=""; fi
             transaction_epoch=$(${config.my.proxy.routingCommand} view | jq -r .routing_epoch)
             transaction_step=dns

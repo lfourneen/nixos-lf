@@ -191,6 +191,8 @@ class StateTests(unittest.TestCase):
         for boot, at, expected in ((BOOT, 1000, 'names-deferred'), (BOOT, 999, None), ('other', 1000, None)):
             status.write_text(json.dumps(dict(at=at, boot_id=boot, result='submitted', decision='names-deferred')))
             self.assertEqual(state.source_fetch(self.root, now=1100).get('application'), expected)
+        status.write_text(json.dumps(dict(at=1000, boot_id=BOOT, result='submitted', decision='exit-deferred')))
+        self.assertEqual(state.source_fetch(self.root, now=1100)['application'], 'exit-deferred')
 
     def test_profile_vs_runtime_digest_reconciliation(self):
         (self.root / 'mihomo.yaml').write_text(

@@ -989,7 +989,7 @@ class HealthLeafTests(unittest.TestCase):
             probe.observe_dns_leaf('backup', ['a', 'b', 'c'])
             self.assertEqual(probe.api.call_count, calls)
 
-    def blocked_probe(self, runtime, *, live=('c',), session=lambda name: 'ok'):
+    def blocked_probe(self, runtime, *, live=('c',), session=lambda name: 'ok', verdict='matched'):
         probe = self.dns_observer(runtime, session)
         probe.settings.update(recover_strict_exit=True, survey_dns=True, require_tun=True)
         probe.core_mode = 'rule'
@@ -1004,6 +1004,8 @@ class HealthLeafTests(unittest.TestCase):
         def reply(path, *args, **kwargs):
             if '/health-delay?' in path:
                 return {'ok': path.split('/')[2] in live}
+            if kwargs.get('body', {}).get('action') == 'compare':
+                return {'exit': verdict}
             return api(path, *args, **kwargs)
         probe.api.side_effect = reply
         identity = hashlib.sha256(b'c').hexdigest()
@@ -1065,6 +1067,53 @@ class HealthLeafTests(unittest.TestCase):
             probe.target.assert_called_once()
             probe.tun_test.assert_called_once()
             probe.real_dns.assert_called_once()
+
+    def test_independent_success_does_not_move_the_selector_without_matching_exits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            for verdict in ('different', 'unavailable', 'unobserved', None, True):
+                probe = self.blocked_probe(runtime, verdict=verdict)
+                self.previous_failure(runtime, probe)
+                with self.assertRaises(health_probe.ProbeFailure):
+                    probe.data_paths(None)
+                self.assertEqual(probe.diagnostics['alternatives_ok'], 1)
+                self.assertFalse(probe.diagnostics['remote_leaf_ok'])
+                self.assertEqual(self.trials(probe), [])
+                probe.tun_test.assert_not_called()
+
+    def test_exit_checks_advance_even_with_the_same_two_preferred_nodes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            members = [f'node{i}' for i in range(18)]
+            cursor, observed = 0, set()
+            for _ in range(len(members)):
+                probe = self.blocked_probe(Path(directory), live=members, verdict='different')
+                probe.survey = Mock(return_value=members[:2])
+                probe.remote_cursor = cursor
+                choice = probe.remote_alternative('b', members, self.url, dict(path='/selection', token='v1'))
+                self.assertIsNone(choice)
+                comparisons = [call.kwargs['body']['name'] for call in probe.api.call_args_list
+                               if call.kwargs.get('body', {}).get('action') == 'compare']
+                self.assertLessEqual(len(comparisons), 2)
+                observed.update(comparisons)
+                cursor = probe.diagnostics['remote_cursor']
+            self.assertEqual(observed, set(members))
+
+    def test_strict_observation_requires_b_and_two_bound_routes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            probe = self.blocked_probe(runtime)
+            probe.observe_exit = Mock(return_value='ready')
+            probe.exit_identities = dict.fromkeys(('mixed', 'TUN'), hashlib.sha256(b'b').hexdigest())
+            probe.observe_strict()
+            probe.observe_exit.assert_not_called()
+            (runtime / 'status').write_text('proxy')
+            probe.exit_identities['mixed'] = 'wrong'
+            probe.observe_strict()
+            probe.observe_exit.assert_not_called()
+            probe.exit_identities['mixed'] = probe.exit_identities['TUN']
+            probe.observe_strict()
+            probe.observe_exit.assert_called_once_with({'path': '/proxies/lf-remote/selection', 'token': 'b'}, 'b')
+            self.assertEqual(probe.diagnostics['exit_check'], 'ready')
 
     def test_strict_recovery_rejects_stale_manual_fixed_or_working_selections(self):
         with tempfile.TemporaryDirectory() as directory:

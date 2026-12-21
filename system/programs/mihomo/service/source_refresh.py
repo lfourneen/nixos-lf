@@ -256,7 +256,7 @@ def apply_queued(settings, stage, *, validate=None, activate=None, wait=time.sle
         with queue_lock(state):
             if stage.read_record(path) == request:
                 path.unlink()
-                submitted = result in ('verifying', 'decided', 'accepted', 'names-deferred')
+                submitted = result in ('verifying', 'decided', 'accepted', 'names-deferred', 'exit-deferred')
                 stage.atomic_record(state / 'source-apply-status.json', dict(
                     at=at, boot_id=boot, decision=result if submitted else 'discarded',
                     result='submitted' if submitted else 'discarded'))
@@ -273,7 +273,7 @@ def health_rejected(state, stage, digest):
 
 
 def serving_catalog(settings, stage, pid):
-    """Read the current choices from the same core, outside all service locks."""
+    """Read current choices from the authenticated core with a bounded timeout."""
     limit = 8 * 1024 * 1024
     try:
         with stage.core_controller(settings, pid) as peer:
@@ -288,6 +288,30 @@ def serving_catalog(settings, stage, pid):
     except (OSError, ValueError, http.client.HTTPException):
         pass
     return None
+
+
+def manual_choices(catalog):
+    try:
+        return {name: group['now'] for name, group in json.loads(catalog)['proxies'].items()
+                if name != 'lf-dns' and group.get('type') == 'Selector'}
+    except (TypeError, KeyError, ValueError, AttributeError):
+        return None
+
+
+def retain_choices(settings, stage, pid, choices):
+    # The controller serializes this comparison and cache readback with
+    # operator writes. It never changes a running selector.
+    try:
+        with stage.core_controller(settings, pid) as peer:
+            connection = http.client.HTTPConnection('localhost', timeout=1)
+            connection.auto_open = False
+            connection.sock = peer
+            body = json.dumps(dict(action='retain', choices=choices))
+            connection.request('PUT', '/proxies/lf-remote/selection', body, {'Content-Type': 'application/json'})
+            with connection.getresponse() as response:
+                return response.status == 200 and json.loads(response.read(128)) == {'retained': True}
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
 
 
 def check_candidate(settings, stage, validate, *, serving=None):
@@ -337,18 +361,24 @@ def check_candidate(settings, stage, validate, *, serving=None):
             phase = 'snapshot mismatch'
             if stage.snapshot_digest(candidate) != digest:
                 raise stage.RefreshError('snapshot mismatch')
-            catalog = serving_catalog(settings, stage, serving['core_pid']) if comparison == 'compare-names' else None
+            protect = (serving is not None and settings.get('preserve_exits')
+                       and comparison != 'identical' and digest != serving['digest'])
+            catalog = (serving_catalog(settings, stage, serving['core_pid'])
+                       if comparison == 'compare-names' or protect else None)
             if catalog is None:
                 findings = stage.run_audit(settings, candidate, copied_baseline)
             else:
                 findings = stage.run_audit(settings, candidate, copied_baseline, catalog=catalog)
-            names_only = (catalog is not None and findings is not None
+            retained = findings is not None and findings.pop('exits_preserved', False) is True
+            choices = manual_choices(catalog) if protect and retained and identity['baseline'] == serving['digest'] else None
+            names_only = (comparison == 'compare-names' and catalog is not None and findings is not None
                           and findings.pop('names_only', False) is True
                           and findings['verdict'] in ('pass', 'warn') and not findings['deny'] and not findings['unknown'])
             if stage.snapshot_digest(candidate) != digest:
                 raise stage.RefreshError('snapshot mismatch')
         return dict(accepted=True, digest=digest, binding=identity, findings=findings,
-                    equivalent=comparison == 'identical', names_only=names_only)
+                    equivalent=comparison == 'identical', names_only=names_only,
+                    protect=protect, choices=choices)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         reason = ('validation timeout' if isinstance(error, subprocess.TimeoutExpired) else
                   str(error) if isinstance(error, stage.RefreshError) and str(error) in stage.REASONS else
@@ -427,7 +457,7 @@ def restart_source(settings, stage, validate=None, activate=None, expected=None,
     if serving is not None:
         settings = dict(settings, _prepare_deadline=time.monotonic() + 11)
         compare_names = (request is not None and settings.get('refresh_policy') == 'auto'
-                         and settings.get('audit_policy') == 'enforce'
+                         and (settings.get('audit_policy') == 'enforce' or settings.get('preserve_exits'))
                          and serving.get('routing_requested', 'rules') == 'rules')
         decision = check_candidate(settings, stage, validate, serving=serving if compare_names else None)
         if decision is None:
@@ -472,6 +502,10 @@ def restart_source(settings, stage, validate=None, activate=None, expected=None,
                                     current, current, snapshot_at=previous.get('snapshot_at', 0),
                                     findings=decision['findings'])
                             return 'accepted'
+                        if decision['accepted'] and decision.get('protect'):
+                            if not decision['choices'] or not retain_choices(
+                                    settings, stage, serving['core_pid'], decision['choices']):
+                                return 'exit-deferred'
                         if (decision['accepted'] and not equivalent
                                 and settings.get('refresh_policy', 'strict') == 'strict'):
                             decision.update(accepted=False, reason='operator authorization required')
@@ -491,7 +525,17 @@ def restart_source(settings, stage, validate=None, activate=None, expected=None,
                     return 'proxy intent changed'
                 if stage.source_revocation(settings).get('protect'):
                     return 'source revocation is in progress'
-                activate()
+                # Only this activation may consume the approved generation. An
+                # unrelated restart must not pick up a deferred download.
+                permit = state / 'source-activation.json'
+                if expected and settings.get('preserve_exits'):
+                    stage.atomic_record(permit, dict(candidate=expected, boot_id=stage.boot_id(state),
+                        at=time.monotonic()), mode=0o600)
+                try:
+                    activate()
+                finally:
+                    if expected and settings.get('preserve_exits'):
+                        permit.unlink(missing_ok=True)
                 if (state / 'intent').read_text().strip() != 'proxy':
                     return 'proxy intent changed'
         return 'verifying'

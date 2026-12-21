@@ -70,8 +70,8 @@ def source():
     if SETTINGS.get('routing'):
         data['rules'] = ['DOMAIN,domestic.fixture.example,DIRECT', 'DOMAIN,denied.fixture.example,REJECT', 'MATCH,Choice']
     if SETTINGS.get('automaticRecovery'):
-        data['proxies'].append(dict(data['proxies'][0], name='Unavailable', port=18084))
-        data['proxy-groups'][0]['proxies'].append('Unavailable')
+        data['proxies'].append(dict(data['proxies'][0], name='Standby', port=18084))
+        data['proxy-groups'][0]['proxies'].append('Standby')
     if SETTINGS.get('egress'):
         data['proxies'].append(dict(data['proxies'][0], name='Other', port=18081))
         data['proxies'].append(dict(data['proxies'][0], name='NoUDP', port=18081, udp=False))
@@ -185,6 +185,8 @@ def setup():
         'name': 'Fixture', 'type': 'shadowsocks', 'listen': '1.1.1.1' if SETTINGS.get('routing') else '0.0.0.0',
         'port': 18080, 'udp': True, 'cipher': 'aes-128-gcm', 'password': NODE_PASSWORD,
     }]})
+    if SETTINGS.get('automaticRecovery'):
+        profile['ipv6'] = True
     node.write_text(json.dumps(profile))
     registry = Path('/run/managed-source-definition.json')
     for identity in ('one', 'two'):

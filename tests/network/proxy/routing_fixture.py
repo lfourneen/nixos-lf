@@ -224,16 +224,11 @@ def blocked_node_recovery():
     assert control('Choice/recovery-delay')[0] == 403
     assert control('Choice/selection')[0] == 403
     assert control('lf-remote/selection', root=True)[1]['match'] == 'Choice'
-    def trial(action, token):
-        body = {'action': action, 'token': token, 'name': 'Unavailable-18084'}
-        code, result = control('Choice/selection', '-X', 'PUT', '-H', 'Content-Type: application/json',
-                               '--data-binary', json.dumps(body), root=True)
-        assert code == 200, result
-        return result
     current = control('Choice/selection', root=True)[1]
-    candidate = trial('trial', current['token'])
-    assert candidate['now'] == 'Unavailable-18084'
-    assert trial('rollback', candidate['token'])['now'] == current['now']
+    code, _ = control('Choice/selection', '-X', 'PUT', '-H', 'Content-Type: application/json',
+                      '--data-binary', json.dumps(dict(action='trial', token=current['token'],
+                                                       name='Unavailable-18084')), root=True)
+    assert code == 403 and control('Choice/selection', root=True)[1]['now'] == current['now']
     select('Unavailable-18084')
     wait(lambda: status()['mode'] == 'blocked', timeout=100)
     run('systemctl', 'start', 'nftables-verify.service', timeout=30)
@@ -266,18 +261,46 @@ def automatic_recovery():
     wait(lambda: report.exists() and json.loads(report.read_text())['checks']['rules-https'] == 'passed', timeout=90)
     wait(lambda: not (runtime / 'profile-refresh-verifying.json').exists(), timeout=100)
     groups = ('Choice', 'lf-dns', 'lf-remote')
-    assert all(control(group) == 'Fixture' for group in groups)
+    wait(lambda: all(control(group) == 'Fixture' for group in groups), timeout=100)
+    def retain(choice):
+        data = json.dumps({'action': 'retain', 'choices': {'Choice': choice, 'lf-remote': 'Fixture'}})
+        response = run('curl', '--noproxy', '*', '--max-time', '3', '-fsS', '--unix-socket',
+                       '/run/mihomo-core/core/mihomo.sock', '-X', 'PUT', '-H', 'Content-Type: application/json',
+                       '--data-binary', data, 'http://localhost/proxies/lf-remote/selection')
+        return json.loads(response.stdout)['retained']
+
+    assert not retain('Standby') and retain('Fixture')
+    assert control('Choice') == control('lf-remote') == 'Fixture'
+    health = runtime / 'health.json'
+    wait(lambda: json.loads(report.read_text()).get('exit_check') == 'ready'
+         and json.loads(health.read_text()).get('exit_check') == 'ready', timeout=100)
     digest = (runtime / 'config-digest').read_text()
+    peer = json.loads(Path('/run/netsec-node.json').read_text())
+    peer['listeners'][0]['port'] = 18084
+    profile = Path('/run/netsec-standby.json')
+    profile.write_text(json.dumps(peer))
+    run('systemd-run', '--unit=control-standby', 'ip', 'netns', 'exec', 'outside',
+        Path('/etc/netsec-core').read_text().strip(), '-d', '/run/netsec-standby', '-f', profile)
+    wait(lambda: ':18084' in run('ip', 'netns', 'exec', 'outside', 'ss', '-lnt').stdout, timeout=20)
     started = time.time()
-    for group in groups:
-        control(group, '-X', 'PUT', '-H', 'Content-Type: application/json', '--data-binary', '{"name":"Unavailable"}')
-    # No further controller writes. The application path cannot repair the
-    # strict inlet and must wait for a live lease before running its own trial.
+    different = Path('/run/netsec-different-exit')
+    different.touch()
+    run('systemctl', 'stop', 'control-node.service')
     wait(lambda: status()['mode'] == 'blocked', timeout=105)
+    wait(lambda: json.loads(health.read_text()).get('exit_check') == 'different', timeout=95)
+    assert status()['mode'] == 'blocked'
+    assert control('lf-dns') == 'Standby'
+    assert control('Choice') == control('lf-remote') == 'Fixture'
+    assert json.loads(health.read_text())['alternatives_ok'] == 1
+    request('domestic.fixture.example', allowed=False)
+    print('A responsive node with a different IPv6 exit could only carry DNS.', flush=True)
+    different.unlink()
     wait(lambda: status()['mode'] == 'proxy', timeout=120)
     ready_proxy('rules')
     wait(lambda: json.loads(report.read_text()).get('recovered_at', 0) >= started, timeout=100)
-    assert all(control(group) == 'Fixture' for group in groups)
+    assert all(control(group) == 'Standby' for group in groups)
+    assert all('2001:4860:4860:' not in path.read_text() for path in
+               (report, health, runtime / 'health-observations.json'))
     assert digest == (runtime / 'config-digest').read_text()
     checks = json.loads(report.read_text())['checks']
     assert checks['rules-https'] == checks['system-dns'] == 'passed', checks
@@ -556,6 +579,16 @@ def delay_origin(automatic=False):
         cold = True
 
         def do_GET(self):
+            if automatic and self.path == '/cdn-cgi/trace':
+                assert self.headers['Host'] == 'one.one.one.one'
+                v6 = '2001:4860:4860::8844' if Path('/run/netsec-different-exit').exists() else '2001:4860:4860::8888'
+                ip = v6 if self.connection.family == socket.AF_INET6 else '8.8.8.8'
+                body = f'ip={ip}\n'.encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             self.send_response(204 if automatic and self.path in ('/probe', '/desktop') else 404)
             self.send_header('Content-Length', '0')
             self.end_headers()
@@ -582,9 +615,13 @@ def delay_origin(automatic=False):
     server = ThreadingHTTPServer(('0.0.0.0', 17443), Handler)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     if automatic:
-        desktop = ThreadingHTTPServer(('203.0.113.10', 443), Handler)
-        desktop.socket = context.wrap_socket(desktop.socket, server_side=True)
-        threading.Thread(target=desktop.serve_forever, daemon=True).start()
+        class IPv6Server(ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+        for family, host in ((ThreadingHTTPServer, '203.0.113.10'), (ThreadingHTTPServer, '1.0.0.1'),
+                             (IPv6Server, '2606:4700:4700::1001')):
+            desktop = family((host, 443), Handler)
+            desktop.socket = context.wrap_socket(desktop.socket, server_side=True)
+            threading.Thread(target=desktop.serve_forever, daemon=True).start()
     DELAY_READY.touch()
     server.serve_forever()
 

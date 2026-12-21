@@ -95,6 +95,12 @@ def application_health(root=Path('/run')):
     checks = {key: checks[key] for key in APPLICATION_PROBE_STAGES
               if checks.get(key) in ('passed', 'failed', 'not-probed')}
     result = dict(checks=checks, at=at)
+    if record.get('exit_check') in ('ready', 'matched', 'different', 'unobserved', 'unavailable'):
+        result['exit_check'] = record['exit_check']
+    if type(record.get('alternatives_ok')) is int and 0 <= record['alternatives_ok'] <= 5:
+        result['alternatives_ok'] = record['alternatives_ok']
+    if type(record.get('remote_leaf_ok')) is bool:
+        result['remote_leaf_ok'] = record['remote_leaf_ok']
     recovered = record.get('recovered_at')
     if fresh(recovered, time.time(), 600) and recovered <= at:
         result['recovered_at'] = recovered
@@ -230,8 +236,8 @@ def source_fetch(root=Path('/run'), boot=None, now=None):
         if application.get('boot_id') == boot and application.get('at') == result['at']:
             if application.get('result') in ('pending', 'discarded'):
                 result['application'] = application['result']
-            elif application.get('result') == 'submitted' and application.get('decision') == 'names-deferred':
-                result['application'] = 'names-deferred'
+            elif application.get('result') == 'submitted' and application.get('decision') in ('names-deferred', 'exit-deferred'):
+                result['application'] = application['decision']
     return result
 
 

@@ -462,6 +462,7 @@ class Probe:
         self.sessions = {}
         self.session_ms = {}
         self.remote_auth_rejected = False
+        self.remote_cursor = 0
         self.dns_transport_leaf = None
         self.failure_stages = []
         self.snapshot = None
@@ -1122,33 +1123,90 @@ class Probe:
                     or not 0 <= time.clock_gettime(time.CLOCK_BOOTTIME) - previous['monotonic_seconds'] <= 35
                     or not all(previous.get(key) == value for key, value in self.routing.items())):
                 return None
+            self.remote_cursor = previous.get('remote_cursor', 0)
             return current, members, binding
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return None
 
-    def remote_alternative(self, current, members, url):
-        """Confirm failure and a working alternative against the same HTTPS endpoint."""
+    def observe_exit(self, binding, current):
+        return self.api(binding['path'], 2.9, body=dict(
+            action='observe', token=binding['token'], name=current)).get('exit')
+
+    def observe_strict(self):
+        # This extra sample is advisory. Never acquire the reference during
+        # an outage, startup, or a probe through a different selector revision.
+        if (not self.settings.get('recover_strict_exit') or self.routing.get('routing_requested') != 'rules'
+                or self.routing.get('egress_requested') or self.deadline - self.clock() < 6):
+            return
+        try:
+            if (Path(self.settings['runtime']) / 'status').read_text().strip() != 'proxy':
+                return
+            current, members = self.selector('lf-remote')
+            if not current or not members:
+                return
+            identity = hashlib.sha256(current.encode()).hexdigest()
+            if all(self.exit_identities.get(path) == identity for path in ('mixed', 'TUN')):
+                binding = self.selection_binding('lf-remote', current)
+                self.diagnostics['exit_check'] = self.observe_exit(binding, current)
+        except (OSError, ProbeFailure) as error:
+            if isinstance(error, ProbeFailure) and error.layer == 'interrupted':
+                raise
+
+    def remote_alternative(self, current, members, url, binding):
+        """Independent HTTPS tests qualify candidates only for exit comparison."""
         if not members or not url.startswith('https://'):
             return None
         preferred = self.survey(members)[:2]
         if self.dns_transport_leaf in members:
-            preferred.append(self.dns_transport_leaf)
-        # Spread the remaining probes across the subscription on each round.
-        width = (len(members) + 2) // 3
-        offset = int(time.clock_gettime(time.CLOCK_BOOTTIME) // 10) % width
-        subset = members[offset::width]
-        candidates = list(dict.fromkeys(preferred + subset + members))[:5]
+            preferred = [self.dns_transport_leaf, *preferred[:1]]
+        # Interleave regions and advance by actual samples. A fixed timer
+        # interval can otherwise keep landing on the same few positions.
+        ordered = self.interleaved(members)
+        offset = self.remote_cursor % len(ordered) if type(self.remote_cursor) is int else 0
+        rotating = (ordered[offset:] + ordered[:offset])[:5]
+        candidates = list(dict.fromkeys(preferred + rotating))[:5]
 
         def check(name):
             path = '/proxies/' + quote(name, safe='') + '/health-delay?' + urlencode(dict(url=url))
-            return self.api(path, 1.6).get('ok')
+            try:
+                return self.api(path, 1.6).get('ok')
+            except ProbeFailure as error:
+                if error.layer == 'interrupted':
+                    raise
+                return None
+
+        def compare(name):
+            try:
+                return self.api(binding['path'], 2.9, body=dict(
+                    action='compare', token=binding['token'], name=name)).get('exit')
+            except ProbeFailure as error:
+                if error.layer == 'interrupted':
+                    raise
+                return None
 
         with ThreadPoolExecutor(max_workers=6) as pool:
             live, *results = pool.map(check, [current, *candidates])
-        self.diagnostics['remote_leaf_ok'] = live is True
-        if live is not False:
-            return None
-        return next((name for name, ok in zip(candidates, results) if ok is True), None)
+            healthy = [name for name, ok in zip(candidates, results) if ok is True]
+            self.diagnostics['remote_leaf_ok'] = live
+            self.diagnostics['alternatives_ok'] = len(healthy)
+            choices = healthy[:1]
+            for index, name in enumerate(rotating):
+                if name not in candidates:
+                    break
+                self.diagnostics['remote_cursor'] = (offset + index + 1) % len(ordered)
+                if name in healthy and name not in choices:
+                    choices.append(name)
+                    break
+            if live is not False or not choices:
+                return None
+            results = list(pool.map(compare, choices))
+        for name, result in zip(choices, results):
+            if result == 'matched':
+                self.diagnostics['exit_check'] = result
+                return name
+        self.diagnostics['exit_check'] = next((key for key in ('different', 'unobserved')
+                                                if key in results), 'unavailable')
+        return None
 
     def application_selection(self):
         remote = self.api('/proxies/lf-remote/selection')
@@ -1171,7 +1229,7 @@ class Probe:
                 or self.diagnostics.get('managed_dns_ok') is not True):
             return False
         current, members, binding = selection
-        candidate = self.remote_alternative(current, members, url)
+        candidate = self.remote_alternative(current, members, url, binding)
         if not candidate or self.deadline - self.clock() < 4 or self.blocked_selection() != selection:
             return False
         identity = hashlib.sha256(candidate.encode()).hexdigest()
@@ -1319,6 +1377,11 @@ class Probe:
                 pass
         return [item[2] for item in sorted(good)]
 
+    @staticmethod
+    def interleaved(leaves):
+        width = (len(leaves) + 2) // 3
+        return [leaves[i] for column in range(width) for i in range(column, len(leaves), width)]
+
     def sample_leaf_batch(self, group, current, leaves, *, current_first=False):
         """Advance past previously sampled alternatives within the same routing transaction."""
         if not (self.snapshot and self.routing and self.settings.get('session_urls')):
@@ -1329,8 +1392,7 @@ class Probe:
         binding = dict(self.routing, boot_id=(runtime / 'boot-id').read_text().strip(), digest=self.snapshot)
         # Interleave thirds of the subscription so adjacent regional outages
         # do not consume every sample in the first recovery rounds.
-        width = (len(leaves) + 2) // 3
-        ordered = [leaves[i] for column in range(width) for i in range(column, len(leaves), width)]
+        ordered = self.interleaved(leaves)
         identities = [hashlib.sha256(name.encode()).hexdigest() for name in ordered]
         try:
             record = json.loads(path.read_text())
@@ -1678,6 +1740,8 @@ class Probe:
                     except ProbeFailure as error:
                         if error.layer not in ('obs', 'controller-unavailable'):
                             raise
+                if outage is None:
+                    self.observe_strict()
                 self.diagnostics['config_ok'] = False
                 final = check_config(self.api("/configs"), self.settings)
                 if final != fingerprint:

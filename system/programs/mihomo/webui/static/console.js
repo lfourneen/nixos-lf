@@ -30,6 +30,7 @@ const terms = {
   discarded: "请求条件已改变，已丢弃",
   deferred: "已推迟",
   "names-deferred": "仅名称变化，沿用当前连接",
+  "exit-deferred": "更新可能改变出口，保留当前配置",
   "pin-addresses": "节点地址解析与校验",
   "validator-dns": "受管 DNS 解析失败",
   "application-dns": "系统 DNS 解析失败",
@@ -139,8 +140,12 @@ const english = {
   "受管 DNS": "Managed DNS",
   "系统 DNS": "System DNS",
   "近 30 分钟 DNS 候选已测 {tested}/{total}，可用 {ok}": "DNS sessions over 30 min · {tested}/{total} sampled, {ok} passed",
-  "{time} 已自动切换 lf-remote，严格入口的公网 IP 可能改变。": "lf-remote switched automatically at {time}. The public IP of the strict inlet may have changed.",
-  "{time} 已自动切换默认应用节点，新连接的公网 IP 可能改变。": "The default application node switched automatically at {time}. New connections may use a different public IP.",
+  "{time} 已自动切换 lf-remote，双栈出口比对一致。": "lf-remote switched automatically at {time} after both exit addresses matched.",
+  "{time} 已自动切换默认应用节点，双栈出口比对一致。": "The default application node switched automatically at {time} after both exit addresses matched.",
+  "{group} 有 {count} 个备选通过独立 HTTPS 检查。": "{count} alternatives passed the independent HTTPS check for {group}.",
+  "{group} 出口 IP 不一致，保留原选择。": "{group} kept its selection because exit IPs differ.",
+  "{group} 缺少有效的出口基准，保留原选择。": "{group} kept its selection because there is no fresh exit reference.",
+  "{group} 无法核实双栈出口，保留原选择。": "{group} kept its selection because both exit addresses could not be verified.",
   "未响应": "No response",
   "跳过主内容": "Skip to main content",
   "控制台导航": "Console navigation",
@@ -440,6 +445,7 @@ const englishTerms = {
   discarded: "request changed, discarded",
   deferred: "deferred",
   "names-deferred": "only names changed, keeping connections",
+  "exit-deferred": "update could change the exit, keeping the current profile",
   "pin-addresses": "node address resolution and validation",
   "validator-dns": "managed DNS lookup failed",
   "application-dns": "system DNS lookup failed",
@@ -1201,6 +1207,16 @@ function currentPaths() {
   return [["MATCH", state.ruleEgress?.node], ["lf-remote", groups.get("lf-remote")], ["lf-dns", groups.get("lf-dns")]];
 }
 
+function exitChecks(extra, group, sample) {
+  if (Number.isInteger(sample.alternatives_ok)) {
+    extra.push(tr("{group} 有 {count} 个备选通过独立 HTTPS 检查。", {group, count: sample.alternatives_ok}));
+  }
+  const reason = {different: "{group} 出口 IP 不一致，保留原选择。",
+    unobserved: "{group} 缺少有效的出口基准，保留原选择。",
+    unavailable: "{group} 无法核实双栈出口，保留原选择。"}[sample.exit_check];
+  if (reason) extra.push(tr(reason, {group}));
+}
+
 function renderNodeChecks(status) {
   const health = status.last_proxy_health || {};
   const recovery = rulesRecovery(status);
@@ -1235,14 +1251,16 @@ function renderNodeChecks(status) {
     extra.push(tr("{time} 已自动切换 lf-dns。", {
       time: new Date(health.dns_switched_at * 1000).toLocaleTimeString()}));
   }
+  if (recovery || status.mode === "proxy") exitChecks(extra, "lf-remote", health);
   if (health.remote_recovered_at) {
-    extra.push(tr("{time} 已自动切换 lf-remote，严格入口的公网 IP 可能改变。", {
+    extra.push(tr("{time} 已自动切换 lf-remote，双栈出口比对一致。", {
       time: new Date(health.remote_recovered_at * 1000).toLocaleTimeString()}));
   }
   const sample = status.application_health;
   const visible = status.mode === "proxy" && status.routing_applied === "rules" && sample?.checks;
+  if (visible) exitChecks(extra, "MATCH", sample);
   if (visible && sample.recovered_at) {
-    extra.push(tr("{time} 已自动切换默认应用节点，新连接的公网 IP 可能改变。", {
+    extra.push(tr("{time} 已自动切换默认应用节点，双栈出口比对一致。", {
       time: new Date(sample.recovered_at * 1000).toLocaleTimeString()}));
   }
   hidden("node-checks", !visible && !extra.length);

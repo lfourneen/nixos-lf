@@ -24,7 +24,7 @@ let
     extraDnsNames = [ "source.fixture.example" "dot.fixture.test" "v4.egress.fixture.example" "v6.egress.fixture.example" ]
       ++ pkgs.lib.optional (egressBrowser != null) "speed.cloudflare.com"
       ++ pkgs.lib.optional ipTunnel "tunnel.egress.fixture.example"
-      ++ pkgs.lib.optional automaticRecovery "node.fixture.example";
+      ++ pkgs.lib.optionals automaticRecovery [ "node.fixture.example" "one.one.one.one" ];
     extraIpAddresses = pkgs.lib.optional assurance "203.0.113.53";
   };
 
@@ -385,6 +385,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("python3 /etc/netsec-managed.py setup", timeout=90)
     ''}
     ${pkgs.lib.optionalString automaticRecovery ''
+    machine.succeed("ip -n outside addr add 1.0.0.1/32 dev lo; ip -n outside -6 addr add 2606:4700:4700::1001/128 dev lo nodad")
     machine.succeed("systemd-run --unit=netsec-auto-origin ip netns exec outside ${pkgs.python3}/bin/python3 /etc/netsec-routing.py automatic-origin")
     machine.wait_for_file("/run/netsec-delay-ready", timeout=25)
     ''}
@@ -784,7 +785,7 @@ pkgs.testers.runNixOSTest {
             raise
     ''}
     ${pkgs.lib.optionalString automaticRecovery ''
-    with subtest("all three selectors recover from a shared failed node without operator intervention"):
+    with subtest("DNS recovers independently and both application paths require matching exit observations"):
         try:
             print(machine.succeed("python3 -u /etc/netsec-routing.py automatic-recovery", timeout=470))
         except Exception:

@@ -896,6 +896,75 @@ class SourceRoutingTests(unittest.TestCase):
                              wait=lambda _: self.fail('unexpected retry'))
         return stage.read_record(self.state / 'source-apply-status.json')['decision']
 
+    def test_guarded_refresh_retains_both_roles_and_still_activates_unrelated_updates(self):
+        self.settings['preserve_exits'] = True
+        self.serving_source()
+        self.document['rules'].insert(0, 'DOMAIN,changed.example,DIRECT')
+        self.download()
+        digest = stage.snapshot_digest(self.source / 'current')
+        with patch.object(refresh, 'serving_catalog', return_value=None):
+            self.assertEqual(self.apply_download(digest), 'exit-deferred')
+        self.activate.assert_not_called()
+        with patch.object(refresh, 'retain_choices', return_value=False):
+            self.assertEqual(self.apply_download(digest), 'exit-deferred')
+        self.activate.assert_not_called()
+        self.activate.side_effect = lambda: self.assertEqual(self.launch(), digest)
+        with patch.object(refresh, 'retain_choices', return_value=True) as save:
+            self.assertEqual(self.apply_download(digest), 'verifying')
+            self.assertEqual(save.call_args.args[-1], {'Choice': 'remote', 'lf-remote': 'other'})
+        self.activate.assert_called_once()
+        self.assertFalse((self.state / 'source-activation.json').exists())
+
+    def test_automatic_reload_cannot_silently_remove_the_application_selection(self):
+        self.settings['preserve_exits'] = True
+        self.serving_source()
+        self.document['rules'].insert(0, 'DOMAIN,changed.example,DIRECT')
+        digest = self.rename_download()
+        self.assertEqual(self.apply_download(digest), 'exit-deferred')
+        self.activate.assert_not_called()
+        self.assertEqual(self.launch(), self.old)
+        self.assertEqual(stage.read_record(self.state / 'profile-refresh.json')['reason'],
+                         'operator authorization required')
+
+    def test_automatic_startup_cannot_use_the_manual_recovery_exception(self):
+        self.settings['preserve_exits'] = True
+        self.serving_source()
+        digest = self.rename_download()
+        self.cold()
+        window = self.state / 'authorize-window'
+        window.write_text('automatic:' + digest)
+        self.assertEqual(self.launch(), self.old)
+        self.assertEqual(stage.read_record(self.state / 'profile-refresh.json')['reason'],
+                         'operator authorization required')
+        self.cold()
+        window.write_text(digest)
+        self.assertEqual(self.launch(), digest)
+
+    def test_live_exit_projection_accepts_auth_and_address_refresh_but_not_peer_replacement(self):
+        self.serving_source()
+        before = self.audit.load(self.runtime / 'effective/mihomo.yaml')
+        after = json.loads(json.dumps(before))
+        retain = lambda: self.audit.retains_exits(before, after, self.catalog['proxies'])
+        for node in after['proxies']:
+            node.update(password='rotated', server='9.9.9.9')
+            self.assertTrue(retain())
+            logical = node['lf-source-server']
+            node['lf-source-server'] = 'another.example'
+            self.assertFalse(retain())
+            node['lf-source-server'] = logical
+        # With no live catalog a stale cache might still point at DIRECT.
+        self.assertFalse(self.audit.retains_exits(before, after))
+        for graph in (before, after):
+            graph['proxy-groups'][0]['proxies'].remove('DIRECT')
+        self.catalog['proxies']['Choice']['all'].remove('DIRECT')
+        self.assertTrue(self.audit.retains_exits(before, after))
+        after['proxy-groups'][0]['proxies'].reverse()
+        self.assertTrue(retain())
+        self.assertFalse(self.audit.retains_exits(before, after))
+        after['proxy-groups'][0]['proxies'].reverse()
+        after['rules'][-1] = 'MATCH,Auto'
+        self.assertFalse(retain())
+
     def test_queued_renames_keep_the_original_authority_and_selection_until_real_activation(self):
         self.serving_source()
         stage.pin_candidate(self.state, 'a' * 64, health=True)

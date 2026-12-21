@@ -138,7 +138,8 @@ class ApplicationHealthTests(unittest.TestCase):
         tools = unittest.mock.Mock()
         probe = tools.Probe.return_value
         probe.application_selection.side_effect = [
-            ('a', ['b'], {'token': token}) for token in ('initial', 'operator', 'operator')]
+            ('a', ['b'], {'token': token}) for token in ('healthy', 'initial', 'operator', 'operator')]
+        probe.diagnostics = {}
         probe.remote_alternative.return_value = 'b'
         probe.try_leaf.side_effect = lambda selector, candidate, check: check()
         with tempfile.TemporaryDirectory() as directory, \
@@ -160,13 +161,14 @@ class ApplicationHealthTests(unittest.TestCase):
                 app_health.run(settings, 'settings', state, root)
 
             run_after(0)
+            probe.observe_exit.assert_called_once_with({'token': 'healthy'}, 'a')
             run_after(30)
             self.assertEqual(check.call_count, 1)
             run_after(31)
             run_after(16)
             probe.remote_alternative.assert_not_called()
             run_after(16)
-            probe.remote_alternative.assert_called_once_with('a', ['b'], settings['strict_url'])
+            probe.remote_alternative.assert_called_once_with('a', ['b'], settings['strict_url'], {'token': 'operator'})
             probe.try_leaf.assert_called_once()
             self.assertEqual(check.call_count, 5)
             result = state.application_health(root)
@@ -186,6 +188,7 @@ class ApplicationHealthTests(unittest.TestCase):
             tools = unittest.mock.Mock()
             probe = tools.Probe.return_value
             probe.application_selection.side_effect = [('a', ['b'], {'token': t}) for t in ('initial', token)]
+            probe.diagnostics = {}
             probe.remote_alternative.return_value = 'b'
             probe.try_leaf.side_effect = lambda selector, candidate, check: check()
             with tempfile.TemporaryDirectory() as directory, \
@@ -203,6 +206,29 @@ class ApplicationHealthTests(unittest.TestCase):
                 pause.assert_called_once_with(2)
                 self.assertEqual(check.call_count, 3 if token == 'initial' else 2)
                 self.assertEqual(probe.try_leaf.called, token == 'initial')
+
+    def test_application_never_enters_a_live_trial_for_a_responsive_different_exit(self):
+        settings = dict(group_socket='controller', strict_url='https://strict.example/', recovery_tool='health.py')
+        binding = dict(snapshot='f' * 64, routing_epoch=7, routing_policy_digest='abc')
+        failed = {'system-dns': 'passed', 'rules-https': 'failed'}
+        previous = dict(checks=failed, failed_selection=app_health.hashlib.sha256(b'initial').hexdigest())
+        activity = {}
+        def api(self, path, *args, body=None):
+            if body is None:
+                return {'ok': path.startswith('/proxies/b/')}
+            if body != dict(action='compare', name='b', token='initial'):
+                raise AssertionError('a trial was requested before exit verification')
+            return {'exit': 'different'}
+        with patch.object(app_health, 'load_recovery', return_value=health), \
+                patch.object(health.Probe, 'application_selection', return_value=(
+                    'a', ['b'], {'path': '/fixture', 'token': 'initial'})), \
+                patch.object(health.Probe, 'survey', return_value=[]), \
+                patch.object(health.Probe, 'api', api):
+            outcome = app_health.repair(settings, binding, previous, self.fail, lambda: True,
+                                        Path('/run'), activity=activity)
+        self.assertIsNone(outcome[1])
+        self.assertEqual(activity['exit_check'], 'different')
+        self.assertEqual(activity['alternatives_ok'], 1)
 
     def test_application_trial_rolls_back_on_failed_desktop_proof_or_lost_authority(self):
         settings = dict(group_socket='controller', strict_url='https://strict.example/', recovery_tool='health.py')
