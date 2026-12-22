@@ -91,9 +91,9 @@ let
     home = hermesHome;
     roots.${skillRoot} = {
       copies.agently-mail = agentlySkill;
-      private = [ "sandbox" ];
+      private = [ "workbench" ];
     };
-    names = [ "agently-mail" "sandbox" ];
+    names = [ "agently-mail" "workbench" ];
     projectRoots = [ ".hermes/skills" ".agents/skills" ];
     environment.HERMES_HOME = hermesHome;
     hermesConfig = "${hermesHome}/config.yaml";
@@ -105,7 +105,7 @@ let
   # Root-owned state check and layout creation. It only touches fixed entries
   # through directory descriptors with O_NOFOLLOW.
   stateGuard = "${pkgs.python3}/bin/python3 ${./hermes-state.py}";
-  managedStateFiles = builtins.attrNames cfg.hermesHomeFiles ++ [ "skills/sandbox/SKILL.md" ];
+  managedStateFiles = builtins.attrNames cfg.hermesHomeFiles ++ [ "skills/workbench/SKILL.md" ];
   managedFileArgs = lib.concatMapStrings (name: " --managed-file ${lib.escapeShellArg name}") managedStateFiles;
 
   # The files that upstream writes into HERMES_HOME. It runs as the hermes
@@ -495,9 +495,9 @@ in
       if [ -s /run/secrets/rendered/SOUL.md ]; then
         ${pkgs.coreutils}/bin/install -m 0640 /run/secrets/rendered/SOUL.md "$HERMES_HOME/SOUL.md"
       fi
-      if [ -s /run/secrets/rendered/sandbox.md ]; then
-        ${pkgs.coreutils}/bin/install -D -m 0640 /run/secrets/rendered/sandbox.md \
-          "$HERMES_HOME/skills/sandbox/SKILL.md"
+      if [ -s /run/secrets/rendered/workbench.md ]; then
+        ${pkgs.coreutils}/bin/install -D -m 0640 /run/secrets/rendered/workbench.md \
+          "$HERMES_HOME/skills/workbench/SKILL.md"
       fi
       export XDG_RUNTIME_DIR="/run/user/$(id -u)"
       if [ ! -S "$XDG_RUNTIME_DIR/bus" ]; then

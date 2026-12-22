@@ -249,7 +249,7 @@ sudo ./scripts/system-age-key.py --generate --write-sops-config
 `--write-sops-config` inserts `- "age1..."` only into matching `creation_rules`, preserves the rest of the file, ownership, and mode, and writes a private `.sops.yaml.bak-<timestamp>` backup (use `--sops-config PATH` for another config; if no rule matches `system/secrets/*.yaml`, it stops and asks for a manual edit). Since this option is on by default, finish this before rebuilding; if existing ciphertext is encrypted to an older key, re-encrypt it while that key still decrypts:
 
 ```sh
-for f in system/secrets/{secrets,soul,skill,proxy}.yaml; do
+for f in system/secrets/{secrets,soul,workbench,proxy}.yaml; do
   sudo SOPS_AGE_KEY_FILE=<old-key> sops updatekeys "$f"
 done
 ```

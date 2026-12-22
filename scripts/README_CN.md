@@ -249,7 +249,7 @@ sudo ./scripts/system-age-key.py --generate --write-sops-config
 `--write-sops-config` 只往匹配的 `creation_rules` 里插一条 `- "age1..."`，保留其余内容、属主和权限，并留一份仅 root 可读的 `.sops.yaml.bak-<时间戳>` 备份（`--sops-config PATH` 可指定别的配置文件；没有规则匹配 `system/secrets/*.yaml` 时脚本会停下来让你手改）。同样因为选项默认开启，这些步骤要在下次重建前搞定；如果已有密文用的是老密钥，趁老密钥还能解密先重加密一遍：
 
 ```sh
-for f in system/secrets/{secrets,soul,skill,proxy}.yaml; do
+for f in system/secrets/{secrets,soul,workbench,proxy}.yaml; do
   sudo SOPS_AGE_KEY_FILE=<old-key> sops updatekeys "$f"
 done
 ```

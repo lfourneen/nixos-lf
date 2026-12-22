@@ -36,7 +36,7 @@ DEFAULT_SOPS_CONFIG = Path(__file__).resolve().parents[1] / ".sops.yaml"
 SECRET_SAMPLES = (
     "system/secrets/secrets.yaml",
     "system/secrets/soul.yaml",
-    "system/secrets/skill.yaml",
+    "system/secrets/workbench.yaml",
     "system/secrets/proxy.yaml",
 )
 
@@ -403,7 +403,7 @@ def _print_next_steps(key_path, recipient, adopted_from=None, sops_result=None):
         print("     unrecoverable.")
         print("  2. If the existing ciphertext uses another identity, re-encrypt it")
         print("     before removing that identity:")
-        print("       for f in system/secrets/{secrets,soul,skill,proxy}.yaml; do")
+        print("       for f in system/secrets/{secrets,soul,workbench,proxy}.yaml; do")
         print("         sudo SOPS_AGE_KEY_FILE=<old-key> sops updatekeys \"$f\"")
         print("       done")
         print("  3. Rebuild and verify sops-install-secrets and the services that")

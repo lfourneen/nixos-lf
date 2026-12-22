@@ -88,7 +88,7 @@ in
       secrets = {
         "hermes_api_key" = {};
         "hermes_soul" = { sopsFile = ../secrets/soul.yaml; key = "soul"; };
-        "sandbox" = { sopsFile = ../secrets/skill.yaml; };
+        "workbench" = { sopsFile = ../secrets/workbench.yaml; };
 
         # Registered sources allowed to drop unlisted insecure leaves on
         # import, one source id per line. Missing or invalid input stays strict.
@@ -146,9 +146,9 @@ in
         restartUnits = [ "hermes-agent.service" ];
       };
 
-      # Skill body: preStart installs it as skills/nix-missing-tool/SKILL.md.
-      templates."sandbox.md" = {
-        content = config.sops.placeholder."sandbox";
+      # Skill body: preStart installs it as skills/workbench/SKILL.md.
+      templates."workbench.md" = {
+        content = config.sops.placeholder."workbench";
         owner = "hermes";
         group = "hermes";
         mode = "0400";
