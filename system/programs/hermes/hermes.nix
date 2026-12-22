@@ -51,9 +51,16 @@ let
   };
   mcpProxyEnv = lib.optionalAttrs explicitProxy (proxyEnvironment gostHttp);
 
+  inherit (pkgs.config) cudaSupport;
   serviceEnv = {
     SSL_CERT_FILE = config.security.pki.caBundle;
     NIX_PATH = "nixpkgs=${inputs.nixpkgs.outPath}";
+  } // lib.optionalAttrs cudaSupport {
+    # Hermes's CTranslate2 wheel loads libcuda.so.1 and libcublas.so.12 at runtime.
+    LD_LIBRARY_PATH = lib.makeLibraryPath [
+      "/run/opengl-driver"
+      pkgs.cudaPackages_12.libcublas
+    ];
   };
   gatewayEnv = serviceEnv // lib.optionalAttrs explicitProxy (proxyEnvironment gostHttpSlash);
 
@@ -264,6 +271,21 @@ in
       agent = {
         max_turns = 60;
         verbose = true;
+      };
+
+      stt = {
+        enabled = true;
+        provider = "local";
+        echo_transcripts = true;
+        language = "zh";
+        local = {
+          model = "base";
+          language = "zh";
+          device = if cudaSupport then "cuda" else "cpu";
+          compute_type = if cudaSupport then "float16" else "int8";
+          unload_after_idle_seconds = 300;
+          initial_prompt = "以下是普通话的句子。";
+        };
       };
 
       mcp_servers = {
