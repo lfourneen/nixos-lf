@@ -6,7 +6,6 @@
 
 | 入口 | 自定义与维护 |
 | --- | --- |
-| [dsh-desktop-appimage.nix](dsh-desktop-appimage.nix) | ASAR 菜单调整、内置 `pnpm` git 安装处理、解包/执行位和 Landlock 启动器；每次升 AppImage 都要核对 JS 锚点、`pnpm`、sharp WASM 和可执行资源 |
 | [bilibili-appimage.nix](bilibili-appimage.nix) | 替换桌面启动命令并包了一层 Wayland 启动器；升级后检查 desktop 布局和沙箱参数 |
 | [waywallen-appimage.nix](waywallen-appimage.nix) | AppImage 自带插件浏览器 helper，包装器补上了 WebKitGTK 4.1 和 GIO TLS；升级时检查 helper 是否可用，去掉启动回退前先拿失效的壁纸记录测一下自动恢复 |
 | [wemeet-cursor-hook.nix](wemeet-cursor-hook.nix) | 固定版本的外部 cursor hook，从源码编译；合成器升级后测一下 preload 和光标表现 |

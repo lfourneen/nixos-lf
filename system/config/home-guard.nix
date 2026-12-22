@@ -17,8 +17,6 @@ let
 in
 {
   options.my.homeGuard = {
-    # On by default: this is the one layer that also covers agents started
-    # outside the DSH desktop launcher (codex/opencode CLI, plain shells).
     enable = lib.mkEnableOption "immutable-flag guard for the home directory" // {
       default = true;
     };
@@ -66,7 +64,6 @@ in
 
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ homeGuard ];
-
     systemd.services.home-guard = {
       description = "Apply immutable flags to protected paths under ${cfg.home}";
       wantedBy = [ "multi-user.target" ];

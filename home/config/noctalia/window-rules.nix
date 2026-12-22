@@ -100,7 +100,6 @@ in
     };
     default_maximize = true;
   })
-  { match.app_id = "^dsh-desktop"; default_maximize = true; blur = false; }
   (undecorated // {
     match = { app_id = "^catwhale-pet$"; title = "^Catwhale Pet$"; };
     default_floating = true;

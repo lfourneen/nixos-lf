@@ -521,7 +521,7 @@ def command(args):
 
 def observe(home):
     """Read installed metadata without opening credentials or changing apps."""
-    data = {"firefox": {}, "flatpak": {}, "docker": {}, "plugins": {}}
+    data = {"firefox": {}, "flatpak": {}, "docker": {}, "plugins": {"noctalia": {}}}
     for index, path in enumerate(sorted((home / '.mozilla/firefox').glob('*/extensions.json'))):
         addons = json.loads(path.read_text()).get('addons', [])
         data['firefox'][str(index)] = sorted([
@@ -538,16 +538,14 @@ def observe(home):
     data['docker'] = command(['docker', 'image', 'ls', '--digests', '--no-trunc',
                               '--format', '{{json .}}'])
     data['docker']['signature_verification'] = 'not-performed'
-    for label, base in [('dsh', home / '.dsh/profiles'),
-                        ('noctalia', home / '.config/noctalia/plugins')]:
-        entries = {}
-        for path in sorted(base.glob('*/package.json')):
-            package = json.loads(path.read_text())
-            entries[path.parent.name] = {k: package.get(k) for k in ('version', 'dependencies')}
-        for path in sorted(base.glob('*/.git')):
-            entries.setdefault(path.parent.name, {})['commit'] = command([
-                'git', '-C', str(path.parent), 'rev-parse', 'HEAD'])
-        data['plugins'][label] = entries
+    base = home / '.config/noctalia/plugins'
+    entries = data['plugins']['noctalia']
+    for path in sorted(base.glob('*/package.json')):
+        package = json.loads(path.read_text())
+        entries[path.parent.name] = {k: package.get(k) for k in ('version', 'dependencies')}
+    for path in sorted(base.glob('*/.git')):
+        entries.setdefault(path.parent.name, {})['commit'] = command([
+            'git', '-C', str(path.parent), 'rev-parse', 'HEAD'])
     return data
 
 

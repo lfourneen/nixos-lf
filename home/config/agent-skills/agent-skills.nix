@@ -13,7 +13,6 @@ let
   };
   skillRoots = [
     ".config/opencode/skills"
-    ".dsh/skills"
     ".codex/skills"
   ];
   home = config.home.homeDirectory;
@@ -28,17 +27,14 @@ let
       links = managed;
     }) // lib.genAttrs [
       "${home}/.agents/skills"
-      "${home}/.config/opencode/skill"
       "${home}/.claude/skills"
       "/etc/codex/skills"
       "/etc/opencode/skills"
     ] (_: { });
     names = builtins.attrNames skills;
-    projectRoots = [ ".agents/skills" ".dsh/skills" ".claude/skills" ".opencode/skill" ".opencode/skills" ];
+    projectRoots = [ ".agents/skills" ".claude/skills" ".opencode/skills" ];
     environment = {
       CODEX_HOME = "${home}/.codex";
-      DSH_HOME = "${home}/.dsh";
-      DSH_AGENTS_HOME = "${home}/.agents";
       XDG_CONFIG_HOME = "${home}/.config";
       XDG_DATA_HOME = "${home}/.local/share";
       OPENCODE_CONFIG_DIR = "${home}/.config/opencode";

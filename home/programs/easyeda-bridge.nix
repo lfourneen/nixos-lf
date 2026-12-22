@@ -6,7 +6,7 @@
 let
   proxy = import ../../system/config/network/proxy/env.nix { inherit lib; };
   home = osConfig.users.users.${osConfig.my.machine.desktopUser}.home;
-  skillDir = "${home}/.config/opencode/skill/easyeda-api";
+  skillDir = "${home}/.config/opencode/skills/easyeda-api";
   bridgeServer = "${skillDir}/scripts/bridge-server.mjs";
   loopbackNoProxy = proxy.join proxy.loopback;
 
@@ -26,7 +26,7 @@ in
       # on-failure: a competing bridge exits 0 and must not be respawned.
       Restart = "on-failure";
       RestartSec = 3;
-      
+
       # The bridge is loopback-only; keep it off the transparent proxy.
       Environment = [
         "NO_PROXY=${loopbackNoProxy}"

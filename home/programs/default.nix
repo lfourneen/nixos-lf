@@ -1,4 +1,16 @@
+{ config, ... }:
+
 {
+  _module.args.agentReadOnlyPaths = map (path: "${config.home.homeDirectory}/${path}") [
+    ".ssh"
+    ".gnupg"
+    ".aws"
+    ".config/sops"
+    ".agents"
+    ".codex"
+    ".config/opencode/skills"
+  ];
+
   imports = [
     # Folders
     ./firefox

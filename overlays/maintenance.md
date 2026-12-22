@@ -6,7 +6,6 @@ Local overlays are registered in [packages.nix](packages.nix). AppImage and port
 
 | Entry | Customization / maintenance |
 | --- | --- |
-| [dsh-desktop-appimage.nix](dsh-desktop-appimage.nix) | ASAR menu tweaks, bundled `pnpm` git-install handling, unpack/executable permissions, and Landlock launcher; check exact JS anchors, bundled `pnpm`, sharp WASM, and executable assets on every AppImage bump |
 | [bilibili-appimage.nix](bilibili-appimage.nix) | Desktop command replacement and Wayland launcher; verify desktop layout changes and sandbox flags |
 | [waywallen-appimage.nix](waywallen-appimage.nix) | Bundles the plugin browser helper, with the wrapper supplying WebKitGTK 4.1 and GIO TLS; verify helper availability and display recall with a missing saved wallpaper before retiring the startup fallback |
 | [wemeet-cursor-hook.nix](wemeet-cursor-hook.nix) | Pinned external cursor-hook library built from source; verify preload and cursor behavior after compositor updates |

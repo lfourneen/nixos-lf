@@ -1,13 +1,19 @@
-{ config, inputs, pkgs, ... }:
+{ agentReadOnlyPaths, config, inputs, lib, pkgs, ... }:
 
 let
   agents = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system};
+  allow = action: { inherit action; resource = "*"; effect = "allow"; };
+  protect = path: map (resource: { action = "edit"; inherit resource; effect = "deny"; })
+    [ path "${path}/*" ];
 
 in
 {
   programs.opencode = {
     enable = true;
     package = agents.opencode;
+    mutableSettings = true;
+    settings.permissions = map allow [ "shell" "external_directory" "edit" ]
+      ++ lib.concatMap protect agentReadOnlyPaths;
   };
 
   home.packages = [ agents.opencode-desktop ];
@@ -21,6 +27,8 @@ in
       After = [ "graphical-session.target" ];
     };
     Service = {
+      Environment = "OPENCODE_CONFIG=${config.home.sessionVariables.OPENCODE_CONFIG}";
+      ReadOnlyPaths = map (path: "-${path}") agentReadOnlyPaths;
       ExecStart = "${config.programs.opencode.package}/bin/opencode serve --service --hostname 127.0.0.1";
       Restart = "on-failure";
       RestartSec = 5;

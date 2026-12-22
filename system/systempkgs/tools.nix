@@ -82,9 +82,6 @@
     qpdf
     mupdf
 
-    # AI agents
-    dsh-desktop
-
     # Media
     ffmpeg-full
   ];

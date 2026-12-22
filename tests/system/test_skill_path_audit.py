@@ -34,7 +34,7 @@ class SkillPathAuditTests(unittest.TestCase):
             },
             "names": ["approved", "sandbox"],
             "projectRoots": [".agents/skills"],
-            "environment": {"DSH_HOME": str(self.home / ".dsh")},
+            "environment": {"CODEX_HOME": str(self.desktop.parent)},
             "hermesConfig": str(self.config),
         }
 
@@ -94,11 +94,11 @@ class SkillPathAuditTests(unittest.TestCase):
         private.write_text("PRIVATE-BODY")
         private.chmod(0o200)
 
-        report = self.audit(env={**os.environ, "DSH_HOME": "/PRIVATE-ENV"})
+        report = self.audit(env={**os.environ, "CODEX_HOME": "/PRIVATE-ENV"})
         summary = json.dumps(report)
         for value in ("OUTSIDE-BODY", "OUTSIDE-METADATA", "PRIVATE-BODY", "PRIVATE-SOURCE", "PRIVATE-ENV"):
             self.assertNotIn(value, summary)
-        self.assertEqual(report["environment-overrides"], ["DSH_HOME"])
+        self.assertEqual(report["environment-overrides"], ["CODEX_HOME"])
         self.assertTrue(report["hermes-config"]["external-roots-configured"])
         self.assertIn({"entry": "sandbox", "status": "private"}, report["roots"][str(self.hermes)])
         self.assertIn({"entry": "approved", "status": "link-mismatch"}, report["roots"][str(self.desktop)])

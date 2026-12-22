@@ -320,6 +320,20 @@ class MaintenanceInventoryTests(unittest.TestCase):
         self.assertEqual(outcome['stats']['network_components'], len(sources['components']))
         self.assertEqual(outcome['stats']['network_refs'], len(sources['components']))
 
+    def test_plugin_snapshot_tracks_noctalia_packages_and_commits(self):
+        spec = importlib.util.spec_from_file_location("checker", CHECKER)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        plugin = '.config/noctalia/plugins/example'
+        package = {'version': '1.0', 'dependencies': {'helper': '^1'}}
+        self.write_json(f'{plugin}/package.json', package)
+        (self.root / plugin / '.git').mkdir()
+        commit = {'status': 'observed', 'value': FIXTURE_REV}
+        with patch.object(checker, 'command', side_effect=lambda args:
+                          commit if args[0] == 'git' else {'status': 'unavailable'}):
+            observed = checker.observe(self.root)
+        self.assertEqual(observed['plugins'], {'noctalia': {'example': {**package, 'commit': commit}}})
+
     def test_online_observations_use_official_metadata(self):
         spec = importlib.util.spec_from_file_location("checker", CHECKER)
         checker = importlib.util.module_from_spec(spec)

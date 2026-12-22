@@ -72,8 +72,8 @@
       "id": "flake-llm-agents",
       "owner": "lfour",
       "kind": "nix-flake-pin",
-      "upstream": "numtide/llm-agents.nix Codex and DSH packages",
-      "update_mode": "nix flake update llm-agents, review the Codex and DSH package changes, then rebuild",
+      "upstream": "numtide/llm-agents.nix Codex and OpenCode packages",
+      "update_mode": "nix flake update llm-agents, review the Codex and OpenCode package changes, then rebuild",
       "current": {
         "summary": "root flake input llm-agents; checker compares its locked revision with flake.lock"
       },
@@ -475,60 +475,6 @@
           "pattern": "\"https://hub-mirror.c.163.com\"\n"
         }
       ]
-    },
-    {
-      "id": "dsh-desktop-appimage",
-      "owner": "lfour",
-      "kind": "appimage-pin",
-      "upstream": "anywhere-labs/dsh-desktop GitHub NEXT release x86_64 AppImage",
-      "update_mode": "bump version and hash in overlays/dsh-desktop-appimage.nix, review the repack anchors, then rebuild",
-      "current": {
-        "summary": "Electron AppImage repacked with build checks for sharp WASM and landlock-run"
-      },
-      "signature": "SHA-256 pinned in Nix; the upstream release has no publisher signature checked by this repository",
-      "fallback": "restore the previous version and hash in the overlay and switch to the recorded generation",
-      "max_patch_delay_days": 30,
-      "review_command": "nixos-rebuild build --flake .#lfour; verify the sharp WASM and landlock-run checks",
-      "pins": [
-        {
-          "file": "overlays/dsh-desktop-appimage.nix",
-          "pattern": "url = \"https://github.com/anywhere-labs/dsh-desktop/releases/download/v${version}-next/DSH-NEXT-${version}-next-x86_64.AppImage\";\n"
-        }
-      ],
-      "nix_release": {
-        "file": "overlays/dsh-desktop-appimage.nix",
-        "hash_count": 1
-      }
-    },
-    {
-      "id": "dsh-desktop-plugins",
-      "owner": "lfour",
-      "kind": "plugin",
-      "upstream": "DSH desktop plugins recorded in ~/.dsh/profiles/desktop/package.json",
-      "update_mode": "plugin manager or dshmarket inside the desktop profile; plugin installation and update stay outside Nix",
-      "current": {
-        "summary": "27 plugin specs in ~/.dsh/profiles/desktop/package.json, including npm ranges, GitHub refs and one local link; runtime manifest is not Nix-managed"
-      },
-      "signature": "npm registry integrity and DSH plugin review; this repository does not pin or sign the runtime profile manifest",
-      "fallback": "restore package.json and pnpm-lock from the profile backup and reinstall; the NixOS generation is unaffected",
-      "max_patch_delay_days": 14,
-      "review_command": "jq -S '.dependencies' ~/.dsh/profiles/desktop/package.json",
-      "pins": []
-    },
-    {
-      "id": "dsh-web-plugins",
-      "owner": "lfour",
-      "kind": "plugin",
-      "upstream": "DSH web plugins recorded in ~/.dsh/profiles/web/package.json",
-      "update_mode": "plugin manager inside the web profile; plugin installation and update stay outside Nix",
-      "current": {
-        "summary": "17 plugin specs in ~/.dsh/profiles/web/package.json, mostly semver ranges; runtime manifest is not Nix-managed"
-      },
-      "signature": "npm registry integrity and DSH plugin review; this repository does not pin or sign the runtime profile manifest",
-      "fallback": "restore package.json and pnpm-lock from the profile backup and reinstall; the NixOS generation is unaffected",
-      "max_patch_delay_days": 14,
-      "review_command": "jq -S '.dependencies' ~/.dsh/profiles/web/package.json",
-      "pins": []
     },
     {
       "id": "noctalia-plugins",

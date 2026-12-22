@@ -37,6 +37,6 @@ Verify the target is absent from its original path and report which targets were
 
 ## Permission errors
 
-Pause the failed operation and check file permissions, mount settings, file attributes, and the active client's sandbox. See [Local deletion protections](references/local-protection.md) for this machine's writable paths, restricted directories, and immutable files.
+Pause the failed operation and check file permissions, mount settings, file attributes, and the active client's sandbox. See [Local deletion protections](references/local-protection.md) for this machine's immutable files, trash behavior, and diagnostics.
 
 Once the cause is known, continue within the existing authorization and the client's permission mechanism. Clearing immutable flags, changing mounts, or extending sandbox access requires the corresponding authorization. If ownership or deletion scope is unclear, keep the target and report what needs to be established.

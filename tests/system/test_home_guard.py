@@ -20,10 +20,8 @@ guard = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(guard)
 CUSTOM_HOME = "/srv/home-guard-audit"
 NIX_EXPR = """
+base:
 let
-  repo = builtins.getEnv "DSH_REPO";
-  flake = builtins.getFlake ("path:" + repo);
-  base = flake.nixosConfigurations.lfour;
   custom = (base.extendModules {
     modules = [ ({ lib, ... }: { my.homeGuard.home = lib.mkForce "%s"; }) ];
   }).config;
@@ -182,15 +180,9 @@ def check(condition, message):
 
 
 def eval_config():
-    env = os.environ.copy()
-    cache = REPO / ".nix-cache" / "xdg"
-    cache.mkdir(parents=True, exist_ok=True)
-    env["XDG_CACHE_HOME"] = str(cache)
-    env["DSH_REPO"] = str(REPO)
     proc = subprocess.run(
-        ["nix", "eval", "--json", "--impure", "--expr", NIX_EXPR],
+        ["nix", "eval", "--json", ".#nixosConfigurations.lfour", "--apply", NIX_EXPR],
         cwd=REPO,
-        env=env,
         text=True,
         capture_output=True,
     )
