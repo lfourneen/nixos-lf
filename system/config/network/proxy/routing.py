@@ -105,7 +105,8 @@ def selection(settings):
     # record still carries the epoch for explicit recovery if an old artifact
     # was garbage collected or the symlink update was interrupted.
     target = policy_key(record)
-    stale = (not active.is_symlink() or active.readlink() != Path(settings['artifacts'][target])
+    stale = (record.get('isolation_backend') != settings.get('isolation_backend')
+             or not active.is_symlink() or active.readlink() != Path(settings['artifacts'][target])
              or record['routing_policy_digest'] != sha(Path(settings['policies'][target]).read_bytes()))
     return record, stale
 
@@ -123,6 +124,10 @@ def activate(settings, target):
     temporary.unlink(missing_ok=True)
     temporary.symlink_to(settings['artifacts'][target])
     temporary.replace(state / 'routing-active')
+
+
+def deployment(settings):
+    return {key: settings[key] for key in ('isolation_backend',) if key in settings}
 
 
 def initialize(settings, mode=None):
@@ -149,6 +154,7 @@ def initialize(settings, mode=None):
     activate(settings, 'rules')
     atomic(state / 'routing.json', dict(schema=1, boot_id=(state / 'boot-id').read_text().strip(),
         routing_requested='rules', routing_applied=None, routing_epoch=epoch,
+        **deployment(settings),
         routing_policy_digest=sha(Path(settings['policies']['rules']).read_bytes()),
         routing_phase='inactive' if mode == 'direct' else 'verifying',
         egress_requested=None, egress_epoch=egress_epoch))
@@ -248,7 +254,7 @@ def begin(settings, target, egress_id=None, prepared=None):
         if (state / 'intent').read_text().strip() != 'proxy':
             raise ValueError('proxy intent required')
         stage.clear_refresh(state, settings['runtime'], keep_health_pin=True, discard_commit=True)
-        record = dict(current, routing_requested=target, routing_epoch=current['routing_epoch'] + 1,
+        record = dict(current, **deployment(settings), routing_requested=target, routing_epoch=current['routing_epoch'] + 1,
             egress_requested=None if stale else egress_id or current['egress_requested'],
             egress_epoch=current['egress_epoch'] + int(stale or target == 'proxy-only'),
             routing_policy_digest=sha(Path(settings['policies'][key]).read_bytes()), routing_phase='preparing')
@@ -317,7 +323,8 @@ def recover(settings):
         record, stale = selection(settings)
         target = policy_key(record)
         if stale:
-            if record['routing_policy_digest'] != sha(Path(settings['policies'][target]).read_bytes()):
+            if (record.get('isolation_backend') != settings.get('isolation_backend')
+                    or record['routing_policy_digest'] != sha(Path(settings['policies'][target]).read_bytes())):
                 raise StalePolicy('routing policy changed; run mihomo-routing rules to recover')
             activate(settings, target)
         if record['routing_phase'] == 'preparing':
@@ -337,6 +344,7 @@ def applied(settings):
             or record.get('chain') and not authorization.chain_proof(record, proof)
             or not authorization.full_routing_proof(proof, record['routing_requested'], settings.get('ip_tunnel'))
             or proof.get('boot_id') != record['boot_id']
+            or proof.get('isolation_backend') != record.get('isolation_backend')
             or any(proof.get(key) != record[key] for key in ('routing_epoch', 'routing_policy_digest'))
             or record['routing_requested'] == 'proxy-only' and any(proof.get(key) != record.get(key)
                 for key in ('egress_requested', 'egress_epoch'))
@@ -697,7 +705,7 @@ def view(settings):
     except (OSError, ValueError, KeyError, TypeError):
         return dict(routing_schema=1, routing_requested='unknown', routing_applied='unknown',
                     routing_epoch=None, routing_policy_digest=None, routing_phase='unknown')
-    return {key: record[key] for key in (*FIELDS, 'chain', 'identity_preference', 'single_egress')
+    return {key: record[key] for key in (*FIELDS, 'isolation_backend', 'chain', 'identity_preference', 'single_egress')
             if key in record} | {'routing_schema': 1}
 
 

@@ -181,8 +181,7 @@ def uplink_peers(uid, deadline):
     return {str(family): sorted(addresses) for family, addresses in peers.items()}
 
 
-def observe(settings):
-    listeners, tun = module('listeners', settings), module('tun', settings)
+def kernel_operations(settings, listeners, tun):
 
     def listener_snapshot(deadline):
         sockets = listeners.snapshot(settings['ss'], {'tcp', 'udp'}, deadline=deadline)
@@ -213,6 +212,28 @@ def observe(settings):
                     selected.append(line)
         return {'table': header + ''.join(selected)}
 
+    def peers(deadline):
+        return {'peers': uplink_peers(settings['coreUid'], deadline)}
+
+    return listener_snapshot, tun_snapshot, strict_snapshot, peers
+
+
+def observe(settings):
+    listeners, tun = module('listeners', settings), module('tun', settings)
+    if settings.get('microvmEnabled'):
+        remote = module('microvmNetwork', settings)
+        def relay(operation):
+            def invoke(deadline):
+                try:
+                    return remote.observe(settings, operation, deadline)
+                except remote.Mismatch as error:
+                    raise ObservationMismatch(str(error)) from error
+            return invoke
+        listener_snapshot, tun_snapshot, strict_snapshot, peers = map(
+            relay, ('listeners', 'tun', 'strict-tcp4', 'uplink-peers'))
+    else:
+        listener_snapshot, tun_snapshot, strict_snapshot, peers = kernel_operations(settings, listeners, tun)
+
     trusted_uids = {0, settings['relayUid']}
     relay_gid = grp.getgrnam('gost').gr_gid
     listener_operations = {b'listeners\n': listener_snapshot}
@@ -222,7 +243,7 @@ def observe(settings):
         (settings['observer'], 0o666, 4, 2, {0, settings['desktopUid']}, listener_operations),
         (settings['supervisorObserver'], 0o660, 8, 3, trusted_uids,
          {**listener_operations, b'tun\n': tun_snapshot,
-          b'uplink-peers\n': lambda deadline: {'peers': uplink_peers(settings['coreUid'], deadline)}}),
+          b'uplink-peers\n': peers}),
         (settings['strictObserver'], 0o660, 16, 2, trusted_uids, {b'strict-tcp4\n': strict_snapshot}),
     ]
     failures = Queue()
@@ -499,15 +520,12 @@ def teardown(s):
                 or link[0].get('address', '').lower() != s['hostMac'].lower()):
             raise ValueError('refusing to remove a foreign or legacy core interface')
     routes(s, False)
+    # Delete the verified veth while the namespace still pins its peer.
+    # Releasing the last netns reference first races kernel peer teardown.
+    if present:
+        run(s, 'ip', 'link', 'delete', device)
     if ns_path.exists():
         run(s, 'ip', 'netns', 'delete', namespace)
-    if Path('/sys/class/net', device).exists():
-        try:
-            run(s, 'ip', 'link', 'delete', device)
-        except subprocess.CalledProcessError:
-            # Releasing the last namespace reference removes the peer too.
-            if Path('/sys/class/net', device).exists():
-                raise
     owner.unlink()
 
 
@@ -554,6 +572,10 @@ def setup(s, policy):
     run(s, 'ip', '-n', namespace, 'link', 'set', 'lo', 'up')
     for family, gateway in [(4, s['host4'])] + ([(6, s['host6'])] if s['ipv6'] else []):
         run(s, 'ip', '-n', namespace, f'-{family}', 'route', 'add', 'default', 'via', gateway)
+    if s.get('microvmEnabled'):
+        module('microvmNetwork', s).setup(s)
+        routes(s, False)
+        return
     run(s, 'ip', 'netns', 'exec', namespace, s['nft'], '-f', policy)
     if s['guests']:
         run(s, 'ip', '-n', namespace, 'rule', 'add', 'pref', '100', 'fwmark', '0x233', 'lookup', '100')

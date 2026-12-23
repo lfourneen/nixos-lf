@@ -110,6 +110,7 @@
         "proxy-routing",
         "proxy-routing-vm",
         "proxy-chain-vm",
+        "proxy-microvm-vm",
         "proxy-single-egress-vm",
         "proxy-ip-tunnel-vm"
       ],
@@ -221,17 +222,22 @@
         "proxy-routing",
         "proxy-routing-vm",
         "proxy-chain-vm",
+        "proxy-microvm-vm",
         "proxy-single-egress-vm"
       ],
       "entrypoints": [
         "system/programs/mihomo/service/runtime.nix",
         "system/programs/mihomo/service/mihomo-stage.py",
+        "system/config/network/proxy/microvm/image.nix",
+        "system/config/network/proxy/microvm/launch.py",
+        "system/config/network/proxy/microvm/guest.py",
+        "system/config/network/proxy/microvm/network.py",
         "system/config/network/proxy/routing.nix",
         "system/config/network/proxy/routing.py"
       ],
       "invariants": [
-        "Only the packaged Mihomo executable may open the managed controller and data-plane listeners.",
-        "Snapshot authorization is single-use and boot-scoped. The core retains its fixed UID, private namespace, and network capabilities.",
+        "Only packaged Mihomo handles controller requests and proxy traffic. The MicroVM host relay authenticates local peers and preserves the controller privilege boundary.",
+        "Snapshot authorization is single-use and boot-scoped. Each backend keeps the fixed core UID and private network namespace. Host VMMs have no network capabilities and never fall back to netns.",
         "Routing and source transactions withdraw authorization before core replacement and verify new health before reopening B.",
         "The desktop controller stays socket-scoped and cannot alter core configuration or network policy."
       ]

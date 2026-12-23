@@ -6,6 +6,7 @@ let
   topology = p.coreTopology;
 
   settings = pkgs.writeText "mihomo-network.json" (builtins.toJSON (topology // {
+    inherit (p) microvmEnabled;
     interface = p.tunDev;
     table = p.routeTable;
     rule = p.tunRouting.iproute2-rule-index;
@@ -64,7 +65,25 @@ let
     listenersModule = ./listeners.py;
     rpdbModule = ./rpdb.py;
     tunModule = ./tun.py;
+  } // lib.optionalAttrs p.microvmEnabled {
+    tc = "${pkgs.iproute2}/bin/tc";
+    microvmNetworkModule = "${./microvm}/network.py";
+    splitUid = if p.privateSplitDns != { } then m.uids.dnsmasq else null;
   }));
+
+  vm = import ./microvm/image.nix {
+    inherit pkgs;
+    core = p.managedCore;
+    unbound = config.services.unbound.package;
+  };
+  vmSettings = pkgs.writeText "mihomo-microvm.json" (builtins.toJSON (vm // {
+    network = settings;
+    firewall = "${policy}/namespace.nft";
+    validators = p.microvmValidators;
+  }));
+  launcher = pkgs.writeShellScript "mihomo-microvm" ''
+    exec ${pkgs.python3}/bin/python3 -I ${./microvm}/launch.py ${vmSettings} "$@"
+  '';
 
   policy = pkgs.runCommand "mihomo-network-policy" { nativeBuildInputs = [ pkgs.python3 ]; } ''
     python3 ${./core_network.py} ${settings} render "$out"
@@ -80,12 +99,24 @@ in
   imports = [ ../dns/core-validator.nix ];
 
   options.my.proxy = {
+    microvmValidators = lib.mkOption {
+      type = lib.types.attrsOf lib.types.path;
+      internal = true;
+      default = p.coreValidatorConfigs;
+    };
+    microvmLauncher = lib.mkOption { type = lib.types.path; internal = true; };
+    microvmExecutable = lib.mkOption { type = lib.types.str; internal = true; };
+    coreNetworkSettings = lib.mkOption { type = lib.types.path; internal = true; };
     coreNetworkPolicy = lib.mkOption { type = lib.types.path; internal = true; };
     coreNetworkCommand = lib.mkOption { type = lib.types.path; internal = true; };
   };
 
   config = {
+    my.proxy.microvmLauncher = launcher;
+    my.proxy.microvmExecutable = vm.qemu;
+    my.proxy.coreNetworkSettings = settings;
     my.proxy.coreNetworkPolicy = policy;
+    boot.kernelModules = lib.optionals p.microvmEnabled [ "tun" "sch_ingress" "cls_matchall" "act_mirred" ];
     my.proxy.coreNetworkCommand = command;
     users.groups.mihomo-loopback = lib.mkIf p.coreNetns { };
     users.users.mihomo-loopback = lib.mkIf p.coreNetns {
@@ -167,7 +198,7 @@ in
         NoNewPrivileges = true;
         CapabilityBoundingSet = "";
         RestrictNamespaces = true;
-        RestrictAddressFamilies = [ "AF_UNIX" "AF_NETLINK" ];
+        RestrictAddressFamilies = [ "AF_UNIX" "AF_NETLINK" ] ++ lib.optional p.microvmEnabled "AF_INET";
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;
@@ -223,8 +254,8 @@ in
         Group = "mihomo-core";
         NoNewPrivileges = true;
         # Transparent UDP metadata and replies are confined to this netns.
-        CapabilityBoundingSet = "CAP_NET_ADMIN";
-        AmbientCapabilities = [ "CAP_NET_ADMIN" ];
+        CapabilityBoundingSet = if p.microvmEnabled then "" else "CAP_NET_ADMIN";
+        AmbientCapabilities = lib.optional (!p.microvmEnabled) "CAP_NET_ADMIN";
         RestrictNamespaces = true;
         RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" ];
         ProtectSystem = "strict";

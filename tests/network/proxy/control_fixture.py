@@ -66,7 +66,14 @@ def check():
     pid = service_pid('mihomo.service')
     members = Path('/sys/fs/cgroup/system.slice/mihomo.service/cgroup.procs').read_text().split()
     assert str(pid) in members, members
-    assert Path(f'/proc/{pid}/exe').resolve().name == 'mihomo'
+    vm = Path('/etc/netsec-microvm').exists()
+    if vm:
+        vmm, = [other for other in members if other != str(pid)]
+        assert 'qemu-system-x86_64' in Path(f'/proc/{vmm}/exe').resolve().name
+        assert b'microvm,accel=kvm' in Path(f'/proc/{vmm}/cmdline').read_bytes()
+        assert 'CapEff:\t0000000000000000' in Path(f'/proc/{vmm}/status').read_text()
+    else:
+        assert Path(f'/proc/{pid}/exe').resolve().name == 'mihomo'
     namespace = Path('/run/netns/lf-mihomo-core').stat().st_ino
     assert Path(f'/proc/{pid}/ns/net').stat().st_ino == namespace
     assert namespace != Path('/proc/1/ns/net').stat().st_ino
@@ -75,7 +82,7 @@ def check():
     status = dict(line.split(':', 1) for line in Path(f'/proc/{pid}/status').read_text().splitlines() if ':' in line)
     assert set(status['Uid'].split()) == {str(core_uid)}, status['Uid']
     for cap in ('CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb'):
-        assert status[cap].strip() == '0000000000003000', (cap, status[cap])
+        assert status[cap].strip() == ('0000000000000000' if vm else '0000000000003000'), (cap, status[cap])
     for option in ('+tcp', '+notcp'):
         result = subprocess.check_output(['dig', '+short', '+time=2', '+tries=1', option,
                                           '@127.0.0.1', '-p', '1053', 'tun.fixture.example', 'A'], text=True)
@@ -151,9 +158,11 @@ def gui_controls():
     routing = Path('/run/proxy-mode/routing.json')
     fixed = routing.exists() and json.loads(routing.read_text()).get('routing_requested') == 'proxy-only'
     assert request(sock, 'PUT', '/proxies/' + quote(name, safe=''), {'name': group['now']})[0] == (403 if fixed else 204)
-    assert request(sock, 'DELETE', '/connections/lf-nonexistent-test-connection')[0] == 204
-    assert request(sock, 'GET', '/connections')[0] == 200
-    print('Desktop controller keeps core policy intact and exposes selector and connection APIs', flush=True)
+    for api in ('/connections', '/connections/lf-nonexistent-test-connection'):
+        assert request(sock, 'DELETE', api)[0] == 403
+    for api in ('/connections', '/logs', '/traffic', '/debug/pprof/'):
+        assert request(sock, 'GET', api)[0] == 403
+    print('Desktop controller preserves selection and protects core settings and connection data', flush=True)
 
 def refuse():
     state = Path('/run/proxy-mode')

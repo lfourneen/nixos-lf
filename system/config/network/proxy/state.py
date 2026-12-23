@@ -438,6 +438,10 @@ def routing_view(root=Path('/run'), policy=None, boot_id=None):
     except (OSError, ValueError, AttributeError):
         return result
     keys = ('routing_requested', 'routing_applied', 'routing_epoch', 'routing_policy_digest', 'routing_phase')
+    if 'isolation_backend' in value:
+        if value['isolation_backend'] not in ('microvm', 'netns'):
+            return result
+        keys += ('isolation_backend',)
     if 'egress_epoch' in value:
         if (type(value['egress_epoch']) is not int or value['egress_epoch'] < 0
                 or value.get('egress_requested') is not None and not re.fullmatch('[a-f0-9]{64}', str(value['egress_requested']))):
@@ -595,6 +599,7 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
     if routing and target == 'proxy':
         lease_active = lease_active and all(authorization.get(key) == routing[key]
             for key in ('routing_epoch', 'routing_policy_digest'))
+        lease_active = lease_active and authorization.get('isolation_backend') == routing.get('isolation_backend')
         if routing.get('chain'):
             lease_active = (lease_active and authorization.get('chain') == routing['chain']
                             and current_entry(authorization.get('entry_stamp')))
@@ -683,6 +688,7 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
     if source.get('boot_id') == boot_id and source.get('provenance') == 'controlled-fetch':
         health_current = health_current and health.get('digest') == source.get('snapshot')
     if routing:
+        health_current = health_current and health.get('isolation_backend') == routing.get('isolation_backend')
         health_current = health_current and routing['routing_consistent'] and all(health.get(key) == routing[key]
             for key in ('routing_epoch', 'routing_policy_digest'))
         if routing.get('routing_requested') == 'proxy-only' and 'egress_epoch' in routing:

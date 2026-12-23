@@ -235,8 +235,8 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual((self.state / 'authorization.json').read_bytes(), record)
         self.assertEqual(len(self.transactions), 1)
 
-    def test_routing_epoch_and_policy_digest_cannot_reuse_an_old_full_proof(self):
-        binding = dict(routing_requested='proxy-only', routing_applied='proxy-only',
+    def test_routing_epoch_backend_and_policy_digest_cannot_reuse_an_old_full_proof(self):
+        binding = dict(isolation_backend='microvm', routing_requested='proxy-only', routing_applied='proxy-only',
                        routing_phase='ready', routing_epoch=4, routing_policy_digest='a' * 64,
                        egress_requested='c' * 64, egress_epoch=2)
         self.write('state.json', dict(mode='proxy', policy_version=8, **binding))
@@ -244,7 +244,7 @@ class AuthorizationTests(unittest.TestCase):
         proof = dict(self.proof, **binding, scope={'requests': ['mixed-tcp', 'fake-ip-tcp', 'real-address-dns']},
                      **dict.fromkeys(('data_plane_ok', 'route_ok', 'dns_ok', 'tun_ok', 'config_ok', 'listener_ok', 'real_dns_ok'), True))
         self.write('health.json', proof)
-        for change in (dict(routing_epoch=3), dict(routing_policy_digest='b' * 64),
+        for change in (dict(routing_epoch=3), dict(isolation_backend='netns'), dict(routing_policy_digest='b' * 64),
                        dict(egress_requested='d' * 64), dict(egress_epoch=1)):
             self.write('health.json', proof | change)
             with self.assertRaises(ValueError):
@@ -253,6 +253,7 @@ class AuthorizationTests(unittest.TestCase):
         self.write('health.json', proof)
         self.grant()
         lease = json.loads((self.state / 'authorization.json').read_text())
+        self.assertEqual(lease['isolation_backend'], 'microvm')
         self.assertEqual(lease['routing_epoch'], 4)
         self.assertEqual(lease['routing_policy_digest'], 'a' * 64)
 

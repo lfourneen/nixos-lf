@@ -43,7 +43,7 @@ mihomo-source use SOURCE_ID
 mihomo-source refresh
 ```
 
-导入或撤销来源需要系统授权，终端输入 URL 时会关闭回显；至于切换和刷新已登记来源，命令行和 WebUI 走的是同一套校验。在 **A** 下选来源是替下次启动做准备；在 **B** 下候选过审后就按当前路由策略直接应用；在 **C** 下则先选好来源再显式恢复——校验跑完前，请求的来源和当前活动来源可能会暂时不同。
+导入、修改、切换和撤销来源都需要系统授权。终端输入 URL 时会关闭回显。刷新当前订阅无需再次授权。终端与 WebUI 共用同一套校验。**A** 下选来源是为下次启动做准备。**B** 下候选过审后按当前路由策略应用。**C** 下先选择来源再显式恢复。验证完成前，请求的来源和当前活动来源可能暂时不同。
 
 如果新候选没改变转发行为且当前快照依然有效、健康，现有连接会继续保持；真有配置变动时会先切到 **C** 再重启核心并重跑健康证明。候选失败的话会留住兼容且仍获授权的回退快照，或者继续阻断流量。
 
@@ -77,7 +77,7 @@ mihomo-off
 
 从 **A** 出发时，先跑 `mihomo-on` 授权启动代理，再用 `mihomo-node list --fixed` 查好出口 ID 切到 `proxy-only`（如果列表开着期间来源或路由变了，记得刷新后再选）。要从单跳固定出口切回分流，在「路由与节点」页选「规则路由」并应用，也可以在终端运行 `mihomo-routing rules`。
 
-固定出口列表只收当前选中订阅里过审且能从 catch-all 到达的节点，所以要换别的订阅得先去“订阅”页切过去并等它通过验证。换固定出口会先撤销当前 **B** 授权并重等健康证明；切回 `rules` 或 `mihomo-off` 回到 **A** 都可能重新放开直连，因此需要系统授权。
+固定出口列表只显示当前订阅中已通过审核、可从兜底规则到达的节点。使用其他订阅前，先在订阅页切换来源并等待验证。切换路由模式、开关双跳、改变身份出口跟随设置和执行 `mihomo-off` 都要系统授权。保持这些设置不变时，换节点和调整备用列表无需管理员确认。换固定出口会先撤销当前 **B** 授权，再等待新的健康检查通过。
 
 终端里常用的几个诊断命令各有侧重：`proxy-status --json` 看模式、DNS、就绪状态、探针失败层、应用健康和订阅结果，`proxy-inspect` 查服务和监听身份，`proxy-policy` 看已生效策略，`proxy-application-check` 在健康 **B** 下按需验证桌面 DNS、HTTPS 和严格中继，root 还能跑 `proxy-control preflight` 只读检查来源是否就绪。
 
@@ -206,7 +206,7 @@ Restart/reload 原子重装所属静态策略和安全模式（代理意图先�
 
 ## 核心命名空间恢复
 
-宿主的 `Mihomo` 接口是受管 `veth`，看实际核心 TUN 和 `auto-redirect` 表用 `sudo ip -n lf-mihomo-core link` 和 `sudo ip netns exec lf-mihomo-core nft list table inet mihomo`，完整就绪看 `proxy-control status proxy --check`（光有宿主接口不算就绪）。
+宿主的 `Mihomo` 接口是受管 `veth`。用 `proxy-status --json` 查看当前[隔离后端](proxy_CN.md#隔离后端)，用 `proxy-control status proxy --check` 核对完整就绪状态。MicroVM 下，`sudo ip -n lf-mihomo-core link` 显示 TAP，TUN 和 `auto-redirect` 表在出口虚拟机内。选择 netns 时，才可以用这条命令和 `sudo ip netns exec lf-mihomo-core nft list table inet mihomo` 直接检查 TUN 和重定向表。
 
 需要新运行实例时，`mihomo-on` 会重启核心并重建私有命名空间，保留来源授权并断开已有核心连接。监督器会修复任一地址族缺失的受管宿主规则和路由。若有外部条目冲突，日志会指出冲突位置，受影响的代理策略阻断至冲突消失。实际选路切换或休眠唤醒也会触发自动重启并重新获取授权。 [核心网络命名空间](network_CN.md#核心网络命名空间)
 

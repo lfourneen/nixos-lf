@@ -350,14 +350,41 @@ func TestLFManagedPolicyAllowsReadsAndProxySelection(t *testing.T) {
 		{http.MethodGet, "/configs", ""},
 		{http.MethodGet, "/proxies", ""},
 		{http.MethodPut, "/proxies/Node", `{"name":"Node"}`},
-		{http.MethodDelete, "/connections", ""},
-		{http.MethodDelete, "/connections/connection-id", ""},
+		{http.MethodPut, "/proxies/Tokyo%2F1", `{"name":"Node"}`},
+		{http.MethodGet, "/proxies/Tokyo%2F1/delay", ""},
+		{http.MethodGet, "/proxies/Tokyo%2F1/recovery-delay", ""},
+		{http.MethodGet, "/group/Selector/delay", ""},
+		{http.MethodGet, "/providers/proxies/Source/healthcheck", ""},
 		{http.MethodDelete, "/proxies/Automatic", ""},
 		{http.MethodGet, "/providers/rules", ""},
 	} {
 		code, called := lfPolicyRun(t, tc.method, tc.path, tc.body)
 		if code != http.StatusOK || !called {
 			t.Fatalf("%s %s: code=%d called=%v, want allowed", tc.method, tc.path, code, called)
+		}
+	}
+}
+
+func TestLFManagedPolicyReservesActivityAndConnectionControl(t *testing.T) {
+	for _, tc := range []struct{ method, path string }{
+		{"GET", "/connections?interval=1000"}, {"HEAD", "/connections/"},
+		{"GET", "/logs?level=debug"}, {"GET", "/traffic"}, {"GET", "/debug/pprof/"},
+		{"GET", "/new-endpoint"}, {"GET", "/%63onnections"},
+		{"DELETE", "/connections"}, {"DELETE", "/connections/id"},
+		{"PUT", "/proxies/lf-remote/selection"}, {"GET", "/proxies/lf-remote/selection"},
+	} {
+		req, err := http.NewRequest(tc.method, tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Forwarded-For", "127.0.0.1")
+		req.Header.Set("Upgrade", "websocket")
+		if code, _, _ := lfPolicyDisposition(req); code != http.StatusForbidden {
+			t.Fatalf("desktop %s %s got %d", tc.method, tc.path, code)
+		}
+		admin := req.WithContext(context.WithValue(req.Context(), lfControllerRoot{}, true))
+		if code, _, _ := lfPolicyDisposition(admin); code != 0 {
+			t.Fatalf("private %s %s got %d", tc.method, tc.path, code)
 		}
 	}
 }

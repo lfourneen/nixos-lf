@@ -48,7 +48,7 @@ class RegistryTests(unittest.TestCase):
 
         with patch.object(c, 'run_control') as run:
             c.dispatch({}, {'action': 'proxy.routing', 'mode': 'proxy-only', 'egress': egress}, approve)
-            run.assert_called_once_with({}, 'desktop-fixed', egress)
+            run.assert_called_once_with({}, 'desktop-fixed', egress, route_approval=approve)
             run.reset_mock()
             c.dispatch({}, {'action': 'proxy.routing', 'mode': 'rules'}, approve)
             self.assertEqual(run.call_args.args, ({}, 'routing', 'rules'))
@@ -61,6 +61,43 @@ class RegistryTests(unittest.TestCase):
             with self.assertRaisesRegex(c.Refused, 'invalid-request'):
                 c.dispatch({}, {'action': 'egress.use', 'id': '--root'}, approve)
             run.assert_not_called()
+
+    def test_route_changes_recheck_approval_once_and_preserve_bound_arguments(self):
+        fixed = dict(action='proxy.routing', mode='proxy-only', egress='a' * 64, binding='b' * 64)
+        chain = dict(action='proxy.routing', mode='rules', chain='on', binding='b' * 64,
+                     entry='a' * 64, exit='c' * 64)
+        for request, authority in ((fixed, 'change-route'), (chain, 'allow-rules'),
+                                   (dict(chain, mode='proxy-only'), 'change-route')):
+            approvals = []
+            def approve(action):
+                approvals.append(action)
+                return lambda: {'LF_DESKTOP_AUTH_UID': '1000', 'LF_DESKTOP_AUTH_SESSION': '3'}
+            # Same route, only nodes change.
+            settings = {'control': 'proxy-control'}
+            ok = subprocess.CompletedProcess([], 0)
+            auth = subprocess.CompletedProcess([], 78)
+            with patch.object(c.subprocess, 'run', return_value=ok) as run:
+                c.dispatch(settings, request, approve)
+                self.assertEqual(approvals, [])
+                run.assert_called_once()
+            with patch.object(c.subprocess, 'run', side_effect=[auth, ok]) as run:
+                c.dispatch(settings, request, approve)
+                self.assertEqual(approvals, [authority])
+                first, second = run.call_args_list
+                self.assertEqual(first.args, second.args)
+                self.assertEqual(second.kwargs['env']['LF_DESKTOP_AUTH_SESSION'], '3')
+                self.assertEqual(second.kwargs['env'].get('LF_CHAIN_REQUEST'),
+                                 (first.kwargs['env'] or {}).get('LF_CHAIN_REQUEST'))
+            with patch.object(c.subprocess, 'run', return_value=auth) as run:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    c.dispatch(settings, request, approve)
+                self.assertEqual(run.call_count, 2)
+            with patch.object(c.subprocess, 'run', return_value=auth) as run:
+                def cancelled(_):
+                    raise c.Refused('authorization-cancelled')
+                with self.assertRaisesRegex(c.Refused, 'authorization-cancelled'):
+                    c.dispatch(settings, request, cancelled)
+                run.assert_called_once()
 
     def test_desktop_proxy_on_uses_the_administrator_action(self):
         def approve(action):
@@ -195,6 +232,33 @@ class RegistryTests(unittest.TestCase):
         result.broker = b
         result.settings = {'worker': worker}
         return result
+
+    def test_source_selection_rechecks_revision_and_user_before_mutation(self):
+        self.register('one')
+        previous = self.register('two')
+        control = self.control()
+        control.manual = SimpleNamespace(network_mode=lambda *_: ('direct', 'direct', None))
+        control.stage_settings, control.stage = {}, None
+        request = dict(action='source.use', id='two')
+
+        def changed(action):
+            self.assertEqual(action, 'select-source')
+            with (self.root / 'source.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.register('two', b.digest(previous), '-changed')
+            return lambda: self.fail('changed subscription must be refused')
+        with self.assertRaisesRegex(c.Refused, 'source-changed'):
+            control.use(request, changed)
+
+        def cancel():
+            raise c.Refused('authorization-cancelled')
+        with self.assertRaisesRegex(c.Refused, 'authorization-cancelled'):
+            control.use(request, lambda _: cancel)
+        self.assertEqual(b.selected(self.root).name, 'one')
+        with patch.object(control, 'queue_refresh', return_value=False), patch.object(
+                b, 'refresh_context', return_value=(refresh_tool, stage_tool, dict(state=str(self.root)))):
+            control.use(request, lambda _: lambda: {})
+        self.assertEqual(b.selected(self.root).name, 'two')
 
     def test_import_checks_revision_and_local_approval(self):
         previous = self.register('one')

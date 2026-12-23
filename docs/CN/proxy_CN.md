@@ -4,7 +4,7 @@
 
 ## 受控订阅来源
 
-本机启用了 `controlledSources=true`、固定来源信任和阻断式内容审计。平时可以直接在本机 WebUI 或用 `mihomo-source` 切换已经登记的来源；如果是新增或修改来源，则需要先过管理员授权，再由系统 broker 提交登记。
+本机启用了 `controlledSources=true`、固定来源信任和阻断式内容审计。可以通过本机 WebUI 或 `mihomo-source` 管理订阅。新增、修改、切换和撤销订阅都需要管理员授权，刷新当前订阅沿用现有授权。
 
 实际下载 HTTPS 订阅和已登记 provider 的是一个无特权 worker，它会校验证书并固定公网地址；渲染器把 provider 展开成内联节点，并套上 Nix 里声明的监听、DNS、TUN 和 geodata。每个来源的 ID 唯一，来源定义和通过验证的快照都保存在 root 私有的本机目录里，具体操作流程见[来源登记](operations_CN.md#来源登记)。
 
@@ -75,13 +75,13 @@ mixed HTTP 失败时，即使有缓存应答，系统也会在时间允许时复
 
 状态面板会把 `controlled-fetch`、`legacy-unverified` 或未知来源与模式、路由、可用性分开展示，并列出最近刷新结果、审计分类与计数，以及上次自动批准涉及的去重节点数和时间。HTTPS 证书校验只认证下载连接本身，由于没有接入发布者签名验证器，订阅内容的发布者签名是不校验的——自动内容检查只能拦下可判定的风险，没法确认轮换是谁发起的、也不能认证发布者身份（单看域名差异分不出运营方正常轮换还是恶意替换）。TLS 保护认证后的内容，而 ECH 和独立 profile 藏不住账号、目标 IP 或时间特征，运营方也依然可以记录或串通。
 
-`mihomo.service` 把核心日志写进系统 journal（核心日志和连接元数据里可能带有目标域名和代理链），WebUI 则只展示脱敏后的健康和路由摘要。
+启动和故障切换记录可在 `mihomo`、`mihomo-entry`、`proxy-mode` 和 `mihomo-chain-watch` 的 journal 中查看。MicroVM 的客体进程输出不写入宿主日志。netns 下的核心日志可能带有目标域名和代理链。WebUI 展示脱敏后的健康和路由摘要。
 
 ## 组件与身份
 
 | 组件 | 身份与权限 |
 |---|---|
-| `mihomo.service` | 在固定私有网络命名空间完成快照准备，以固定核心 UID 和 `CAP_NET_ADMIN`、`CAP_NET_RAW` 运行 Mihomo |
+| `mihomo.service` | 在私有网络命名空间准备快照。核心 UID 的 `CAP_NET_ADMIN` 和 `CAP_NET_RAW` 位于出口虚拟机内，选择 netns 时位于宿主私有网络命名空间内 |
 | `mihomo-validate` | 无网络 capability 的候选解析身份 |
 | 桌面控制口转发器 | 使用桌面 UID，转发受保护 Unix socket |
 | 来源 broker 和下载 worker | 系统 broker 核验请求身份，受限 worker 验证并下载来源 |
@@ -132,14 +132,14 @@ Nix 负责声明监听、mark、DNS、TUN 和目标守卫，由受管核心在�
 
 | 控制操作 | 受管行为 |
 |---|---|
-| `GET` / `HEAD` / `OPTIONS` | 可读取；会发起网络流量的桌面 DNS 查询和测速需要 **B** 授权 |
-| `PUT` / `DELETE /proxies/<name>` | `rules` 中选择或释放代理选择；运行时 `proxy-only` 返回 `403`，出口由 root 控制 |
-| `DELETE /connections` 或 `/connections/<id>` | 关闭连接 |
+| `GET` / `HEAD` / `OPTIONS` | 桌面可查版本、配置、规则、节点、分组和提供方。常规 DNS 查询和测延迟需要 **B** 授权 |
+| `PUT` / `DELETE /proxies/<name>` | 单跳 `rules` 可选点或释放选择。固定出口与双跳通过系统服务换节点，直接写控制器返回 `403` |
+| 连接列表、关闭连接、日志、实时流量和调试接口 | 桌面请求返回 `403`。系统健康检查可通过私有接口读取连接和日志 |
 | `PATCH /configs` | 空补丁、`mode` 或 `tun` 返回 `204` 且不应用；含其它字段返回 `403` |
 | `PUT /configs` | 返回 `204` 但不应用（桌面配置重载路径不能替换系统渲染配置） |
 | 其它写操作 | 默认拒绝 |
 
-禁用规则、provider/geodata/storage 更新、重启和升级 API 全部拒绝。核心模式固定为 `rule`，两个控制器 socket 共用同一套写入策略（直接 Unix socket 靠对端凭据认出 root 恢复探针），核心升级新增写端点时必须显式拍板权限。
+核心固定使用 `rule` 模式。桌面接口默认拒绝未列出的操作。禁用规则、更换提供方数据、修改存储、重启和升级等操作在两个控制接口上都被禁止。系统通过 Unix 套接字的对端凭据区分 root 和桌面请求。单跳和双跳使用相同的权限检查，包括经虚拟机转发的请求。
 
 桌面节点、分组和 provider 延迟测试都打向 `my.proxy.delayTestUrl` 指定的精确 HTTPS 端点（控制器把 Verge 内置回退 URL 映射到那里，单次拨号最多等 10 秒、批量调度最多 30 秒，只算 HTTP 成功响应，分组和 provider 批量请求跳过内置直连适配器）。桌面主动查 DNS 和常规延迟测试需要当前 **B** 授权，授权到期或撤回时控制器会取消在途请求（**C** 中仍可看状态并进行下述受限检查，root 经私有 Unix 入口发的恢复查询只用配置的探针域名）。受管核心使用统一延迟（能复用连接跑第二次请求时就报第二次耗时，恢复探针拿到首个成功响应就结束，新建应用连接的首包仍受冷 DNS、拨号和首次 TLS 握手影响）。本机延迟测试用 `https://www.gstatic.com/generate_204`，若同一轮监督器探测证明主站挂了而 `my.proxy.delayTestFallbackUrl` 经预期代理能通，桌面延迟测试可在该证明的 60 秒窗口内改用备用站（可用 `proxy-status` 看桌面延迟测试授权，等租约恢复后重测）。桌面延迟测试共用 64 个拨号槽位（每秒 64 次、突发 128 次，最多四个分组/provider 并行、每批最多 8 个拨号），自动延迟测试另用 10 个槽位（每秒 10 次），root 直连 Unix 控制器的健康探针有独立配额，固定出口延迟测试期间保留已选节点。
 
@@ -165,7 +165,9 @@ mihomo-routing rules
 mihomo-routing proxy-only APPROVED_NODE_ID
 ```
 
-从 **A** 出发时，需要先跑 `mihomo-on` 授权启动代理，桌面 CLI 或 WebUI 才能选固定出口；一旦处于 **B** 或保留代理意图的 **C**，显式切换固定出口不用管理员弹窗，而切回 `rules` 则始终需要系统授权。CLI 会在终端直接输出生效模式或失败原因，**B** 和 **C** 下用 `proxy-status` 可以看到路由选择、事务 epoch、观测核心模式和协议覆盖（两种子模式都会把核心设成 `mode: rule`，让 Mihomo 按渲染后的规则表执行）。
+从 **A** 出发时，先运行 `mihomo-on` 授权启动代理。切换 `rules` 和 `proxy-only`、开关双跳、切换身份出口的跟随或独立模式都需要系统授权。控制服务先核对当前路由，授权后重新检查会话和选点。路由不变时，换节点、编辑备用列表和自动接替都无需管理员确认。**B** 和保留代理意图的 **C** 下，同一桌面账号中的其他程序也能提交可用节点选择，切换可能中断现有连接。
+
+CLI 会输出生效模式或失败原因。`proxy-status` 会显示路由选择、事务代次、核心模式和协议覆盖。两种路由都会把核心设成 `mode: rule`，由 Mihomo 执行渲染后的规则表。
 
 `rules` 保留订阅分流（国内 `DIRECT`、profile `REJECT` 和受管探针规则），而运行时 `proxy-only` 会把所有受支持的应用流量——原生 TCP/UDP、显式代理、严格 Firefox 和两个 DNS 验证器传输——全部绑死到已接受来源远程兜底组里的唯一一个固定叶节点（自动测速、fallback 和规则分组选择都换不掉它，最终适配器仍拒 `DIRECT`/`COMPATIBLE`，原规则、分组和所有固定节点另行保存以便切回 `rules` 时恢复）。
 
@@ -178,6 +180,24 @@ mihomo-routing proxy-only APPROVED_NODE_ID
 未启用双跳时，`mihomo-off` 切到 **A** 并保留路由选择，供下次 `mihomo-on` 使用。已启用双跳时，`mihomo-off` 会清除双跳选择并把路由重置为 `rules`。重启会把路由选择重置为 `rules`，由 `bootMode` 决定开机进入 **A** 还是请求代理。
 
 `proxy-only` 要求当前来源修订已有本地接受快照且节点地址已固定为字面 IP，新修订得先在 `rules` 跑通健康接受再离线进严格模式。切换和严格启动都不需要直连 DNS 或拉订阅（应用和 worker DNS 都经远程加密传输拿本地验证结果，见 [DNS](dns_CN.md#b受管-mihomo-dns)），同时禁用 LAN、组播、时间同步、Tailscale 和入站服务回复，只留限定的 DHCP、NDP 和必要传输错误（见[严格出口](egress_CN.md#proxy-only-出口)）。可复用模块里 `runtimeRouting` 默认为 `false`（启用它要求受控来源、隔离 TUN、本地 DNSSEC、严格加密 DNS 和内核授权租约，且使用时保持旧构建期 `proxyOnly=false`）。
+
+### 隔离后端
+
+受管运行时路由默认使用 KVM MicroVM，需要 x86-64 宿主可用的 KVM 和 TUN。**A** 下两台虚拟机都停止。单跳只启动出口，分配 2 个 vCPU 和 768 MiB 内存。双跳再启动入口，分配 1 个 vCPU 和 512 MiB 内存。这是客体配置额度，宿主进程、探测和缓存还有额外开销。
+
+宿主负责路由策略、防火墙、外部健康检查和授权租约。每台虚拟机有独立内核和网络命名空间。出口运行 Mihomo、TUN 和本地 DNSSEC 验证器，入口只提供配置指定的 TCP 隧道。各自只收到本角色的密封配置，不挂载宿主目录。仅单跳出口使用单独的 64 MiB 缓存盘。netns 的缓存独立保留，切换部署后请核对分组选择。候选节点探测和测速的短时进程仍在宿主受限网络命名空间内运行。两条浏览器路径共用出口虚拟机。
+
+双跳只接受具备传输保护的节点。使用 AnyTLS 时，出口虚拟机与远端出口节点建立 TLS 会话，入口转发这条会话的字节流。虚拟机之间没有额外的加密隧道。入口能获知远端出口地址、流量大小和时序。出口虚拟机只接收入口对已有连接的回包，宿主管理使用另一条专用链路。宿主及其管理员属于信任边界，有权限的宿主进程可以观察或中断传输。访问网站仍应使用 HTTPS，匹配 `DIRECT` 的流量按规则直连。
+
+`proxy-status --json` 的 `isolation_backend` 和 WebUI 的路由与节点面板显示当前部署方式。单跳、双跳、选点和接替仍用原来的控制入口。虚拟机故障时不会自动切换到 netns。在 **B** 或 **C** 执行 `mihomo-off` 可恢复直连和网络门户。
+
+要使用兼容部署，在主机配置中设置这一项。
+
+```nix
+my.proxy.isolationBackend = "netns";
+```
+
+删除该设置或改成 `"microvm"` 即可切回。两个方向都先执行 `mihomo-off`，确认进入 **A** 后在仓库中运行 `sudo nixos-rebuild boot --flake .#lfour` 并重启。保留一个已验证的系统代次。重启后从 **A** 开始，路由选择重置为 `rules`。重新选择需要的路由并等健康检查通过。
 
 ### 订阅双跳
 
@@ -202,7 +222,7 @@ mihomo-routing rules --chain off
 mihomo-routing proxy-only SINGLE_ID --chain off
 ```
 
-入口服务在 `lf-mihomo-entry` 里只连接第一个节点，`lf-mihomo-core` 里的主服务通过私有 TCP 中继连接选定的出口。开启双跳后，`rules` 仍保留明确的直连和拒绝规则，兜底组沿用单跳的 `remoteOnlyCatchAll` 设置。应用该策略后，如果规则引用的组仍混合直连和代理，系统会拒绝启用双跳。两种模式都会阻断需要代理的 UDP，`proxy-only` 下应用和受管 DNS 都走双跳。两个节点可能属于同一运营方，也可能共用公网 IP。
+宿主将入口流量限制在 `lf-mihomo-entry` 内，只能连接第一个节点。`lf-mihomo-core` 中的出口路径通过私有 TCP 中继连接选定的第二个节点。开启双跳后，`rules` 仍保留明确的直连和拒绝规则，兜底组沿用单跳的 `remoteOnlyCatchAll` 设置。应用该策略后，如果规则引用的组仍混合直连和代理，系统会拒绝启用双跳。两种模式都会阻断需要代理的 UDP，`proxy-only` 下应用和受管 DNS 都走双跳。两个节点可能属于同一运营方，也可能共用公网 IP。
 
 Firefox Identity 默认跟随系统链，也可以共用入口并单独选出口。身份入口要求授权有效并单独通过 HTTPS 探测，运行 `proxy-status --json` 可查看 `chain` 和 `identity_ready`。只有身份出口故障时，身份浏览器会断网。共用链路故障时系统进入 **C**，可以等待自动恢复、重新提交选点或显式关闭双跳。
 

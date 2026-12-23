@@ -69,13 +69,21 @@ in
     forward-first = false;
   }];
 
-  systemd.services = lib.genAttrs ([ "mihomo-dns-application" "mihomo-dns-infrastructure" ]
+  # The fixture trust anchor is local to the test machine. Embed just the
+  # DNSKEY record so the isolated guest never needs its Nix store directory.
+  my.proxy.microvmValidators = lib.mkIf config.my.proxy.microvmEnabled
+    (lib.mapAttrs (role: _: pkgs.runCommand "vm-${role}-validator.conf" { } ''
+      grep -v 'trust-anchor-file: ${signed}/trust.key' ${testConfig role} > "$out"
+      printf '  trust-anchor: "%s"\n' "$(cut -d';' -f1 ${signed}/trust.key)" >> "$out"
+    '') config.my.proxy.coreValidatorConfigs);
+
+  systemd.services = lib.optionalAttrs (!config.my.proxy.microvmEnabled) (lib.genAttrs ([ "mihomo-dns-application" "mihomo-dns-infrastructure" ]
     ++ lib.optional config.my.proxy.runtimeRouting "mihomo-dns-identity") (name:
     let role = lib.removePrefix "mihomo-dns-" name;
     in {
       serviceConfig.ExecStart = lib.mkForce "${config.services.unbound.package}/bin/unbound -d -c ${testConfig role}";
       preStart = lib.mkAfter "${config.services.unbound.package}/bin/unbound-checkconf ${testConfig role}";
-    }) // {
+    })) // {
     dns-upstream.environment.NETSEC_DNSSEC_PROBE_NAME = "signed.fixture.example.";
     netsec-assurance-dns = {
       environment.NETSEC_TLS_TEST_BIND4 = "203.0.113.53";

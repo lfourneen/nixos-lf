@@ -402,6 +402,7 @@ async function checkChain(page, calls, fixed, status, pause) {
   assert(await single.isHidden());
   assert(await save.isDisabled());
   assert.match(await page.locator("#route-live").innerText(), /双跳|Two hops/);
+  assert.match(await page.locator("#route-live").innerText(), /MicroVM/);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   if (fixed) {
     Object.assign(status, {mode: "blocked", ready: false, identity_ready: false});
@@ -467,7 +468,7 @@ async function check(browser, {fixed, language, width}) {
   page.setDefaultTimeout(8500);
   const errors = [], calls = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const status = {mode: "proxy", ready: true, routing_applied: fixed ? "proxy-only" : "rules",
+  const status = {mode: "proxy", ready: true, isolation_backend: "microvm", routing_applied: fixed ? "proxy-only" : "rules",
     routing_epoch: 1, speed_binding: ids[0], node_source: ids[0], egress_requested: fixed ? ids[1] : null};
   const groups = [
     {name: "lf-remote", selected: "Orion", members: leaves},

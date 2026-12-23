@@ -869,6 +869,8 @@ class Probe:
                 or value.get('boot_id') != (Path(self.settings['runtime']) / 'boot-id').read_text().strip():
             raise ProbeFailure('config', 'routing policy or transaction differs')
         keys = ['routing_requested', 'routing_epoch', 'routing_policy_digest']
+        if 'isolation_backend' in value:
+            keys.append('isolation_backend')
         if (value['routing_requested'] == 'proxy-only' or value.get('chain')) and 'egress_epoch' in value:
             manifest = json.loads((Path(self.settings['effective_directory']) / 'source-manifest.json').read_text())
             if not re.fullmatch('[a-f0-9]{64}', str(value.get('egress_requested'))) \

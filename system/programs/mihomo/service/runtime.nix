@@ -20,10 +20,11 @@ let
   coreStart = pkgs.writeShellScript "managed-mihomo-start" ''
     export PATH=${lib.makeBinPath [ pkgs.bash pkgs.coreutils pkgs.util-linux ]}:$PATH
     ${builtins.replaceStrings
-      [ "@python@" "@namespacePath@" "@stageTool@" "@stageSettings@" "@core@" ]
+      [ "@python@" "@namespacePath@" "@stageTool@" "@stageSettings@" "@core@" "@microvm@" ]
       (map lib.escapeShellArg [
         "${pkgs.python3}/bin/python3" p.coreTopology.namespacePath
         stageTool (toString p.stageSettings) (toString p.coreLauncher)
+        (if p.microvmEnabled then toString p.microvmLauncher else "")
       ])
       (builtins.readFile ./core-start.sh)}
   '';
@@ -60,6 +61,10 @@ in
       RestartPreventExitStatus = [ 78 ];
       RestartSec = "1s";
       TimeoutStartSec = "35s";
+      DevicePolicy = lib.mkIf p.microvmEnabled "closed";
+      DeviceAllow = lib.mkIf p.microvmEnabled [ "/dev/kvm rw" "/dev/net/tun rw" ];
+      LimitCORE = lib.mkIf p.microvmEnabled 0;
+      MemoryMax = lib.mkIf p.microvmEnabled "1280M";
       TimeoutStopSec = "10s";
       NetworkNamespacePath = p.coreTopology.namespacePath;
       UMask = "0077";
@@ -93,7 +98,7 @@ in
         "CAP_KILL" "CAP_DAC_OVERRIDE" "CAP_NET_ADMIN" "CAP_NET_RAW"
       ];
       SystemCallFilter = [
-        "~@aio @clock @cpu-emulation @debug @keyring @memlock @module @mount @obsolete @pkey @raw-io @reboot @sandbox @swap @timer"
+        "~@aio${lib.optionalString p.microvmEnabled ":EPERM"} @clock @cpu-emulation @debug @keyring @memlock @module @mount @obsolete @pkey @raw-io @reboot ${lib.optionalString (!p.microvmEnabled) "@sandbox"} @swap ${lib.optionalString (!p.microvmEnabled) "@timer"}"
       ];
     };
   };

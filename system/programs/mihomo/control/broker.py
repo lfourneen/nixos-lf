@@ -219,7 +219,7 @@ def authorize(settings, peer, pid, uid, authority, expected_session=None):
         os.close(pidfd)
 
 
-def run_control(settings, *args, environment=None, output=False):
+def run_control(settings, *args, environment=None, output=False, route_approval=None):
     command = [settings['control'], *args]
     if output:
         proc = subprocess.run(command, check=True, stdout=subprocess.PIPE,
@@ -228,6 +228,12 @@ def run_control(settings, *args, environment=None, output=False):
     chain = args[0] == 'desktop-chain'
     result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE if chain else subprocess.DEVNULL,
                             timeout=230, env=environment)
+    if result.returncode == 78 and route_approval is not None:
+        # The coordinator classified a policy change under operator.lock.
+        # Re-run exactly once with the same selection and a fresh session check.
+        action = 'allow-rules' if chain and args[1] == 'rules' else 'change-route'
+        confirmed = route_approval(action)
+        return run_control(settings, *args, environment={**(environment or os.environ), **confirmed()})
     if args[0] in ('desktop-fixed', 'desktop-egress', 'desktop-on', 'desktop-chain'):
         if result.returncode == 77:
             raise Refused('proxy-enable-required')
@@ -264,15 +270,15 @@ def chain_request(settings, request, approve):
             value[key] = ('follow' if key == 'identity' and request[key] == 'follow'
                           else identifier(request, key, DIGEST))
     egress = identifier(request, 'egress', DIGEST, required=False)
-    confirmed = approve('allow-rules')() if mode == 'rules' else {}
-    env = {**os.environ, **confirmed, 'LF_CHAIN_REQUEST': json.dumps(value)}
-    return run_control(settings, 'desktop-chain', mode, *([egress] if egress else []), environment=env)
+    env = {**os.environ, 'LF_CHAIN_REQUEST': json.dumps(value)}
+    return run_control(settings, 'desktop-chain', mode, *([egress] if egress else []),
+                       environment=env, route_approval=approve)
 
 
-def fixed_egress(settings, request, command, key):
+def fixed_egress(settings, request, command, key, approve=None):
     selected = identifier(request, key, DIGEST)
     binding = identifier(request, 'binding', DIGEST, required=False)
-    return run_control(settings, command, selected, *([binding] if binding is not None else []))
+    return run_control(settings, command, selected, *([binding] if binding is not None else []), route_approval=approve)
 
 
 class SourceControl:
@@ -376,24 +382,32 @@ class SourceControl:
         subprocess.run([self.settings['systemctl'], 'start', '--no-block', 'mihomo-source-download.service'],
                        check=True, timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def use(self, request):
+    def use(self, request, approve):
         request_fields(request, ('id',), ('revision',))
         identity = identifier(request, 'id', SOURCE_ID)
         revision = identifier(request, 'revision', DIGEST, required=False)
         with (self.root / 'source.lock').open('a') as lock:
             self.broker.acquire(lock)
             path = self.registered(identity)
-            if revision is not None and self.broker.digest(self.broker.read_private(path / 'registry.json')) != revision:
+            expected = self.broker.digest(self.broker.read_private(path / 'registry.json'))
+            if revision is not None and expected != revision:
+                raise Refused('source-changed')
+        confirmed = approve('select-source')
+        with (self.root / 'source.lock').open('a') as lock:
+            self.broker.acquire(lock)
+            path = self.registered(identity)
+            if self.broker.digest(self.broker.read_private(path / 'registry.json')) != expected:
                 raise Refused('source-changed')
             mode, intent, _ = self.manual.network_mode(self.stage_settings, self.stage)
             if self.broker.requested_chain(self.settings) and (
                     mode == 'proxy' or self.broker.requested_source(self.root) is not None):
                 raise Refused('chain-source-in-use')
+            confirmed()
             if mode == 'proxy' and intent == 'proxy':
                 manual, stage, stage_settings, candidate, initial = self.broker.prepare_manual(
-                    self.settings, self.root, lock, identity, revision, protect_network=True)
+                    self.settings, self.root, lock, identity, expected, protect_network=True)
             elif mode in ('direct', 'blocked'):
-                result = self.broker.select_registered(self.settings, self.root, identity, revision)
+                result = self.broker.select_registered(self.settings, self.root, identity, expected)
                 if self.queue_refresh():
                     self.start_refresh()
                 return result
@@ -431,7 +445,7 @@ def dispatch(settings, request, approve):
     if action == 'source.revoke':
         return SourceControl(settings).remove(request, approve)
     if action == 'source.use':
-        return SourceControl(settings).use(request)
+        return SourceControl(settings).use(request, approve)
     if action in ('source.list', 'source.refresh'):
         request_fields(request)
         sources = SourceControl(settings)
@@ -455,7 +469,7 @@ def dispatch(settings, request, approve):
             confirmed = approve('allow-rules')
             return run_control(settings, 'routing', 'rules', environment={**os.environ, **confirmed()})
         if request['mode'] == 'proxy-only':
-            return fixed_egress(settings, request, 'desktop-fixed', 'egress')
+            return fixed_egress(settings, request, 'desktop-fixed', 'egress', approve)
         raise Refused('invalid-request')
     if action == 'proxy.recover':
         request_fields(request, ('cached',))

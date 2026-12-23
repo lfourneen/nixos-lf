@@ -4,7 +4,7 @@ English | [简体中文](CN/proxy_CN.md) | [Documentation](README.md)
 
 ## Controlled subscription sources
 
-This host enables `controlledSources=true`, fixed source trust, and blocking content audits. You can pick from already-registered sources in the local WebUI or via `mihomo-source`, while adding or modifying a source requires administrator authorization before the system broker commits the registration.
+This host enables `controlledSources=true`, fixed source trust and blocking content audits. Manage subscriptions in the local WebUI or with `mihomo-source`. Adding, editing, selecting or revoking a subscription requires administrator approval. Refreshing the selected subscription uses the existing authorization.
 
 Behind the scenes, an unprivileged worker fetches HTTPS subscriptions and registered providers, verifies certificates, and pins public addresses, while the renderer expands providers into inline nodes using the listeners, DNS, TUN, and geodata declared in Nix. Each source ID is unique, and its definitions and accepted snapshots live in a root-private local registry (see [source registration](operations.md#source-registration) for the full workflow).
 
@@ -75,13 +75,13 @@ Source downloads and node-address pinning use the filtered real-address gateway 
 
 Status reports `controlled-fetch`, `legacy-unverified`, or unknown provenance separately from mode, routing, and availability, and shows the latest refresh result, audit categories/counts, and the last automatic approval (unique node count and timestamp). HTTPS certificate checks authenticate the download connection, though publisher content signatures aren't checked because no publisher verifier is configured: automatic checks catch identifiable risks, not who initiated a rotation or whether a publisher is authentic (domain diffs can't tell an operator rotation from a malicious swap). TLS protects authenticated content, while ECH and separate profiles do not hide accounts, destination IPs, or timing—an operator can still log or collude.
 
-The core writes its logs (which, along with connection metadata, may include destination names and proxy chains) to the system journal under `mihomo.service`, while the WebUI exposes sanitized health and routing summaries.
+For startup and failover diagnostics, check the journal for `mihomo`, `mihomo-entry`, `proxy-mode` and `mihomo-chain-watch`. The MicroVM deployment keeps guest process output out of the host journal. On netns, core logs can include destinations and proxy chains. The WebUI exposes sanitized health and routing summaries.
 
 ## Components and identities
 
 | Component | Identity and permissions |
 |---|---|
-| `mihomo.service` | Stages the snapshot in the fixed private network namespace and runs Mihomo as the fixed core UID with `CAP_NET_ADMIN` and `CAP_NET_RAW` |
+| `mihomo.service` | Stages the snapshot in the private network namespace. The core UID gets `CAP_NET_ADMIN` and `CAP_NET_RAW` inside the exit guest or, on netns, inside the host namespace |
 | `mihomo-validate` | Parses candidate snapshots without network capabilities |
 | Desktop controller forwarder | Runs as the desktop UID and forwards the protected Unix socket |
 | Source broker and fetch worker | The system broker verifies the caller and the constrained worker validates and downloads sources |
@@ -132,14 +132,14 @@ On restart, a generated profile differing only in system-owned `mode` and `tun` 
 
 | Controller operation | Managed behavior |
 |---|---|
-| `GET` / `HEAD` / `OPTIONS` | Read access; desktop DNS and delay requests that initiate network traffic require **B** authorization |
-| `PUT` / `DELETE /proxies/<name>` | Select or release a proxy choice in `rules`; runtime `proxy-only` returns `403` (root controls exit changes) |
-| `DELETE /connections` or `/connections/<id>` | Close connections |
+| `GET` / `HEAD` / `OPTIONS` | Desktop clients can inspect the version, configuration, rules, nodes, groups and providers. Ordinary DNS and delay checks require **B** authorization |
+| `PUT` / `DELETE /proxies/<name>` | Select or release a node in single-hop `rules`. Fixed exits and chains require the system service for node changes and return `403` on direct writes |
+| Listing or closing connections, logs, live traffic and debugging | Desktop requests return `403`. System health checks can read connections and logs through the private interface |
 | `PATCH /configs` | Empty patch, `mode`, or `tun` returns `204` without applying; any other field returns `403` |
 | `PUT /configs` | Returns `204` without applying (desktop profile reload cannot replace the system-rendered profile) |
 | Other writes | Forbidden by default |
 
-Disabling rules, changing providers/geodata/storage, restarts, and upgrades are all forbidden over the controller. Core mode is pinned to `rule`, both controller sockets enforce the same write policy (the direct Unix socket identifies root recovery probes by peer credentials), and new write endpoints on a core upgrade require an explicit policy decision.
+The core runs in `rule` mode. The desktop interface denies unlisted operations by default. Both controllers forbid disabling rules, changing providers, geodata or storage, restarting and upgrading. The system uses Unix peer credentials to distinguish root from desktop requests. The same checks apply to single hops and chains, including requests forwarded into a VM.
 
 Desktop node, group, and provider latency tests hit the exact HTTPS endpoint in `my.proxy.delayTestUrl` (the controller maps Verge's built-in fallback URL there, caps each dial at 10 s with up to 30 s batch scheduling, counts only successful HTTP responses, and skips built-in direct adapters in group/provider batches). Desktop DNS queries and ordinary delay tests require active **B** authorization and are cancelled if it expires or is revoked (in **C**, the desktop can read state and run the limited checks below; root recovery DNS queries over the direct Unix socket use configured probe names). The core uses unified delay (measuring a second request on a reused connection when possible, while recovery probes finish on the first response; cold DNS, socket setup, and first TLS handshakes still affect new app connections). Here, `my.proxy.delayTestUrl` is the `gstatic` endpoint; if a health round proves the primary failed while `my.proxy.delayTestFallbackUrl` succeeds through the expected proxy, desktop tests can use the fallback for that 60-second proof window (check `proxy-status` and retest once the lease recovers). Desktop tests share 64 dial slots (64 starts/s, burst 128; up to four concurrent group/provider batches of at most 8 dials each), automatic checks have their own 10 slots (10 starts/s), root probes over the Unix controller have separate slots, and fixed exits stay pinned during delay tests.
 
@@ -164,7 +164,9 @@ mihomo-routing rules
 mihomo-routing proxy-only APPROVED_NODE_ID
 ```
 
-Starting from **A**, you need to authorize `mihomo-on` first before the desktop CLI or WebUI can pick a fixed exit; once in **B** (or **C** with proxy intent), picking a fixed exit needs no administrator prompt, whereas switching back to `rules` always requires system authentication. The CLI prints the active mode or failure reason in the terminal, and in **B** and **C** `proxy-status` shows the routing selection, transaction epoch, observed core mode, and protocol coverage (both submodes render core `mode: rule` so Mihomo evaluates the rendered rule list).
+From **A**, authorize `mihomo-on` first. System authorization is required to switch between `rules` and `proxy-only`, enable or disable a chain, or switch the identity exit between following the system and using a separate node. The controller checks the current route before prompting and rechecks the session and selection after approval. Changing nodes or editing reserves on the same route and automatic failover need no administrator prompt. Other programs running as the desktop user can also select eligible nodes in **B** and **C** with proxy intent. Switching can interrupt existing connections.
+
+The CLI reports the active mode or the reason for failure. Use `proxy-status` for the routing selection, transaction epoch, observed core mode and protocol coverage. Both modes use `mode: rule` so Mihomo evaluates the rendered rules.
 
 `rules` keeps subscription conditions (including domestic `DIRECT`, profile `REJECT`, and managed probe overrides), whereas runtime `proxy-only` pins all supported application traffic—native TCP/UDP, explicit proxies, strict Firefox, and both DNS validator transports—to a single fixed leaf from the accepted source's remote catch-all (auto-testing, fallback, and rule-group selection cannot swap it, `DIRECT`/`COMPATIBLE` remain refused, and original rules/groups/nodes are saved separately so switching back to `rules` restores them).
 
@@ -177,6 +179,24 @@ Every switch enters **C**, revokes **B** authorization, closes the old core and 
 With chaining disabled, `mihomo-off` returns to **A** and remembers the routing choice for the next `mihomo-on`. If a chain is selected, `mihomo-off` clears it and resets routing to `rules`. Rebooting resets the choice to `rules`, and `bootMode` controls whether the new boot starts in **A** or requests proxy.
 
 `proxy-only` requires an accepted local source for the current revision with pinned literal node addresses—complete health acceptance in `rules` before your first offline strict startup on a new revision. Switching and strict startup need no direct DNS or subscription download (app and worker DNS use locally validated answers over remote encrypted transports; see [DNS](dns.md#mode-b-managed-mihomo-dns)), while LAN, multicast, time sync, Tailscale, and inbound service replies are disabled (leaving only scoped DHCP, NDP, and necessary transport errors; see [strict egress](egress.md#proxy-only-egress)). In the reusable module `runtimeRouting` defaults to `false` (enabling it requires controlled sources, isolated TUN, local DNSSEC, strict encrypted DNS, and a kernel lease; keep legacy build-time `proxyOnly=false` when using runtime routing).
+
+### Isolation backend
+
+Managed runtime routing uses KVM MicroVMs by default. The machine needs an x86-64 host with working KVM and TUN. Mode **A** stops both guests. A single hop starts the exit guest with 2 vCPUs and 768 MiB of RAM. A chain adds an entry guest with 1 vCPU and 512 MiB. These are guest allocations. Host processes, probes and caches also consume memory.
+
+The host keeps the routing policy, firewall, external health checks and authorization leases. Each guest has its own kernel and network namespace. The exit runs Mihomo, TUN and the local DNSSEC validators. The entry only serves the configured TCP tunnels. Each receives a sealed configuration for its role, with no host directory mount. Only the single-hop exit uses a private 64 MiB cache disk. The netns cache stays separate, so check your group selections after changing deployments. Short-lived candidate and speed probes still run in restricted host namespaces. Both browser paths share the exit guest.
+
+Chains accept only nodes with protected transports. With AnyTLS, the exit VM establishes a TLS session with the remote exit node. The entry forwards that byte stream. There is no additional encrypted tunnel between the VMs. The entry can observe the remote exit address, traffic volume and timing. The exit guest accepts only replies to established connections from the entry. Host management uses a separate private link. The host and its administrators are trusted and privileged host processes can observe or interrupt transport. Use HTTPS to protect traffic beyond the remote exit. Traffic matching `DIRECT` follows the direct route.
+
+Use `proxy-status --json` (field `isolation_backend`) or **Routes & nodes** to check the deployment. The WebUI and routing commands keep the same single-hop, chain and failover controls. A failed guest cannot trigger a switch to netns. Use `mihomo-off` in **B** or **C** to restore direct mode and the network portal.
+
+To choose the compatibility deployment, set this single option in the host configuration.
+
+```nix
+my.proxy.isolationBackend = "netns";
+```
+
+Remove the override or choose `"microvm"` to return. In either direction run `mihomo-off`, verify **A**, then run `sudo nixos-rebuild boot --flake .#lfour` from the repository and reboot. Keep a known working generation. Boot starts in **A** with the routing choice reset to `rules`. Reapply the desired route and wait for fresh checks before relying on it.
 
 ### Two subscription hops
 
@@ -201,7 +221,7 @@ mihomo-routing rules --chain off
 mihomo-routing proxy-only SINGLE_ID --chain off
 ```
 
-The entry service runs in `lf-mihomo-entry` and connects only to the first node. In `lf-mihomo-core`, the main service reaches the selected exit through a private TCP relay. With the chain on, `rules` keeps explicit direct and rejected traffic. The same `remoteOnlyCatchAll` setting applies with and without a chain. If a referenced group still mixes remote and direct actions after that policy is applied, activation fails. Remote UDP is blocked in both modes. In `proxy-only`, applications and managed DNS use the chain. The two nodes may share an operator or a public IP.
+The host confines entry traffic to `lf-mihomo-entry` and the first node. The exit path in `lf-mihomo-core` reaches the selected second node through a private TCP relay. With the chain on, `rules` keeps explicit direct and rejected traffic. The same `remoteOnlyCatchAll` setting applies with and without a chain. If a referenced group still mixes remote and direct actions after that policy is applied, activation fails. Remote UDP is blocked in both modes. In `proxy-only`, applications and managed DNS use the chain. The two nodes may share an operator or a public IP.
 
 Firefox Identity follows the chain unless you pick a separate exit. Both paths use the same entry. The identity inlet requires fresh authorization and a separate HTTPS check. Check `proxy-status --json` for `chain` and `identity_ready`. If only the identity exit fails, that browser loses access. If the shared path fails, the coordinator holds **C** while it looks for a matching replacement. You can retry the selected pair or explicitly turn the chain off.
 

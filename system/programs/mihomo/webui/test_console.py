@@ -33,7 +33,7 @@ FIXED_NODES = [
 ]
 STATUS = {
     "mode": "proxy", "ready": True, "phase": "ready", "reason": SECRET_URL,
-    "routing_requested": "rules", "routing_applied": "rules", "routing_phase": "ready",
+    "isolation_backend": "microvm", "routing_requested": "rules", "routing_applied": "rules", "routing_phase": "ready",
     "verification": "ok", "dns_mode": "proxy", "dns_validation": "local-dnssec",
     "authorization_lease": {"active": True, "remaining": 48, "private_path": SECRET_URL},
     "last_proxy_health": {"tun_ok": True, "dns_ok": True, "data_plane_ok": True},
@@ -541,6 +541,7 @@ class ConsoleTests(unittest.TestCase):
         status, _, body = self.request("/api/status", headers=token)
         self.assertEqual(status, 200)
         self.assertEqual(body["result"]["routing_applied"], "rules")
+        self.assertEqual(body["result"]["isolation_backend"], "microvm")
         self.assertEqual(body["result"]["authorization_lease"], {"active": True, "remaining": 48})
         self.assertEqual(body["result"]["profile_refresh"], {"result": "accepted"})
         self.assertNotIn("reason", body["result"])

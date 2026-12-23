@@ -93,6 +93,7 @@ let
     runtime = "/run/mihomo-core";
     inherit policies artifacts;
     enabled = p.runtimeRouting;
+    isolation_backend = p.isolationBackend;
     stage_settings = config.my.proxy.stageSettings;
     source_settings = p.sourceSettings;
     stage_tool = ../../../programs/mihomo/service/mihomo-stage.py;
@@ -107,6 +108,7 @@ let
     exit_probe_connmark = p.firewallMarks.exitProbeConnmark;
     chain = {
       tool = ./chain.py;
+      network = if p.microvmEnabled then p.coreNetworkSettings else null;
       watch = ./chain_watch.py;
       city_db = pkgs.dbip-city-lite.mmdb;
       resolvers = p.proxyOnlyDnsUpstreams;
@@ -266,7 +268,12 @@ in
         RuntimeDirectory = "mihomo-entry-cache";
         RuntimeDirectoryMode = "0700";
         UMask = "0077";
-        ExecStart = "${lib.getExe p.managedCore} -d /run/mihomo-entry-cache -f /run/proxy-mode/chain-entry/mihomo.yaml";
+        SupplementaryGroups = lib.optional p.microvmEnabled "kvm";
+        DevicePolicy = lib.mkIf p.microvmEnabled "closed";
+        DeviceAllow = lib.mkIf p.microvmEnabled [ "/dev/kvm rw" ];
+        LimitCORE = 0;
+        ExecStart = if p.microvmEnabled then "${p.microvmLauncher} entry"
+          else "${lib.getExe p.managedCore} -d /run/mihomo-entry-cache -f /run/proxy-mode/chain-entry/mihomo.yaml";
         ExecStartPost = "${command} entry-ready";
         TimeoutStartSec = "12s";
         TimeoutStopSec = "5s";
@@ -278,13 +285,13 @@ in
         ProtectHome = true;
         ProtectProc = "invisible";
         PrivateTmp = true;
-        PrivateDevices = true;
+        PrivateDevices = !p.microvmEnabled;
         ProtectKernelTunables = true;
         ProtectKernelModules = true;
         ProtectControlGroups = true;
         RestrictNamespaces = true;
         RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
-        MemoryMax = "256M";
+        MemoryMax = if p.microvmEnabled then "768M" else "256M";
         TasksMax = 64;
       };
     };

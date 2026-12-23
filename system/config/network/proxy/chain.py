@@ -14,6 +14,7 @@ import yaml
 
 ENTRY = '10.255.252.2'
 PORTS = (19001, 19002)
+READY_PORT = 19003
 FORBIDDEN = {'dialer-proxy', 'interface-name', 'routing-mark', 'plugin', 'ports', 'hop-interval'}
 TCP = {'ss', 'vmess', 'vless', 'trojan', 'http', 'socks5', 'anytls'}
 ROLES = ('entry', 'exit', 'identity')
@@ -408,6 +409,7 @@ def network(settings, record, up):
     import subprocess
     config = settings['chain']
     core = settings['topology']['namespace']
+    vm = json.loads(Path(config['network']).read_bytes()) if config.get('network') else None
     def ip(*args, **options):
         return subprocess.run([config['ip'], *args], capture_output=True, text=True, timeout=5, **options)
     def checked(*args, **options):
@@ -434,6 +436,8 @@ def network(settings, record, up):
                     checked('-n', NS, 'link', 'delete', 'dev', peer)
             checked('netns', 'delete', NS)
         if Path('/run/netns', core).exists():
+            if vm and ip('-n', core, 'link', 'show', 'dev', 'lf-chain').returncode == 0:
+                checked('-n', core, 'link', 'delete', 'dev', 'lf-chain')
             ip('-n', core, 'rule', 'del', 'priority', '98', 'to', ENTRY + '/32', 'lookup', 'main')
             checked('netns', 'exec', core, settings['nft'], 'destroy', 'table', 'inet', 'lf_entry_link')
         owner.unlink()
@@ -475,7 +479,14 @@ def network(settings, record, up):
                 checked(*args, 'neigh', 'replace', dst, 'lladdr', remote_mac, 'nud', 'permanent', 'dev', dev)
                 if not local and not ns:
                     checked(*args, 'route', 'add', 'default', 'via', dst, 'dev', dev)
-    checked('-n', core, 'rule', 'add', 'priority', '98', 'to', ENTRY + '/32', 'lookup', 'main')
+    if vm:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('vm_network', vm['microvmNetworkModule'])
+        link = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(link)
+        link.splice(vm, LINK, link.CHAIN)
+    else:
+        checked('-n', core, 'rule', 'add', 'priority', '98', 'to', ENTRY + '/32', 'lookup', 'main')
     ports = ', '.join(map(str, PORTS if record['chain']['identity'] else PORTS[:1]))
     probe = settings['exit_probe']['uid']
     rules = []
@@ -483,13 +494,17 @@ def network(settings, record, up):
         family = 'ip' if version == 4 else 'ip6'
         rules.append(f'oifname "lf-wan" meta skuid {{ {config["uid"]}, {probe} }} {family} daddr {address} tcp dport {port} accept')
     outbound = '\n '.join(rules)
+    ready = (f'meta skuid {config["uid"]} oifname "lo" tcp dport {READY_PORT} accept\n'
+             f'meta skuid {config["uid"]} oifname "lo" tcp sport {READY_PORT} accept') if vm else ''
     script = f'''table inet entry {{
 {TRIAL_SETS}{PREVIEW_SETS}
 chain input {{ type filter hook input priority 0; policy drop;
+ {'iifname "lo" accept' if vm else ''}
  iifname "lf-peer" ip saddr {LOCAL} ip daddr {ENTRY} tcp dport {{ {ports} }} accept
  iifname "lf-wan" ct direction reply ct state established accept
 }}
 chain output {{ type filter hook output priority 0; policy drop;
+ {ready}
  oifname "lf-peer" ip saddr {ENTRY} ip daddr {LOCAL} ct direction reply ct state established accept
  {outbound}
  oifname "lf-wan" meta skuid {probe} ip daddr . tcp dport @trial4 accept
@@ -532,6 +547,20 @@ def entry_ready(settings, record):
     import time
     verify_entry(settings, record)
     expected = {f'02FCFF0A:{port:04X}' for port in (PORTS if record['chain']['identity'] else PORTS[:1])}
+    if settings['chain'].get('network'):
+        import socket
+        expected.add(f'0100007F:{READY_PORT:04X}')
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            try:
+                with socket.create_connection(('127.0.0.1', READY_PORT), timeout=.3) as client:
+                    if client.recv(1) == b'1':
+                        break
+            except OSError:
+                pass
+            time.sleep(.05)
+        else:
+            raise ValueError('entry guest unavailable')
     for _ in range(80):
         listeners = [line.split() for line in Path('/proc/net/tcp').read_text().splitlines()[1:]
                      if line.split()[3] == '0A']

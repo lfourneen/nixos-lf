@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import runpy
 import select
+import signal
 import shutil
 import socket
 import ssl
@@ -502,7 +503,8 @@ def check():
             run('systemctl', 'stop', 'egress-old-flows.service')
             evidence['old_flows'] = 'TCP closed; UDP old exit stopped across concurrent source refresh'
         elif before['routing_applied'] == 'rules':
-            run('proxy-control', 'desktop-fixed', choice['id'], catalog['binding'])
+            run('proxy-control', 'desktop-fixed', choice['id'], catalog['binding'],
+                env=dict(os.environ, LF_DESKTOP_AUTH_UID='1000'))
         else:
             run('proxy-control', 'egress', choice['id'])
         # The routing transaction finishes before DNS priming publishes ready B.
@@ -649,6 +651,18 @@ def check():
 
 
 def check_chain():
+    vm = Path('/etc/netsec-microvm').exists()
+    assert status()['isolation_backend'] == ('microvm' if vm else 'netns')
+    def group(unit):
+        parent = 'untrusted.slice' if unit == 'mihomo-entry' else 'system.slice'
+        return Path('/sys/fs/cgroup', parent, unit + '.service')
+
+    def vmm(unit):
+        members = (group(unit) / 'cgroup.procs').read_text().split()
+        pid, = [int(p) for p in members if b'microvm,accel=kvm' in Path(f'/proc/{p}/cmdline').read_bytes()]
+        assert 'CapEff:\t0000000000000000' in Path(f'/proc/{pid}/status').read_text()
+        return pid
+
     # Keep all endpoints within the existing outside namespace.
     for address in ('1.1.1.1', '203.0.113.10', '203.0.113.53'):
         run('ip', '-n', 'outside', 'addr', 'del', address + '/32', 'dev', 'peer0')
@@ -697,9 +711,10 @@ def check_chain():
         print('Path measurement passed', expected, flush=True)
 
     def change(mode, **request):
-        print('routing', mode, request.get('action', 'keep'), flush=True)
+        started = time.monotonic()
         run('proxy-control', 'routing', mode, env=dict(os.environ, LF_CHAIN_REQUEST=json.dumps(request)))
         wait(lambda: status()['ready'])
+        print('Route ready', mode, request.get('action', 'keep'), round(time.monotonic() - started, 2), flush=True)
     def target(url='http://203.0.113.10:18090/', ok=True):
         result = run('curl', '--noproxy', '', '-x', 'http://127.0.0.1:33332', '-fsS', '--max-time', '6', url,
                      required=ok)
@@ -721,8 +736,16 @@ def check_chain():
 
     def off():
         assert not portal_allowed()
+        started = time.monotonic()
         run(*desktop, 'mihomo-off')
         assert status()['mode'] == 'direct'
+        if vm:
+            for unit in ('mihomo', 'mihomo-entry'):
+                procs = group(unit) / 'cgroup.procs'
+                assert not procs.exists() or not procs.read_text().strip(), unit
+            devices = json.loads(run('ip', '-n', 'lf-mihomo-core', '-j', 'link').stdout)
+            assert not any(d['ifname'] == 'lf-chain' or
+                           (d['ifname'] == 'lf-data' and 'LOWER_UP' in d['flags']) for d in devices)
         assert not Path('/run/netns/lf-mihomo-entry').exists()
         assert not Path('/run/mihomo-core/chain').exists()
         assert not Path('/run/proxy-mode/chain-entry').exists()
@@ -736,6 +759,7 @@ def check_chain():
         wait(lambda: run('proxy-control', 'status', 'direct', '--check', required=False).returncode == 0)
         run('python3', '/etc/netsec-assurance.py', 'direct')
         assert status()['mode'] == 'direct' and portal_allowed()
+        print('Portal ready', round(time.monotonic() - started, 2), flush=True)
         checks = run('journalctl', '-b', '-u', 'nftables-verify', '--no-pager', '-o', 'cat').stdout
         assert 'FAIL: routing outer-transport boundary differs' not in checks
 
@@ -743,8 +767,33 @@ def check_chain():
     assert all(node['location']['city'] == 'Sydney' for node in options), options
     items = {item['name']: item['id'] for item in options}
     entry, second, third = items['Fixture'], items['Other'], items['Identity']
+    def desktop_policy(fixed):
+        # Exercise the unprivileged socket, including its separate VM bridge.
+        front = runpy.run_path('/etc/netsec_desktop.py')['SOCKET']
+        def request(method, path, *args):
+            return run(*desktop, 'curl', '--noproxy', '*', '--max-time', '4', '--unix-socket', front,
+                       '-sS', '-o', '/dev/null', '-w', '%{http_code}', '-X', method, *args,
+                       'http://localhost/' + path).stdout
+        assert request('GET', 'proxies') == '200'
+        assert request('GET', 'connections', '-H', 'X-Forwarded-For: 127.0.0.1') == '403'
+        assert request('GET', 'logs') == '403'
+        assert request('DELETE', 'connections') == '403'
+        assert request('PUT', 'proxies/lf-remote', '-H', 'Content-Type: application/json',
+                       '-d', '{"name":"Fixture"}') == ('403' if fixed else '204')
+        assert api('GET', '/connections')[0] == 200
+        assert run(*desktop, 'test', '-r', '/run/mihomo-core/effective/mihomo.yaml', required=False).returncode
+
+    def preflight(mode, request, expected):
+        result = run('proxy-control', 'desktop-chain', mode, required=False,
+                     env=dict(os.environ, LF_CHAIN_REQUEST=json.dumps(dict(request, binding='0' * 64))))
+        assert result.returncode == expected, (mode, request, result)
+
+    desktop_policy(False)
     assert target() == EXITS[1][0]
     baseline = status()['routing_epoch']
+    preflight('rules', dict(action='on', entry=entry, exit=second), 78)
+    assert run('proxy-control', 'desktop-fixed', entry, required=False).returncode == 78
+    assert run('proxy-control', 'desktop-egress', entry, required=False).returncode == 65
     for pair in ((entry, entry), (second, items['NoUDP'])):
         bad = dict(action='on', entry=pair[0], exit=pair[1])
         assert run('proxy-control', 'routing', 'proxy-only', required=False,
@@ -781,6 +830,15 @@ chain peer { type filter hook input priority -10; policy accept;
     assert not any(address in lines for pair_ips in EXITS.values() for address in pair_ips)
     assert status()['chain_checks']['checks'] == dict(entry='ok', exit='ok', identity='ipv6')
     incomplete.unlink()
+    desktop_policy(True)
+    # A missing approval must stop before C. A node-only edit proceeds to
+    # the ordinary stale catalog check without asking for authorization.
+    preflight('rules', dict(action='keep'), 78)
+    preflight('proxy-only', dict(action='off'), 78)
+    preflight('proxy-only', dict(action='keep', identity='follow'), 78)
+    preflight('proxy-only', dict(pair, identity=third), 65)
+    assert run('proxy-control', 'desktop-egress', entry, required=False).returncode == 65
+    assert run('proxy-control', 'desktop-fixed', entry, required=False).returncode == 65
     preview(second, entry, reject='overlapping-chain-endpoints')
     preview(entry, expected=1)
     preview(entry, third, expected=3)
@@ -801,6 +859,13 @@ chain peer { type filter hook input priority -10; policy accept;
     entry_pid = run('systemctl', 'show', 'mihomo-entry', '-p', 'MainPID', '--value').stdout.strip()
     assert 'CapEff:\t0000000000000000' in Path(f'/proc/{entry_pid}/status').read_text()
     assert os.stat(f'/proc/{entry_pid}/ns/net').st_ino == os.stat('/run/netns/lf-mihomo-entry').st_ino
+    if vm:
+        assert vmm('mihomo') != vmm('mihomo-entry') == int(entry_pid)
+        assert Path('/var/lib/mihomo-core/microvm.raw').stat().st_mode & 0o777 == 0o600
+    for unit in ('mihomo', 'mihomo-entry', 'mihomo-chain-watch'):
+        usage = group(unit) / 'memory.current'
+        if usage.exists():
+            print('Chain memory', unit, usage.read_text().strip(), flush=True)
     # A regular TCP connect here is intercepted by TUN. Force the physical
     # route and require an actual drop at the host boundary for each port.
     def drops():
@@ -809,6 +874,23 @@ chain peer { type filter hook input priority -10; policy accept;
                    for expr in item['rule']['expr'] if 'counter' in expr)
     def denied_endpoint(port):
         before = drops()
+        if vm:
+            # Inject the same prohibited SYN on the unnumbered exit veth.
+            run('ip', 'netns', 'exec', 'lf-mihomo-core', sys.executable, '-c', """
+import socket, struct, sys
+def checksum(buf):
+    n = sum(struct.unpack('!' + str(len(buf)//2) + 'H', buf))
+    return 65535 - ((n & 65535) + (n >> 16))
+ip = bytes.fromhex('4500002800010000400600000afffd0201010101')
+ip = ip[:10] + struct.pack('!H', checksum(ip)) + ip[12:]
+tcp = struct.pack('!HHIIBBHHH', 30001, int(sys.argv[1]), 1, 0, 80, 2, 8192, 0, 0)
+tcp = tcp[:16] + struct.pack('!H', checksum(ip[12:] + bytes.fromhex('00060014') + tcp)) + tcp[18:]
+with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as sock:
+    sock.bind(('lf-host', 0))
+    sock.send(bytes.fromhex('024c46000001024c460000020800') + ip + tcp)
+""", port)
+            wait(lambda: drops() > before)
+            return
         run('ip', 'netns', 'exec', 'lf-mihomo-core', sys.executable, '-c', """
 import socket, sys
 with socket.socket() as sock:
@@ -895,6 +977,8 @@ with socket.socket() as sock:
     assert status()['ready']
     run(*cli, 'proxy-only', entry, '--chain', 'off')
     wait(lambda: status()['ready'] and status()['routing_applied'] == 'proxy-only' and not status().get('chain'))
+    desktop_policy(True)
+    assert run('proxy-control', 'desktop-fixed', second, '0' * 64, required=False).returncode == 65
     assert target() == EXITS[1][0]
     assert not Path('/run/netns/lf-mihomo-entry').exists() and not Path('/run/proxy-mode/chain-entry').exists()
     observe = json.loads(run(*outside, '-j', 'list', 'chain', 'inet', 'chain_observe', 'peer').stdout)
@@ -927,6 +1011,11 @@ with socket.socket() as sock:
     assert target() == EXITS[2][0]
     assert '4 1.1.1.1 18084' in Path('/run/chain-hops').read_text()
     assert status()['chain_fault']['role'] == 'exit' and status()['chain_fault']['node'] == second
+    if vm:
+        # Freeze both nested VMMs inside this test OS. Off must not require
+        # a guest acknowledgement or a responsive virtual controller.
+        os.kill(vmm('mihomo-entry'), signal.SIGSTOP)
+        os.kill(vmm('mihomo'), signal.SIGSTOP)
     off()
     Path('/run/chain-split-city').touch()
     change('proxy-only', action='on', entry=backup, exit=items['BackupExit'])

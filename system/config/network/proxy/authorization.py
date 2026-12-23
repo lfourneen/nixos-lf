@@ -99,6 +99,8 @@ def lease_active(root=Path('/run'), now=None, *, target=None, core_stamp=None, v
     if target not in ('rules', 'proxy-only'):
         return False
     binding = ('routing_epoch', 'routing_policy_digest')
+    if 'isolation_backend' in selection:
+        binding += ('isolation_backend',)
     if selection.get('chain'):
         if not chain_proof(selection, lease):
             return False
@@ -168,6 +170,8 @@ def grant(settings, version, root=Path('/run'), now=None, run=subprocess.run):
     if 'routing_epoch' in policy:
         selected = read(state / 'routing.json')
         routing = {key: policy.get(key) for key in ('routing_epoch', 'routing_policy_digest')}
+        if 'isolation_backend' in selected:
+            routing['isolation_backend'] = policy.get('isolation_backend')
         if policy.get('routing_requested') == 'proxy-only' and 'egress_epoch' in selected:
             routing.update({key: policy.get(key) for key in ('egress_requested', 'egress_epoch')})
         if selected.get('chain'):

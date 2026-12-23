@@ -18,7 +18,7 @@ Native TCP and UDP                    TCP fallback
             rules or fixed exit
 ```
 
-Gost listens in the host namespace, while host loopback access to core ports is forwarded across a private `veth` into `lf-mihomo-core`, where the core listeners and actual TUN live. Because the host enables `my.proxy.transparentApplications`, Umbriel, Brush, GSettings, Flatpak, Zed, the Nix daemon, and Hermes all use native sockets without any managed app-level proxy variables.
+Gost listens in the host namespace. Host loopback connections to the core ports cross a private `veth` into `lf-mihomo-core`. The default [MicroVM deployment](proxy.md#isolation-backend) forwards these packets over a TAP to the exit guest. Because the host enables `my.proxy.transparentApplications`, Umbriel, Brush, GSettings, Flatpak, Zed, the Nix daemon, and Hermes all use native sockets without any managed app-level proxy variables.
 
 On the first Flatpak installation service run after enabling transparency, the service strips unchanged explicit Gost settings from the global system override whenever `nix-flatpak` records ownership (edited or unverified keys stay put and are noted in the journal; user and per-app overrides are untouched). Log out and back in after switching generations so session processes pick up the updated environment. In **A**, native sockets go out directly; **C** blocks ordinary external traffic. Setups using the compatibility default (`my.proxy.transparentApplications = false`) can still point clients at Gost HTTP on `127.0.0.1:33332`.
 
@@ -38,7 +38,7 @@ DNS runs alongside this path through `resolved → dnsmasq → Mihomo or Unbound
 
 ## Core network namespace
 
-[core-network.nix](../system/config/network/proxy/core-network.nix) sets up the private namespace and its `veth` link. The host-side interface uses the configured `tunDev` name, and the actual TUN with that name lives inside `lf-mihomo-core`. A capability-free root observer serves desktop listener queries, system supervision, and strict relay identity checks on separate Unix sockets with bounded worker pools. Host and namespace TUN checks share a two-second deadline.
+[core-network.nix](../system/config/network/proxy/core-network.nix) sets up the private namespace and its `veth` link. The host-side interface uses the configured `tunDev` name. The TUN of the same name lives inside the exit guest or, on netns, in `lf-mihomo-core`. The MicroVM observer checks TAP ownership and both redirect directions on the host and queries guest listeners, TUN and the redirect table over a separate private link. A capability-free root observer serves desktop listener queries, system supervision, and strict relay identity checks on separate Unix sockets with bounded worker pools. Host and namespace TUN checks share a two-second deadline.
 
 This host enables `my.proxy.residentChecks`. The host service `proxy-host-checks.service` keeps TUN and listener code loaded and reads fresh state from both namespaces on every request. It has no Linux capabilities and accepts only fixed checks from root over a private socket. The coordinator retains responsibility for granting and revoking access. If the observer stops responding, the existing lease expires on schedule. To run each check in a separate process again, set this option to `false` (the module default) and rebuild. Both modes enforce the same verification and renewal rules.
 

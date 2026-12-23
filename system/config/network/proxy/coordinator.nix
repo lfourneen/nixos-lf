@@ -307,7 +307,7 @@ let
     # packaged binary with its own argv[0].
     for pid in $(${pkgs.coreutils}/bin/cat /sys/fs/cgroup/system.slice/mihomo.service/cgroup.procs 2>/dev/null); do
       ${if config.my.proxy.managedCoreEnabled then ''
-        ${pkgs.gnugrep}/bin/grep -a -z -F -x -q -- ${lib.escapeShellArg config.my.proxy.coreLauncher} \
+        ${pkgs.gnugrep}/bin/grep -a -z -F -x -q -- ${lib.escapeShellArg (if config.my.proxy.microvmEnabled then config.my.proxy.microvmExecutable else config.my.proxy.coreLauncher)} \
           "/proc/$pid/cmdline" 2>/dev/null && exit 0
       '' else ''
         argv0=
@@ -612,7 +612,7 @@ let
     }
     routing_stamp() {
       if [ -n "''${ROUTING:-}" ]; then
-        $JQ -ec '[.boot_id, .routing_requested, .routing_epoch, .routing_policy_digest, .egress_requested, .egress_epoch, .chain]' \
+        $JQ -ec '[.boot_id, .isolation_backend, .routing_requested, .routing_epoch, .routing_policy_digest, .egress_requested, .egress_epoch, .chain]' \
           /run/proxy-mode/routing.json 2>/dev/null
       fi
     }
@@ -1361,10 +1361,28 @@ let
             echo 'A fixed chain accepts only its approved local snapshots.' >&2
             exit 65
           fi
-          if [ "$original_action" = desktop-egress ] \
-            && [ "$(${config.my.proxy.routingCommand} requested)" != proxy-only ]; then
-            exit 65
-          fi
+          # Decide under operator.lock, before changing intent or stopping a
+          # guest. Release the lock for Polkit and retry the bound request.
+          case "$original_action" in
+            desktop-egress|desktop-fixed)
+              [ "$chained" = false ] || exit 65
+              if [ "$(${config.my.proxy.routingCommand} requested)" != proxy-only ]; then
+                [ "$original_action" = desktop-fixed ] || exit 65
+                [ -n "''${LF_DESKTOP_AUTH_UID:-}" ] || exit 78
+              fi
+              ;;
+            desktop-chain)
+              if [ -z "''${LF_DESKTOP_AUTH_UID:-}" ]; then
+                jq -e --arg mode "$2" '
+                  (env.LF_CHAIN_REQUEST | fromjson) as $request |
+                  .routing_requested == $mode and .chain != null and
+                  ($request.action == "on" or $request.action == "keep") and
+                  ($request.identity == null or
+                    (($request.identity == "follow") == (.chain.identity == null)))
+                ' /run/proxy-mode/routing.json >/dev/null || exit 78
+              fi
+              ;;
+          esac
           if [ "$recovery" = 1 ]; then
             [ "$initial_mode" = blocked ] && [ "$(cat /run/proxy-mode/intent)" = proxy ] \
               || { echo 'Source recovery requires Mode C with proxy intent'; exit 1; }
@@ -1653,7 +1671,7 @@ let
               exit 1
             fi
             ${lib.optionalString config.my.proxy.runtimeRouting ''
-            systemctl stop mihomo-entry.service mihomo-entry-network.service mihomo-dns-identity.service
+            systemctl stop mihomo-entry.service mihomo-entry-network.service ${lib.optionalString (!config.my.proxy.microvmEnabled) "mihomo-dns-identity.service"}
             ${lib.optionalString config.my.proxy.strictBrowser "systemctl stop mihomo-identity-health.service"}
             ${config.my.proxy.routingCommand} chain-cleanup
             ${config.my.proxy.routingCommand} stop-ip-tunnel

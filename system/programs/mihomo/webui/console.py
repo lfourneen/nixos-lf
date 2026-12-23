@@ -421,6 +421,8 @@ def public_status(settings):
         "dns_mode", "dns_validation", "source_recovery_cache",
     )
     public = {}
+    if state.get("isolation_backend") in ("microvm", "netns"):
+        public["isolation_backend"] = state["isolation_backend"]
     if public_chain(state.get("chain")):
         public["chain"] = public_chain(state["chain"])
         public["identity_ready"] = state.get("identity_ready") is True
@@ -1266,8 +1268,7 @@ def temporary_session(settings):
 
 @contextmanager
 def terminal_authorization(settings, action, args):
-    admin = (action in ("source.import", "source.revoke", "proxy.on", "proxy.off")
-             or action == "proxy.routing" and args["mode"] == "rules"
+    admin = (action in ("source.import", "source.revoke", "source.use", "proxy.on", "proxy.off", "proxy.routing")
              or action == "proxy.recover" and not args["cached"])
     if not admin:
         yield

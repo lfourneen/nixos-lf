@@ -43,7 +43,7 @@ mihomo-source use SOURCE_ID
 mihomo-source refresh
 ```
 
-Importing or revoking a source requires system authentication, and the terminal importer reads the URL without echoing it. Selecting or refreshing an existing source runs the exact same checks whether triggered from the CLI or the WebUI: in **A**, selecting prepares the source for the next startup; in **B**, the broker validates the candidate and applies it under the active routing policy; and in **C**, selecting a registered source stages it for an explicit recovery. While validation is running, the requested source and active source can temporarily differ.
+Importing, editing, selecting or revoking a source requires system authentication. The terminal importer reads the URL without echoing it. Refreshing the selected subscription needs no new approval. The CLI and WebUI use the same checks. In **A**, selecting prepares the source for the next startup. In **B**, the broker validates and applies the candidate under the active routing policy. In **C**, select a source and then explicitly recover. The requested and active sources can differ while validation is running.
 
 If a candidate leaves forwarding unchanged and the current snapshot is still authorized and healthy, existing connections stay open; any real config change passes through **C** before restarting the core and requiring a fresh health proof. Failed candidates keep a verified compatible fallback if one exists, or hold traffic blocked.
 
@@ -77,7 +77,7 @@ After starting the proxy with `mihomo-on`, choose your routing mode in **Routes 
 
 Starting from **A**, authorize `mihomo-on` first before selecting `proxy-only`, and use `mihomo-node list --fixed` to look up approved exit IDs (if the source or routing changes while the list is open, refresh and pick again). To leave a single fixed exit, select **Rule routing** in **Routes & nodes** and apply the change, or run `mihomo-routing rules`.
 
-Because the fixed-exit list only includes nodes from the active subscription that passed review and are reachable from the catch-all, switch subscriptions on the Subscriptions page and let them verify first. Switching exits withdraws the current **B** authorization and waits for a fresh health proof, while returning to `rules` or **A** requires system authentication since either can re-enable direct routing.
+The fixed-exit list contains approved nodes reachable from the catch-all rule of the active subscription. To use another subscription, select it on the Subscriptions page and wait for verification. Switching routing modes, enabling or disabling a chain, changing the identity follow setting and running `mihomo-off` require system authentication. Changing nodes or reserves within the same route needs no administrator prompt. Switching fixed exits withdraws the current **B** authorization and waits for fresh health checks.
 
 `proxy-status --json` reports the network mode, DNS, readiness, failed probe layer, application health, and source results; `proxy-inspect` inspects services and listeners; `proxy-policy` shows the active policy; and `proxy-application-check` tests desktop DNS, HTTPS, and strict relay paths on demand in healthy **B** (root can also run `proxy-control preflight` for a read-only check of source readiness).
 
@@ -206,7 +206,7 @@ Restart/reload reinstalls the owned static policy plus the safety mode atomicall
 
 ## Core namespace recovery
 
-On the host, the `Mihomo` interface is the managed `veth`—inspect the actual core TUN and `auto-redirect` table with `sudo ip -n lf-mihomo-core link` and `sudo ip netns exec lf-mihomo-core nft list table inet mihomo`, and use `proxy-control status proxy --check` for the full readiness contract (a host interface alone doesn't prove readiness).
+The host `Mihomo` interface is a managed `veth`. Check the active [isolation backend](proxy.md#isolation-backend) with `proxy-status --json` and full readiness with `proxy-control status proxy --check`. On MicroVM, `sudo ip -n lf-mihomo-core link` shows the TAPs. The TUN and `auto-redirect` table live inside the exit guest. Only on netns can you inspect them directly with that command and `sudo ip netns exec lf-mihomo-core nft list table inet mihomo`.
 
 `mihomo-on` restarts the managed core and rebuilds its private namespace when a new runtime is required. The restart preserves source authorization and drops existing core connections. The supervisor repairs missing managed host rules and routes in either address family. A conflicting external entry produces a diagnostic in the journal and keeps the affected proxy policy blocked until the conflict clears. An effective uplink change or resume can also trigger automatic restart and reauthorization. [Core network namespace](network.md#core-network-namespace)
 

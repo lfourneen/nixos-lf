@@ -56,6 +56,7 @@ let
     root = p.sourceRoot;
     inherit stageSettings;
     policy = p.activeManagedPolicy;
+    inherit (p) microvmEnabled;
     routing_state = if p.runtimeRouting then "/run/proxy-mode/routing.json" else null;
     insecure_sources = "/run/secrets/insecure_sources";
     python = "${python}/bin/python3";

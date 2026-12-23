@@ -887,7 +887,8 @@ def revoke_locked(settings, root, manual, stage, stage_settings, authority, iden
         subprocess.run([settings['systemctl'], 'stop', stage_settings['core_unit']], check=True, timeout=45)
         if chain:
             subprocess.run([settings['systemctl'], 'stop', 'mihomo-entry.service', 'mihomo-entry-network.service',
-                            'mihomo-dns-identity.service'], check=True, timeout=30)
+                            *([] if settings.get('microvmEnabled') else ['mihomo-dns-identity.service'])],
+                           check=True, timeout=30)
             for directory in (state / 'chain-entry', Path(stage_settings['runtime']) / 'chain'):
                 if directory.is_dir() and not directory.is_symlink():
                     shutil.rmtree(directory)

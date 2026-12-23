@@ -1,6 +1,6 @@
 package route
 
-// The packaged controller exposes reads, proxy selection and connection closing.
+// The desktop forwarder exposes the managed UI and selector operations.
 // Core mode and TUN belong to the system controller. The GUI may still send its
 // normal control requests: accepting them as silent no-ops keeps its local
 // preference path from showing an error or falling back to a core restart.
@@ -46,16 +46,43 @@ func lfPolicyMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// Match escaped segments so a slash inside an encoded node name is data.
+// Keep new controller APIs private until their desktop use has been reviewed.
+func lfDesktopRead(path string) bool {
+	switch path {
+	case "/", "/version", "/configs", "/rules", "/proxies", "/group", "/dns/query":
+		return true
+	}
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	switch parts[0] {
+	case "proxies", "group":
+		return len(parts) >= 2 && parts[1] != "" && (len(parts) == 2 ||
+			len(parts) == 3 && (parts[2] == "delay" || parts[0] == "proxies" && parts[2] == "recovery-delay"))
+	case "providers":
+		return len(parts) >= 2 && (parts[1] == "rules" || parts[1] == "proxies") &&
+			(len(parts) <= 3 || len(parts) == 4 && parts[1] == "proxies" && parts[3] == "healthcheck")
+	}
+	return false
+}
+
 func lfPolicyDisposition(r *http.Request) (int, string, bool) {
+	root, _ := r.Context().Value(lfControllerRoot{}).(bool)
+	escaped := r.URL.EscapedPath()
+	if len(escaped) > 1 {
+		escaped = strings.TrimSuffix(escaped, "/")
+	}
 	path := r.URL.Path
 	if len(path) > 1 {
 		path = strings.TrimSuffix(path, "/")
 	}
 
-	// Reads include the GUI's delay/health-check requests. Proxy selection and
-	// connection termination are the only general runtime writes we authorize.
+	// Only a private Unix peer authenticated by the kernel can inspect live
+	// sessions and logs or interrupt existing connections.
 	switch {
 	case r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions:
+		if !root && !lfDesktopRead(escaped) {
+			return http.StatusForbidden, "private controller endpoint", false
+		}
 		return 0, "", false
 	case r.Method == http.MethodPatch && path == "/configs":
 		return lfPolicyPatch(r)
@@ -66,11 +93,14 @@ func lfPolicyDisposition(r *http.Request) (int, string, bool) {
 		// request and report success; the root controller owns real reloads.
 		return http.StatusNoContent, "", true
 	case (r.Method == http.MethodPut || r.Method == http.MethodDelete) && strings.HasPrefix(path, "/proxies/"):
+		if name, ok := strings.CutPrefix(escaped, "/proxies/"); !root && (!ok || name == "" || strings.Contains(name, "/")) {
+			return http.StatusForbidden, "private selector operation", false
+		}
 		if lfguard.SingleEgress() {
 			return http.StatusForbidden, "egress is fixed; use sudo proxy-control egress to select a new snapshot", false
 		}
 		return 0, "", false
-	case r.Method == http.MethodDelete && (path == "/connections" || strings.HasPrefix(path, "/connections/")):
+	case root && r.Method == http.MethodDelete && (path == "/connections" || strings.HasPrefix(path, "/connections/")):
 		return 0, "", false
 	}
 	return http.StatusForbidden, "managed proxy policy rejects this runtime mutation; run clash-on to authorize configuration changes", false

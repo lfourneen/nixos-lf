@@ -40,6 +40,23 @@ def credentials(stream):
 
 
 def channel(s, protocol, family, port):
+    if s.get('guest'):
+        import network as net
+        import transport
+        address = net.LOCAL_TCP if protocol == 'tcp' else net.LOCAL_UDP
+        stream = socket.create_connection((net.HOST, address), timeout=3)
+        stream.sendall(struct.pack('!BH', 4 if family == socket.AF_INET else 6, port))
+        if protocol == 'tcp':
+            return stream
+        client, local = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        def relay():
+            try:
+                with stream, local:
+                    transport.packets(stream, local)
+            except (OSError, ValueError):
+                pass
+        threading.Thread(target=relay, daemon=True).start()
+        return client
     path = Path(s['loopbackDirectory']) / (protocol + '.sock')
     info, parent = path.lstat(), path.parent.lstat()
     if (info.st_uid != s['loopbackUid'] or not stat.S_ISSOCK(info.st_mode)
@@ -241,6 +258,44 @@ def serve_namespace(s):
                     close(identity, poll)
 
 
+def serve_vm(s):
+    sys.path.insert(0, str(Path(s['microvmNetworkModule']).parent))
+    import network as net
+    import transport
+    def handle(client, protocol):
+        # A compromised exit must not turn the optional localhost bridge
+        # into another egress during strict or chained operation.
+        policy = json.loads(Path('/run/proxy-mode/routing.json').read_bytes())
+        if policy.get('chain') or policy.get('routing_requested') != 'rules':
+            return
+        version, port = struct.unpack('!BH', transport.exact(client, 3))
+        target(s, version, port)
+        family = socket.AF_INET if version == 4 else socket.AF_INET6
+        with channel(s, protocol, family, port) as remote:
+            (transfer if protocol == 'tcp' else transport.packets)(client, remote)
+    def loop(port):
+        def relay(client):
+            with socket.create_connection((net.GUEST, port), timeout=3) as remote:
+                transport.transfer(client, remote)
+        return relay
+    if s.get('splitUid') is not None:
+        def split(client):
+            with socket.socket(socket.AF_UNIX) as remote:
+                remote.settimeout(4)
+                remote.connect('/run/dns-private-split/resolver.sock')
+                if credentials(remote) == s['splitUid']:
+                    transport.transfer(client, remote)
+        transport.listen(net.HOST, net.SPLIT, split, 24)
+    transport.listen('127.0.0.1', s['ports']['unbound'], loop(net.RESOLVE))
+    transport.listen('127.0.0.1', s['ports']['mihomoIdentity'], loop(net.IDENTITY))
+    transport.listen(net.HOST, net.LOCAL_TCP, lambda client: handle(client, 'tcp'))
+    transport.listen(net.HOST, net.LOCAL_UDP, lambda client: handle(client, 'udp'))
+    threading.Event().wait()
+
+
 if __name__ == '__main__':
     settings = json.loads(Path(sys.argv[1]).read_text())
-    (serve_namespace if len(sys.argv) == 3 and sys.argv[2] == 'namespace' else serve_host)(settings)
+    if len(sys.argv) == 3 and sys.argv[2] == 'namespace':
+        (serve_vm if settings.get('microvmEnabled') else serve_namespace)(settings)
+    else:
+        serve_host(settings)

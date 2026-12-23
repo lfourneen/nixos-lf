@@ -561,7 +561,8 @@ class ChainTests(unittest.TestCase):
                     broker.dispatch({}, {k: v for k, v in args.items() if k != key}, approve)
             control.assert_not_called()
             broker.dispatch({}, args, approve)
-            approve.assert_called_once_with('allow-rules')
+            approve.assert_not_called()
+            self.assertIs(control.call_args.kwargs['route_approval'], approve)
             self.assertEqual(control.call_args.args, ({}, 'desktop-chain', 'rules'))
             self.assertEqual(json.loads(control.call_args.kwargs['environment']['LF_CHAIN_REQUEST']),
                              dict(self.request, identity=self.ids[2]))
@@ -934,7 +935,7 @@ class RoutingTests(unittest.TestCase):
                      routing_epoch=record['routing_epoch'], routing_policy_digest=record['routing_policy_digest'],
                      scope={'requests': ['mixed-tcp', 'fake-ip-tcp']},
                      **dict.fromkeys(('data_plane_ok', 'route_ok', 'dns_ok', 'tun_ok', 'config_ok', 'listener_ok'), True))
-        for change in (dict(ok=False, data_plane_ok=True), dict(routing_epoch=0),
+        for change in (dict(ok=False, data_plane_ok=True), dict(routing_epoch=0), dict(isolation_backend='microvm'),
                        dict(routing_policy_digest='b' * 64), dict(digest='another'), dict(boot_id='old'),
                        dict(scope={'requests': []}), dict(tun_ok=False), dict(dns_ok=False)):
             routing.atomic(self.state / 'health.json', proof | change)
@@ -1004,6 +1005,21 @@ class RoutingTests(unittest.TestCase):
 
         self.assertEqual(routing.binding(self.settings), dict(record, routing_phase='verifying'))
         self.assertEqual(authority.read_text(), 'validated')
+
+    def test_deployment_change_invalidates_the_old_authority_until_rebound_in_a(self):
+        previous = routing.binding(self.settings)
+        for backend in ('microvm', 'netns'):
+            self.settings['isolation_backend'] = backend
+            with self.assertRaises(routing.StalePolicy):
+                routing.binding(self.settings)
+            with self.assertRaises(routing.StalePolicy):
+                routing.recover(self.settings)
+            routing.initialize(self.settings, 'direct')
+            record = routing.binding(self.settings)
+            self.assertEqual(record['isolation_backend'], backend)
+            self.assertEqual(record['routing_phase'], 'inactive')
+            self.assertGreater(record['routing_epoch'], previous['routing_epoch'])
+            previous = record
 
     def test_recovery_never_adopts_a_changed_policy(self):
         record = dict(routing.binding(self.settings), routing_phase='failed')

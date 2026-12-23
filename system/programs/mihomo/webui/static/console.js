@@ -1427,7 +1427,8 @@ function renderRouting(status) {
     : !enabled && fixed && (!chosen || !state.egressBinding) ? errorText("egress-required") : "";
   const badge = live ? tr("已生效") + " · " + routeName(status.routing_applied === "proxy-only", path)
     : tr(status.mode === "blocked" ? "流量已阻断" : status.mode === "direct" ? "系统直连" : "未放行");
-  text("route-live", badge);
+  const backend = status.isolation_backend === "microvm" ? "MicroVM" : status.isolation_backend === "netns" ? "netns" : "";
+  text("route-live", backend ? [badge, backend].join(" · ") : badge);
   element("route-live").classList.toggle("active", Boolean(live));
   text("route-explanation", tr(fixed ? "所有受管流量和 DNS 都走代理，忽略 DIRECT 规则。"
     : "订阅规则决定哪些流量走代理。命中 DIRECT 的流量会直连。"));

@@ -1,4 +1,4 @@
-{ pkgs, runtime, restricted ? false, strictDns ? false, ech ? null, targetPolicy ? false, guests ? false, uniformProxy ? false, refresh ? false, hermesContainers ? false, managedSources ? false, assurance ? false, routing ? false, chain ? false, egressBrowser ? null, evidenceIdentity ? {}, ipTunnelRelay ? null, arpProtection ? false, recoveryOnly ? false, automaticRecovery ? false, sourceAuditAutoApproveIdentity ? false }:
+{ pkgs, runtime, microvm ? false, restricted ? false, strictDns ? false, ech ? null, targetPolicy ? false, guests ? false, uniformProxy ? false, refresh ? false, hermesContainers ? false, managedSources ? false, assurance ? false, routing ? false, chain ? false, egressBrowser ? null, evidenceIdentity ? {}, ipTunnelRelay ? null, arpProtection ? false, recoveryOnly ? false, automaticRecovery ? false, sourceAuditAutoApproveIdentity ? false }:
 
 let
   desktop = runtime.desktopIdentity;
@@ -38,7 +38,7 @@ let
 
 in
 pkgs.testers.runNixOSTest {
-  name = if chain then "proxy-chain" else if automaticRecovery then "proxy-routing-automatic" else if recoveryOnly then "proxy-routing-recovery" else if arpProtection then "proxy-arp-protection" else if ipTunnel then "proxy-ip-tunnel" else if routing then "proxy-runtime-routing" else if assurance then "proxy-authorization-and-dnssec" else if managedSources then "managed-core-namespace" else if hermesContainers then "hermes-container-network" else if refresh then "managed-profile-refresh" else if uniformProxy then (if ech != null then "browser-ech-uniform" else "proxy-uniform-policy") else if guests then "guest-trust-layers" else if targetPolicy then "proxy-target-authorization" else if ech != null then "browser-ech" else if strictDns then "strict-dns-policy" else if restricted then "restricted-egress-core" else "proxy-control-privileges";
+  name = if microvm then "proxy-microvm" else if chain then "proxy-chain" else if automaticRecovery then "proxy-routing-automatic" else if recoveryOnly then "proxy-routing-recovery" else if arpProtection then "proxy-arp-protection" else if ipTunnel then "proxy-ip-tunnel" else if routing then "proxy-runtime-routing" else if assurance then "proxy-authorization-and-dnssec" else if managedSources then "managed-core-namespace" else if hermesContainers then "hermes-container-network" else if refresh then "managed-profile-refresh" else if uniformProxy then (if ech != null then "browser-ech-uniform" else "proxy-uniform-policy") else if guests then "guest-trust-layers" else if targetPolicy then "proxy-target-authorization" else if ech != null then "browser-ech" else if strictDns then "strict-dns-policy" else if restricted then "restricted-egress-core" else "proxy-control-privileges";
   node.pkgs = pkgs.lib.mkForce (pkgs.extend (_final: prev: { unstable = prev; }));
   nodes.machine = { config, lib, pkgs, ... }: {
     imports = [
@@ -93,10 +93,11 @@ pkgs.testers.runNixOSTest {
       ++ lib.optional hermesContainers ../guests/hermes-container-config.nix
       ++ lib.optional (ech != null || egressBrowser != null) ../../home/firefox/firefox-desktop.nix;
     my.machine.desktopUser = desktop.name;
-    # Only the synthetic desktop user can authorize Rules and direct mode in this VM.
+    # Only the synthetic desktop user can authorize route changes and direct mode here.
     security.polkit.extraConfig = lib.mkIf chain ''
       polkit.addRule(function(action, subject) {
         if ((action.id == "io.github.lfourneen.mihomo.allow-direct" ||
+             action.id == "io.github.lfourneen.mihomo.change-route" ||
              action.id == "io.github.lfourneen.mihomo.allow-rules") && subject.user == "${desktop.name}")
           return polkit.Result.YES;
       });
@@ -144,6 +145,8 @@ pkgs.testers.runNixOSTest {
       ++ lib.optionals recoveryOnly [ "node_authentication" "node_transport" ];
     my.proxy.controlledSources = managedSources;
     my.proxy.runtimeRouting = routing;
+    my.proxy.isolationBackend = lib.mkIf (!microvm) "netns";
+    environment.etc."netsec-microvm" = lib.mkIf microvm { text = "microvm"; };
     my.proxy.startupRecoveryFetch = recoveryOnly;
     my.proxy.transparentApplications = ipTunnel || automaticRecovery;
     my.proxy.recoverStrictExit = automaticRecovery;
@@ -329,7 +332,9 @@ pkgs.testers.runNixOSTest {
       ++ lib.optionals ipTunnel [ pkgs.wireguard-tools pkgs.iputils pkgs.tcpdump ipTunnelRelay ]
       ++ lib.optional arpProtection pkgs.iputils
       ++ lib.optionals dataplane [ pkgs.conntrack-tools ];
-    virtualisation.memorySize = if egressBrowser != null then 4096 else if ech != null then 3072 else if managedSources then 2048 else 1024;
+    virtualisation.qemu.options = lib.optional microvm "-cpu host";
+    virtualisation.cores = lib.mkIf chain 4;
+    virtualisation.memorySize = if microvm then 3456 else if egressBrowser != null then 4096 else if ech != null then 3072 else if managedSources then 2048 else 1024;
   };
 
   testScript = ''
@@ -428,6 +433,9 @@ pkgs.testers.runNixOSTest {
     machine.succeed(f"systemd-run --unit=control-node ip netns exec outside {core} -d /run/netsec-node -f /run/netsec-node.json")
     machine.wait_until_succeeds("ip netns exec outside ss -lnt | grep -q :18080")
     machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = direct")
+    ${pkgs.lib.optionalString microvm ''
+    machine.succeed("modprobe kvm_amd || modprobe kvm_intel; test -c /dev/kvm; ls -l /dev/kvm")
+    ''}
     ${pkgs.lib.optionalString (managedSources && !routing) ''
     machine.wait_for_unit("mihomo-core-network.service")
     print(machine.succeed("python3 /etc/netsec-core-network.py host-input-boundary direct"))
@@ -557,7 +565,7 @@ pkgs.testers.runNixOSTest {
     try:
         machine.succeed("proxy-control on")
     except Exception:
-        print(machine.execute("journalctl -u mihomo -u proxy-mode --no-pager -n 60; cat /run/proxy-mode/preflight.log /run/mihomo-core/validator.log 2>/dev/null"))
+        print(machine.execute("journalctl -u mihomo -u proxy-mode -u mihomo-core-network -u mihomo-network-observer --no-pager -n 70; cat /run/proxy-mode/health.json; cat /run/proxy-mode/preflight.log /run/mihomo-core/validator.log 2>/dev/null"))
         raise
     machine.wait_for_file("/run/mihomo-core/core/mihomo.sock")
     machine.succeed("python3 /etc/netsec-control.py start")
@@ -790,7 +798,7 @@ pkgs.testers.runNixOSTest {
             machine.copy_from_machine("/tmp/egress-evidence")
     ''}
     ${pkgs.lib.optionalString chain ''
-    with subtest("two namespaces and two pinned TCP hops"):
+    with subtest("two isolated pinned TCP hops"):
         try:
             print(machine.succeed("python3 -u /etc/netsec-egress.py chain", timeout=1260))
             machine.succeed("ip netns exec outside python3 /etc/netsec-chain-udp.py ${runtime.managedCore}/bin/mihomo 2001:db8:ffff::10")

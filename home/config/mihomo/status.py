@@ -240,6 +240,8 @@ def rows(state):
         age_days = subscription.get('age_days')
         yield 'Subscription health', ('stale · last successful activity ' + str(age_days) + 'd ago'
                                       if age_days is not None else 'stale · no accepted update observed')
+    if state.get('isolation_backend') in ('microvm', 'netns'):
+        yield 'Isolation backend', 'MicroVM' if state['isolation_backend'] == 'microvm' else 'netns'
     if mode in ('proxy', 'blocked') and state.get('routing_schema'):
         yield 'Routing requested', state.get('routing_requested', 'unknown')
         yield 'Routing applied', state.get('routing_applied') or 'Pending'

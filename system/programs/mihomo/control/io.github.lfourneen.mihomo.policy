@@ -14,6 +14,15 @@
       <allow_active>auth_admin</allow_active>
     </defaults>
   </action>
+  <action id="io.github.lfourneen.mihomo.select-source">
+    <description>Switch the managed Mihomo subscription</description>
+    <message>Administrator authentication is required to select the subscription that supplies routing rules and nodes.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
   <action id="io.github.lfourneen.mihomo.revoke-source">
     <description>Revoke a managed Mihomo subscription</description>
     <message>Administrator authentication is required to revoke this subscription.</message>
@@ -41,9 +50,18 @@
       <allow_active>auth_admin</allow_active>
     </defaults>
   </action>
+  <action id="io.github.lfourneen.mihomo.change-route">
+    <description>Change managed proxy routing</description>
+    <message>Administrator authentication is required to switch to proxy-only or change the proxy chain or identity route.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
   <action id="io.github.lfourneen.mihomo.allow-rules">
     <description>Use managed routing rules</description>
-    <message>Administrator authentication is required to permit direct traffic allowed by routing rules.</message>
+    <message>Administrator authentication is required to change routing with rules that can allow direct traffic.</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

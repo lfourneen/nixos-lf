@@ -1793,6 +1793,30 @@ class CoreObserverTests(unittest.TestCase):
 
 
 class CoreLinkTests(unittest.TestCase):
+    def test_teardown_deletes_only_verified_veth_before_releasing_namespace(self):
+        policy = module('core_network')
+        settings = dict(interface='Mihomo', namespace='lf-core', namespacePath='/run/netns/lf-core',
+                        hostMac='02:4c:46:00:00:01')
+        with tempfile.TemporaryDirectory() as directory:
+            owner = Path(directory) / 'topology'
+            owner.touch()
+            link = dict(linkinfo={'info_kind': 'veth'}, address='02:4c:46:00:00:02')
+            def run(settings, tool, *args):
+                return subprocess.CompletedProcess(args, 0, json.dumps([link]))
+            with patch.object(policy, 'TOPOLOGY_OWNER', owner), patch.object(policy, 'validate'), \
+                    patch.object(policy.Path, 'exists', return_value=True), patch.object(policy, 'routes') as routes, \
+                    patch.object(policy, 'run', side_effect=run) as command:
+                with self.assertRaisesRegex(ValueError, 'foreign'):
+                    policy.teardown(settings)
+                routes.assert_not_called()
+                command.assert_called_once()
+                link['address'] = settings['hostMac']
+                policy.teardown(settings)
+                routes.assert_called_once_with(settings, False)
+                self.assertEqual([call.args[2:] for call in command.call_args_list[2:]],
+                                 [('link', 'delete', 'Mihomo'), ('netns', 'delete', 'lf-core')])
+            self.assertFalse(owner.exists())
+
     def test_existing_lan_and_vpn_overlap_refuses_the_internal_link(self):
         policy = module('core_network')
         settings = {'subnet4': '10.255.253.0/30', 'subnet6': 'fd46:6c66:636f::/64',

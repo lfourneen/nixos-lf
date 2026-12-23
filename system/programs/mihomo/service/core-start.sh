@@ -29,6 +29,12 @@ setpriv --reuid=mihomo-core --regid=mihomo-core --clear-groups \
 LF_CONTROLLER_SNAPSHOT=$(cat "$state/authorized-config")
 export LF_CONTROLLER_SNAPSHOT
 
+if [ -n @microvm@ ]; then
+  exec setpriv --reuid=mihomo-core --regid=mihomo-core --groups=kvm \
+    --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
+    @microvm@ exit
+fi
+
 exec setpriv --reuid=mihomo-core --regid=mihomo-core --clear-groups \
   --inh-caps=+net_admin,+net_raw --ambient-caps=+net_admin,+net_raw \
   --bounding-set=-all,+net_admin,+net_raw --no-new-privs \

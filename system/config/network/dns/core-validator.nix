@@ -91,7 +91,7 @@ in
   };
   config = lib.mkIf p.localDnssec {
     my.proxy.coreValidatorConfigs = lib.mapAttrs settings roles;
-    systemd.services = lib.mapAttrs' (role: value:
+    systemd.services = lib.optionalAttrs (!p.microvmEnabled) (lib.mapAttrs' (role: value:
       lib.nameValuePair "mihomo-dns-${role}" {
         description = "Local DNSSEC validator for core ${role} queries";
         unitConfig = lib.optionalAttrs (role == "identity") {
@@ -139,6 +139,6 @@ in
           after = [ "mihomo-dns-application.service" "mihomo-dns-infrastructure.service" ]
             ++ lib.optional p.runtimeRouting "mihomo-dns-identity.service";
         };
-      };
+      });
   };
 }
