@@ -140,7 +140,9 @@ def serve():
             pass
 
     desktop = json.loads(Path(settings['healthSettings']['rules']).read_text())
-    for name, handler in ((desktop['socket'], Controller), (settings['proxySocket'], StrictEndpoint)):
+    assert settings['proxySocket'] != identity_settings['proxySocket']
+    for name, handler in ((desktop['socket'], Controller), (settings['proxySocket'], StrictEndpoint),
+                          (identity_settings['proxySocket'], StrictEndpoint)):
         path = Path(name)
         path.parent.mkdir(exist_ok=True)
         server = UnixStreamServer(name, handler)

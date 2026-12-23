@@ -184,7 +184,7 @@ def run(settings, settings_path, state, root=Path('/run')):
     def authority(view=None, *, recover=False):
         if view is None:
             view = readiness()
-        if recover and (view.get('routing_requested') != 'rules' or view.get('routing_applied') != 'rules'
+        if recover and (view.get('chain') or view.get('routing_requested') != 'rules' or view.get('routing_applied') != 'rules'
                         or view.get('routing_phase') != 'ready' or view.get('alarm')
                         or view.get('last_proxy_health', {}).get('ok') is not True):
             return None

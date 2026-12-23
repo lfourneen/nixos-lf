@@ -443,6 +443,31 @@ def routing_view(root=Path('/run'), policy=None, boot_id=None):
                 or value.get('egress_requested') is not None and not re.fullmatch('[a-f0-9]{64}', str(value['egress_requested']))):
             return result
         keys += ('egress_requested', 'egress_epoch')
+    if value.get('chain'):
+        chain = value['chain']
+        origins = chain.get('origins', {}) if isinstance(chain, dict) else None
+        def valid_choices(key, multiple):
+            choices = chain.get(key, {})
+            return isinstance(choices, dict) and all(
+                role in ('entry', 'exit', 'identity') and chain.get(role)
+                and (not multiple or isinstance(ids, list) and ids)
+                and all(isinstance(item, str) and re.fullmatch('[0-9a-f]{64}', item)
+                        for item in (ids if multiple else [ids]))
+                for role, ids in choices.items())
+        if (not isinstance(origins, dict) or set(origins) - {'entry', 'exit', 'identity'}
+                or not valid_choices('backups', True) or not valid_choices('anchors', False)
+                or any(not isinstance(item, dict) or set(item) != {'source_id', 'revision', 'accepted'}
+                       or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', str(item['source_id']))
+                       or not all(re.fullmatch('[0-9a-f]{64}', str(item[key])) for key in ('revision', 'accepted'))
+                       for item in origins.values())
+                or set(chain) - {'origins', 'backups', 'anchors'} != {'entry', 'exit', 'identity', 'accepted', 'source',
+                                                        'entry_digest', 'exit_digest', 'boundary'}
+                or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', str(chain.get('source')))
+                or any(not re.fullmatch('[0-9a-f]{64}', str(v)) for k, v in chain.items()
+                       if k not in ('source', 'origins', 'backups', 'anchors') and not (k == 'identity' and v is None))):
+            return result
+        keys += ('chain',)
+        result['routing_transport'] = 'chain-tcp'
     result.update({key: value[key] for key in keys})
     if tunnel:
         result['routing_transport'] = 'wireguard'
@@ -456,7 +481,7 @@ READINESS_PATHS = ('full', 'core', 'transparent', 'relay', 'dns', 'strict', 'loo
 
 
 def udp_probe_binding(root, boot, version, routing, source):
-    if (not boot or not routing.get('routing_consistent') or routing.get('routing_applied') != 'proxy-only'
+    if (routing.get('chain') or not boot or not routing.get('routing_consistent') or routing.get('routing_applied') != 'proxy-only'
             or routing.get('routing_phase') != 'ready' or not routing.get('egress_requested')
             or source.get('boot_id') != boot or not source.get('snapshot')):
         return None
@@ -498,6 +523,15 @@ def recent_leaf_activity(directory, health):
             for key in counts:
                 result.setdefault(key, item[key])
     return result
+
+
+def current_entry(stamp):
+    group = Path('/sys/fs/cgroup/untrusted.slice/mihomo-entry.service')
+    try:
+        pid, = (group / 'cgroup.procs').read_text().split()
+        return pid.isdecimal() and stamp == f'{group.stat().st_ino}/{pid}'
+    except (ValueError, OSError):
+        return False
 
 
 def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
@@ -561,6 +595,9 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
     if routing and target == 'proxy':
         lease_active = lease_active and all(authorization.get(key) == routing[key]
             for key in ('routing_epoch', 'routing_policy_digest'))
+        if routing.get('chain'):
+            lease_active = (lease_active and authorization.get('chain') == routing['chain']
+                            and current_entry(authorization.get('entry_stamp')))
         if routing.get('routing_requested') == 'proxy-only' and 'egress_epoch' in routing:
             lease_active = lease_active and all(authorization.get(key) == routing[key]
                 for key in ('egress_requested', 'egress_epoch'))
@@ -651,6 +688,9 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
         if routing.get('routing_requested') == 'proxy-only' and 'egress_epoch' in routing:
             health_current = health_current and all(health.get(key) == routing[key]
                 for key in ('egress_requested', 'egress_epoch'))
+    if routing.get('chain'):
+        health_current = health_current and health.get('chain') == routing['chain'] and (
+            health.get('entry_stamp') == authorization.get('entry_stamp'))
     if health_current and routing.get('routing_requested') == 'rules':
         health.update(recent_leaf_activity(directory, health))
     cache = read(directory / 'source-recovery-cache.json')
@@ -686,18 +726,47 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
     dns_probe = dns.get('dnssec_probe')
     dns_probe = dns_probe if isinstance(dns_probe, dict) else {}
     dns_local, dns_transport = dns_probe.get('local'), dns_probe.get('transport')
+    if routing.get('chain'):
+        proof = read(root / 'mihomo-identity-health/status.json')
+        identity_until = proof.get('until')
+        routing['identity_ready'] = bool(lease_active and not scoped['strict'] and finite_number(identity_until)
+            and 0 < identity_until - now <= 22 and all(proof.get(key) is not None and proof[key] == authorization.get(key)
+                for key in ('boot_id', 'digest', 'authorization_epoch', 'core_stamp', 'entry_stamp', 'routing_epoch')))
+        routing['identity_until'] = identity_until if routing['identity_ready'] else None
+        watch = read(directory / 'chain-watch.json')
+        if (watch.get('routing_epoch') == routing['routing_epoch']
+                and watch.get('role') in (None, 'entry', 'exit', 'identity')
+                and watch.get('result') in ('ready', 'unobserved', 'unavailable', 'responsive',
+                                            'no-candidate', 'unknown-city', 'different', 'matched')):
+            routing['chain_recovery'] = dict(result=watch['result'], role=watch.get('role'))
+        checks = read(directory / 'chain-checks.json')
+        roles = ('entry', 'exit', 'identity')
+        issues = ('ok', 'ipv4', 'ipv6', 'ipv4-timeout', 'ipv6-timeout', 'dns', 'unreachable',
+                  'incomplete', 'upstream', 'entry-service', 'core-service')
+        if (checks.get('routing_epoch') == routing['routing_epoch'] and type(checks.get('at')) is int
+                and checks.get('phase') in ('baseline', 'live', 'local') and isinstance(checks.get('checks'), dict)):
+            routing['chain_checks'] = dict(at=checks['at'], phase=checks['phase'], checks={
+                k: v for k, v in checks['checks'].items() if k in roles and v in issues})
+            city_issues = ('missing-v4', 'missing-v6', 'missing-both', 'country-mismatch', 'family-mismatch', 'different')
+            if isinstance(checks.get('city_issues'), dict):
+                routing['chain_checks']['city_issues'] = {k: v for k, v in checks['city_issues'].items()
+                                                         if k in roles and v in city_issues}
+        fault = read(directory / 'chain-fault.json')
+        if (type(fault.get('at')) is int and fault.get('role') in roles and fault.get('issue') in issues
+                and re.fullmatch('[a-f0-9]{64}', str(fault.get('node')))):
+            routing['chain_fault'] = {key: fault[key] for key in ('at', 'role', 'issue', 'node')}
     return {**routing, "ready": not reasons, "target": target, "policy_version": version,
             'path': path, 'paths': {name: {'ready': not errors, 'reasons': errors} for name, errors in scoped.items()},
             'core_mode': core_mode, 'sampled_egress_identity': identity,
             **({'ip_tunnel_health': tunnel_health} if isinstance(tunnel_health, dict) else {}),
             'capabilities': {'dns': ('validated-via-proxy' if routing.get('routing_applied') == 'proxy-only'
                 and health_current and health.get('real_dns_ok') is True else 'pending' if routing.get('routing_requested') == 'proxy-only'
-                else 'policy-selected'), 'udp': udp,
+                else 'policy-selected'), 'udp': 'blocked' if routing.get('chain') else udp,
                 'udp_declared': udp_declared,
                 'icmp': ('verified-dual-stack' if not core and health_current and health.get('ip_tunnel_ok') is True
                          else 'pending') if routing.get('routing_transport') == 'wireguard'
                     else 'blocked' if routing.get('routing_requested') == 'proxy-only' else 'not-probed',
-                'egress': 'fixed-leaf' if routing.get('routing_requested') == 'proxy-only'
+                'egress': 'chain-tcp' if routing.get('chain') else 'fixed-leaf' if routing.get('routing_requested') == 'proxy-only'
                     and routing.get('egress_requested') else 'policy-selected',
                 'remote_nat': 'not-measured', 'ipv6_target': 'node-dependent'},
             "mode": mode, "reasons": reasons,

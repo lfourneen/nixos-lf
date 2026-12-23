@@ -245,6 +245,16 @@ def rows(state):
         yield 'Routing applied', state.get('routing_applied') or 'Pending'
         yield 'Routing transaction', str(state.get('routing_phase', 'unknown')) + ' · epoch ' + str(state.get('routing_epoch', '?'))
         yield 'Core mode', state.get('core_mode', 'unknown')
+        if state.get('chain'):
+            chain = state['chain']
+            path = lambda exit_id: chain['entry'][:12] + ' → ' + exit_id[:12]
+            yield 'Requested TCP chain', path(chain['exit'])
+            yield 'Active TCP chain', path(chain['exit']) if state.get('ready') else 'Blocked'
+            yield 'Firefox Identity', path(chain.get('identity') or chain['exit']) + (
+                ' · verified' if state.get('identity_ready') else ' · blocked')
+            recovery = state.get('chain_recovery')
+            if recovery:
+                yield 'Chain recovery', ' · '.join(filter(None, (recovery.get('role'), recovery['result'])))
         yield 'Sampled TCP leaf', state.get('sampled_egress_identity') or 'Not proven'
         capabilities = state.get('capabilities', {})
         udp = capabilities.get('udp', 'not-probed')

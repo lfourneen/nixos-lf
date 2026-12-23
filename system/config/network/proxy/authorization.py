@@ -28,6 +28,22 @@ def publish(path, record, mode):
     temporary.replace(path)
 
 
+def entry_stamp():
+    group = Path('/sys/fs/cgroup/untrusted.slice/mihomo-entry.service')
+    process, = (group / 'cgroup.procs').read_text().split()
+    if not process.isdecimal():
+        raise ValueError('missing entry process')
+    return f'{group.stat().st_ino}/{process}'
+
+
+def chain_proof(selection, proof):
+    try:
+        return (proof.get('chain') == selection['chain'] and proof.get('entry_stamp') == entry_stamp()
+                and proof.get('digest') == selection['chain_snapshot'])
+    except (OSError, ValueError, KeyError):
+        return False
+
+
 def full_routing_proof(proof, target, tunnel=None):
     scope = proof.get('scope')
     requests = scope.get('requests') if isinstance(scope, dict) else None
@@ -83,6 +99,10 @@ def lease_active(root=Path('/run'), now=None, *, target=None, core_stamp=None, v
     if target not in ('rules', 'proxy-only'):
         return False
     binding = ('routing_epoch', 'routing_policy_digest')
+    if selection.get('chain'):
+        if not chain_proof(selection, lease):
+            return False
+        binding += ('chain',)
     if target == 'proxy-only' and fixed:
         binding += ('egress_requested', 'egress_epoch')
     return (selection.get('boot_id') == boot
@@ -150,6 +170,10 @@ def grant(settings, version, root=Path('/run'), now=None, run=subprocess.run):
         routing = {key: policy.get(key) for key in ('routing_epoch', 'routing_policy_digest')}
         if policy.get('routing_requested') == 'proxy-only' and 'egress_epoch' in selected:
             routing.update({key: policy.get(key) for key in ('egress_requested', 'egress_epoch')})
+        if selected.get('chain'):
+            if not chain_proof(selected, proof):
+                raise ValueError('entry proof unavailable')
+            routing['chain'] = selected['chain']
         if (not full_routing_proof(proof, policy.get('routing_requested'), settings.get('ip_tunnel'))
                 or policy.get('routing_applied') != policy.get('routing_requested')
                 or policy.get('routing_phase') != 'ready'
@@ -177,6 +201,8 @@ def grant(settings, version, root=Path('/run'), now=None, run=subprocess.run):
     # the same proof. Only a new complete health round can retry authorization.
     binding = dict(boot_id=boot, digest=digest, authorization_epoch=epoch,
                    policy_version=policy['policy_version'], **routing)
+    if routing.get('chain'):
+        binding['entry_stamp'] = proof['entry_stamp']
     core_stamp = proof.get('core_stamp')
     if isinstance(core_stamp, str) and core_stamp:
         binding['core_stamp'] = core_stamp

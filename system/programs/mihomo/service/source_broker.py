@@ -173,8 +173,20 @@ def select(root, path):
     sync_directory(root)
 
 
-def register(root, data, expected, previous):
+def requested_chain(settings):
+    routing = settings.get('routing_state')
+    return json.loads(Path(routing).read_bytes()).get('chain') if routing and Path(routing).exists() else None
+
+
+def chain_uses(chain, identity):
+    return bool(chain and (chain.get('source') == identity or any(
+        origin['source_id'] == identity for origin in chain.get('origins', {}).values())))
+
+
+def register(root, data, expected, previous, chain=None):
     identity = json.loads(data)['id']
+    if chain_uses(chain, identity):
+        raise DefinitionError('disable the chain before changing a selected registration')
     if pending_revocation(root).get('source_id') == identity:
         raise ValueError('finish revoking this source before registering it again')
     path = root / 'sources' / identity
@@ -189,7 +201,7 @@ def register(root, data, expected, previous):
     # binds its manifest to this exact registry revision.
     for name in ('current', 'approval.json', 'status.json'):
         (path / name).unlink(missing_ok=True)
-    if not (root / 'selected').is_symlink():
+    if not chain and not (root / 'selected').is_symlink():
         select(root, path)
 
 
@@ -386,6 +398,8 @@ def check_recovery_cache(settings, root, revision=None, *, apply=False):
     _, stage, stage_settings = refresh_context(settings)
     state = Path(stage_settings['state'])
     routing = stage.read_record(state / 'routing.json')
+    if routing.get('chain'):
+        raise CacheUnavailable('policy-mismatch')
     outcome = None
     try:
         candidate = cached_generation(recovery_source(root, revision, os.environ.get('LF_DESKTOP_RECOVERY_SOURCE')),
@@ -413,6 +427,8 @@ def refresh_generation(settings, root):
         raise RequestChanged('source revocation is in progress')
     policy_bytes = Path(settings['policy']).read_bytes()
     routing = Path(settings['routing_state']).read_bytes() if settings.get('routing_state') else None
+    if routing and json.loads(routing).get('chain'):
+        raise RequestChanged('chain requires the accepted local source')
     request = dict(registry=registry, policy=json.loads(policy_bytes),
                               egress_id=json.loads(routing).get('egress_requested') if routing else None,
                               resolver=settings.get('resolver'),
@@ -736,11 +752,18 @@ def list_sources(settings, root):
 
 
 def select_registered(settings, root, identity, revision):
+    chain = requested_chain(settings)
+    if chain and requested_source(root) is not None:
+        raise DefinitionError('disable the chain before changing the rule source')
     if pending_revocation(root).get('source_id') == identity:
         raise DefinitionError('source revocation is in progress')
     path = source_path(root, identity)
     if revision is not None and digest(read_private(path / 'registry.json')) != revision:
         raise ValueError('source revision changed')
+    if chain:
+        # The rule source was revoked. Only a previously accepted local source
+        # can restore selection. Activating a new pair still requires a request.
+        local_source(settings, path, 'proxy-only')
     select(root, path)
     _, stage, stage_settings = refresh_context(settings)
     state = Path(stage_settings['state'])
@@ -850,7 +873,9 @@ def revoke_locked(settings, root, manual, stage, stage_settings, authority, iden
         active, unsafe_authority = None, True
     same_boot = (pending.get('protect') and pending.get('boot_id') == stage.boot_id(state)
                  and (state / 'intent').read_text().strip() == 'proxy')
-    stop = bool(unsafe_authority or active is not None and active['id'] == identity or same_boot)
+    chain = stage.read_record(state / 'routing.json').get('chain')
+    active_chain = chain_uses(chain, identity) and (state / 'intent').read_text().strip() == 'proxy'
+    stop = bool(unsafe_authority or active is not None and active['id'] == identity or active_chain or same_boot)
     # Keep a durable record through the directory rename and cleanup, even
     # when the source had no runtime authority.
     atomic(root / 'revoking.json', json.dumps(dict(source_id=identity, revision=revision, protect=stop,
@@ -860,6 +885,13 @@ def revoke_locked(settings, root, manual, stage, stage_settings, authority, iden
         subprocess.run([settings['systemctl'], 'start', 'mihomo-source-revoke.service'], check=True, timeout=25)
         fcntl.flock(authority, fcntl.LOCK_UN)
         subprocess.run([settings['systemctl'], 'stop', stage_settings['core_unit']], check=True, timeout=45)
+        if chain:
+            subprocess.run([settings['systemctl'], 'stop', 'mihomo-entry.service', 'mihomo-entry-network.service',
+                            'mihomo-dns-identity.service'], check=True, timeout=30)
+            for directory in (state / 'chain-entry', Path(stage_settings['runtime']) / 'chain'):
+                if directory.is_dir() and not directory.is_symlink():
+                    shutil.rmtree(directory)
+            (state / 'chain-boundary.json').unlink(missing_ok=True)
         acquire(authority)
         active = None
 
@@ -892,6 +924,9 @@ def revoke_locked(settings, root, manual, stage, stage_settings, authority, iden
 def automatic_refresh(settings, root, lock, *, requested=False, wait=time.sleep):
     manual, stage, stage_settings = refresh_context(settings)
     state = Path(stage_settings['state'])
+    if stage.read_record(state / 'routing.json').get('chain'):
+        manual.cancel_automatic(stage_settings)
+        return
     with manual.download_job(state) as acquired:
         if acquired:
             run_automatic(settings, root, lock, manual, stage, stage_settings, requested, wait)
@@ -909,6 +944,8 @@ def refresh_due(settings, root, manual, stage, stage_settings):
     if source is None:
         return
     state = Path(stage_settings['state'])
+    if stage.read_record(state / 'routing.json').get('chain'):
+        return
     record = stage.read_record(state / 'source-refresh-attempt.json')
     binding = attempt_binding(source, manual, stage, stage_settings)
     now = time.clock_gettime(time.CLOCK_BOOTTIME)
@@ -1093,7 +1130,7 @@ def main():
                 reviews = review_definitions(root, values)
                 print(json.dumps(reviews[0] if len(reviews) == 1 else {'sources': reviews}))
             else:
-                register(root, registration(values), args.digest, args.previous)
+                register(root, registration(values), args.digest, args.previous, requested_chain(settings))
                 print('source registered; run mihomo-source refresh before mihomo-on')
             return
         manual, stage, stage_settings, candidate, mode = prepare_manual(settings, root, lock, args.id, args.revision)

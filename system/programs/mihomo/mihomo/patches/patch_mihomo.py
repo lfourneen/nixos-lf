@@ -167,6 +167,7 @@ replace(root / "adapter/adapter.go", 'func (p *Proxy) DialContext(ctx context.Co
 # Keep the adapter's configured TLS identity and per-protocol handshakes. Only
 # its underlying TCP socket dial selects among the worker-pinned endpoints.
 replace(root / "adapter/parser.go", '\tvar (\n\t\tproxy outbound.ProxyAdapter',
+        '\tbasicOption.LFChainName, _ = mapping["name"].(string)\n'
         '\taddresses, alternateErr := lfguard.ParseNodeAlternates(mapping)\n'
         '\tif alternateErr != nil { return nil, alternateErr }\n'
         '\tif len(addresses) > 0 {\n'
@@ -176,9 +177,9 @@ replace(root / "adapter/parser.go", '\tvar (\n\t\tproxy outbound.ProxyAdapter',
         '\tvar (\n\t\tproxy outbound.ProxyAdapter')
 replace(root / "adapter/outbound/base.go", '"net"', '"net"\n\t"net/netip"\n\t"github.com/metacubex/mihomo/component/lfguard"')
 replace(root / "adapter/outbound/base.go", '\tProviderName string   `proxy:"-"`',
-        '\tProviderName string   `proxy:"-"`\n\tLFNodeAddresses []netip.Addr `proxy:"-"`\n\tLFNodePort int `proxy:"-"`')
+        '\tProviderName string   `proxy:"-"`\n\tLFChainName string `proxy:"-"`\n\tLFNodeAddresses []netip.Addr `proxy:"-"`\n\tLFNodePort int `proxy:"-"`')
 replace(root / "adapter/outbound/base.go", '\treturn cDialer',
-        '\treturn lfguard.WithNodeAlternates(cDialer, b.LFNodeAddresses, b.LFNodePort, b.IPVersion)')
+        '\treturn lfguard.WithChain(lfguard.WithNodeAlternates(cDialer, b.LFNodeAddresses, b.LFNodePort, b.IPVersion), b.LFChainName)')
 replace(root / "adapter/adapter.go",
         'func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (t uint16, err error) {',
         'func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (t uint16, err error) {\n'
@@ -326,6 +327,15 @@ replace(root / "listener/tproxy/tproxy.go",
 replace(root / "listener/tproxy/udp.go",
         '\tl, err := net.ListenPacket("udp", addr)',
         '\tl, err := net.ListenPacket(lfNetwork("udp", addr), addr)')
+# A NAT association is normally keyed only by the client's source socket.
+# Never reuse a DIRECT association for another destination or inlet.
+replace(root / "tunnel/tunnel.go", '\tkey := packet.Key()',
+        '\tkey := packet.Key()\n\tif lfguard.Chain() { key += "\\x00" + metadata.InName + "\\x00" + metadata.RemoteAddress() }')
+replace(root / "tunnel/tunnel.go", '\t\t\t\tif metadata.NetWork == C.UDP && !adapter.SupportUDP() {',
+        '\t\t\t\tif lfguard.Chain() && metadata.NetWork == C.UDP && adapter.Name() != "DIRECT" { return proxies["REJECT"], rule, nil }\n'
+        '\t\t\t\tif metadata.NetWork == C.UDP && !adapter.SupportUDP() {')
+replace(root / "tunnel/tunnel.go", '\t\treturn proxies["DIRECT"], nil, nil',
+        '\t\tif lfguard.Chain() { return proxies["REJECT"], nil, nil }\n\t\treturn proxies["DIRECT"], nil, nil')
 replace(root / "tunnel/tunnel.go", '"github.com/metacubex/mihomo/component/resolver"',
         '"github.com/metacubex/mihomo/component/resolver"\n\t"github.com/metacubex/mihomo/component/lfguard"')
 replace(root / "tunnel/tunnel.go", '\t\t\trawPc, err := retry(ctx,',

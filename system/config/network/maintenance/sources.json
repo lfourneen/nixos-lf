@@ -109,6 +109,7 @@
         "proxy-assurance-vm",
         "proxy-routing",
         "proxy-routing-vm",
+        "proxy-chain-vm",
         "proxy-single-egress-vm",
         "proxy-ip-tunnel-vm"
       ],
@@ -219,6 +220,7 @@
         "proxy-managed-netns-vm",
         "proxy-routing",
         "proxy-routing-vm",
+        "proxy-chain-vm",
         "proxy-single-egress-vm"
       ],
       "entrypoints": [

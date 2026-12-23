@@ -307,7 +307,8 @@ def route(document, host, suffix=False):
             return 'unknown'
         parts = [s.strip() for s in rule.split(',')]
         kind = parts[0].upper()
-        if kind == 'IN-NAME' and len(parts) == 3 and parts[1] == 'lf-strict':
+        if kind == 'IN-NAME' and len(parts) == 3 and (parts[1] == 'lf-strict'
+                or parts[1] == 'lf-identity' and document.get('lf-private-targets', {}).get('chain') is True):
             continue
         if kind in ('MATCH', 'FINAL') and len(parts) == 2:
             return proven(parts[1])

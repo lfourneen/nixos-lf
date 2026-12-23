@@ -26,7 +26,7 @@ def verify_core(settings, readiness):
                 or readiness.get("routing_consistent") is not True
                 or readiness.get("routing_phase") != "ready" or type(epoch) is not int or epoch < 1):
             raise ValueError("current routing policy is not verified")
-        path = profiles[mode]
+        path = profiles["chain-" + mode if readiness.get("chain") else mode]
         expected = json.loads(Path(path).read_text())["expected"]["managed-policy"]
         if expected != readiness.get("routing_policy_digest"):
             raise ValueError("current routing policy digest differs from the browser configuration")

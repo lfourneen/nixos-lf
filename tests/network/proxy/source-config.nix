@@ -12,6 +12,11 @@ assert c.my.proxy.controlledSources && c.my.proxy.strictBrowser;
 assert builtins.length entries == 2;
 assert c.systemd.sockets.mihomo-strict.socketConfig.ListenStream == "/run/mihomo-strict/proxy.sock";
 assert builtins.elem "sockets.target" c.systemd.sockets.mihomo-strict.wantedBy;
+assert c.systemd.sockets.mihomo-identity.socketConfig.ListenStream == "/run/mihomo-identity/proxy.sock";
+assert c.systemd.sockets.mihomo-identity.socketConfig.SocketMode == "0600";
+assert c.systemd.services.mihomo-entry.serviceConfig.User == "mihomo-entry";
+assert c.systemd.services.mihomo-entry.serviceConfig.CapabilityBoundingSet == "";
+assert c.systemd.services.mihomo-entry.serviceConfig.NetworkNamespacePath == "/run/netns/lf-mihomo-entry";
 assert !h.my.firefox.dailyRequireProxy;
 assert builtins.elem c.my.proxy.sourceRoot c.systemd.services.mihomo.serviceConfig.ReadWritePaths;
 assert builtins.elem c.my.proxy.sourceRoot c.systemd.services.profile-refresh-verify.serviceConfig.ReadWritePaths;
@@ -57,6 +62,9 @@ pkgs.runCommand "source-and-browser-config" { nativeBuildInputs = [ pkgs.python3
   assert isolated['requireProxy'] is (not isolated['portalOnly'])
   assert isolated['ephemeral'] is isolated['portalOnly']
   assert isolated['profile'] != browser['profile']
+  if isolated['requireProxy']:
+      assert isolated['proxySocket'] == '/run/mihomo-identity/proxy.sock'
+      assert browser['proxySocket'] == '/run/mihomo-strict/proxy.sock'
   '') entries}
   policy = json.loads(Path('${if c.my.proxy.runtimeRouting then c.my.proxy.routingPolicies.rules else c.my.proxy.activeManagedPolicy}').read_text())
   assert policy['tcp-concurrent'] is True
@@ -95,12 +103,22 @@ pkgs.runCommand "source-and-browser-config" { nativeBuildInputs = [ pkgs.python3
       assert strict['lf-dns-transport']['dns'][role] == [
           'https://1.1.1.1/dns-query#lf-remote', 'https://8.8.8.8/dns-query#lf-remote']
   assert strict['lf-dns-transport']['validation-nameserver'] == []
+  for mode in ('rules', 'proxy-only'):
+      chain = json.loads(Path(routing['policies']['chain-' + mode]).read_text())
+      guard = chain['lf-private-targets']
+      assert guard['chain'] and guard['proxy-only'] == (mode == 'proxy-only')
+      assert guard['strict-inlets'] == ['lf-strict', 'lf-identity']
+      assert guard['identity-dnssec'] == '127.0.0.1:${toString c.my.machine.ports.identityValidator}'
+      assert chain['lf-dns-transport']['validation-nameserver'] == []
+      assert chain['lf-dns-transport']['dns']['nameserver-policy'] == (
+          {'geosite:cn': domestic} if mode == 'rules' else {})
   for role, path in ${builtins.toJSON (pkgs.lib.mapAttrs (_: path: toString path) c.my.proxy.coreValidatorConfigs)}.items():
       validator = Path(path).read_text()
       fields = dict(line.strip().split(': ', 1) for line in validator.splitlines() if ': ' in line)
       assert fields['forward-tcp-upstream'] == 'yes' and fields['forward-first'] == 'no'
       assert fields['forward-addr'] == '127.0.0.1@' + {
           'application': '${toString c.my.machine.ports.coreDnsTransport}',
+          'identity': '${toString c.my.machine.ports.identityTransport}',
           'infrastructure': '${toString c.my.machine.ports.coreDnsBootstrapTransport}',
       }[role]
       assert fields['module-config'] == '"validator iterator"' and fields['val-permissive-mode'] == 'no'

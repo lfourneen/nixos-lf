@@ -316,6 +316,8 @@ def retain_choices(settings, stage, pid, choices):
 
 def check_candidate(settings, stage, validate, *, serving=None):
     """Return a decision without switching authority or sharing the live cache."""
+    if settings.get('routing_state') and stage.read_record(settings['routing_state']).get('chain'):
+        raise stage.RefreshError('network protection active')
     state = Path(settings['state'])
     findings, identity, digest = None, None, ''
     phase = 'input unreadable'

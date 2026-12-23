@@ -7,6 +7,13 @@ const {chromium} = require("playwright");
 const assets = path.resolve(__dirname, "../../../system/programs/mihomo/webui/static");
 const ids = ["a", "b", "c"].map((c) => c.repeat(64));
 const nodes = ["Aurora", "Gemini", "Orion"].map((name, i) => ({name, id: ids[i], type: "Vless", delay: 23}));
+const tokyo = {country: "JP", region: "Tokyo", city: "Shibuya City"};
+const reserve = "d".repeat(64);
+const chainNodes = [...nodes.map(node => ({...node, source: "one", location: tokyo})),
+  {name: "Dawn", id: reserve, source: "one", location: tokyo},
+  {name: "Osaka", id: "e".repeat(64), source: "one", location: {country: "JP", region: "Osaka", city: "Osaka"}},
+  {name: "Other supplier", id: "f".repeat(64), source: "two", location: tokyo},
+  {name: "Unknown", id: "0".repeat(64), source: "one", location: null}];
 const leaves = nodes.map(({name, type, delay}) => ({name, type, delay}));
 const appGroup = "Route / <Apps>";
 const index = fs.readFileSync(path.join(assets, "index.html"), "utf8");
@@ -133,6 +140,328 @@ async function checkInstrumentMotion(page) {
   await expectMotion(false);
 }
 
+async function checkChainList(page, calls, status, pause) {
+  const list = page.locator("#node-list");
+  const rows = list.locator(".data-row");
+  const filter = page.locator("#node-filter");
+  const delay = page.locator("#test-all-nodes");
+  const speed = page.locator("#speed-all-nodes");
+  const confirm = page.locator('#confirmation [value="continue"]');
+  const pressed = () => page.waitForRequest(req => req.url().endsWith("/api/action"));
+  const run = async () => {
+    const offset = calls.length;
+    await Promise.all([pressed(), confirm.click()]);
+    await page.waitForFunction(() => !state.pathJob);
+    return calls.slice(offset);
+  };
+  assert(await page.locator("#route-nodes").isVisible());
+  assert(await page.locator("#browse-exit").isChecked());
+  assert.equal(await rows.count(), chainNodes.length);
+  assert(await rows.first().locator("[data-measure=delay]").isDisabled());
+  assert(await rows.nth(2).locator("[data-measure=delay]").isEnabled());
+  assert(await page.locator("#node-group-wrapper").isHidden());
+  const start = calls.length;
+  await speed.click();
+  assert.match(await page.locator("#confirmation-copy").innerText(), /Aurora/);
+  assert.match(await page.locator("#confirmation-copy").innerText(), /9 MiB/);
+  await page.locator('#confirmation [value="cancel"]').click();
+  assert.equal(calls.length, start);
+  await delay.click();
+  const measured = await run();
+  assert.deepEqual(measured.map(item => item.exit), chainNodes.slice(1).map(node => node.id));
+  assert(measured.every(item => item.action === "speed.measure" && item.direction === "delay"
+    && item.entry === ids[0] && item.generation === status.speed_binding && item.binding === ids[0]));
+  assert.match(await rows.last().innerText(), /64 ms/);
+  assert.match(await rows.nth(4).innerText(), /未响应|No response/);
+  assert.match(await page.locator("#chain-exit-test").innerText(), /64 ms/);
+  await speed.click();
+  const transfers = await run();
+  assert.deepEqual(transfers.map(item => [item.entry, item.exit, item.direction]),
+    chainNodes.slice(1).flatMap(node => (node.id === reserve ? ["download"] : ["download", "upload"])
+      .map(direction => [ids[0], node.id, direction])));
+  assert.match(await rows.nth(3).innerText(), /端点冲突|Endpoint conflict/);
+  assert.doesNotMatch(await rows.nth(3).innerText(), /64 ms/);
+  assert.match(await rows.last().innerText(), /Mbps/);
+  await page.locator("#browse-identity").check();
+  await filter.fill("two");
+  assert.equal(await rows.count(), 1);
+  await speed.click();
+  assert.match(await page.locator("#confirmation-copy").innerText(), /1\.5 MiB/);
+  assert.deepEqual((await run()).map(item => [item.entry, item.exit, item.direction]), [
+    [ids[0], chainNodes[5].id, "download"], [ids[0], chainNodes[5].id, "upload"],
+  ]);
+  assert.match(await rows.first().innerText(), /Mbps/);
+  await filter.fill("");
+  assert.equal(await page.locator("#chain-identity").inputValue(), ids[1]);
+  await page.locator("#browse-entry").check();
+  assert(await rows.nth(1).locator("[data-measure=delay]").isDisabled());
+  assert(await rows.nth(2).locator("[data-measure=delay]").isDisabled());
+  assert.doesNotMatch(await rows.nth(5).innerText(), /Mbps/);
+  await delay.click();
+  assert.match(await page.locator("#confirmation-copy").innerText(), /5 .*入口|5 entries/);
+  const entries = await run();
+  assert.deepEqual(entries.map(item => item.entry), chainNodes.filter((_, i) => ![1, 2].includes(i)).map(node => node.id));
+  assert(entries.every(item => !("exit" in item)));
+  assert.match(await page.locator("#chain-entry-backups").innerText(), /64 ms/);
+  await page.locator("#chain-exit-test").getByText(/浏览节点|Browse nodes/).click();
+  assert(await page.locator("#browse-exit").isChecked());
+  assert.match(await rows.nth(5).innerText(), /Mbps/);
+  await speed.click();
+  const resume = pause();
+  const offset = calls.length;
+  await Promise.all([pressed(), confirm.click()]);
+  await page.locator("#cancel-speed").click();
+  resume();
+  await page.evaluate(() => refresh());
+  assert.equal(calls.length, offset + 1);
+  assert(await page.locator("#speed-progress").isHidden());
+  assert(await delay.isEnabled());
+  assert.equal(await page.locator("#chain-entry").inputValue(), ids[0]);
+  assert.equal(await page.locator("#chain-exit").inputValue(), ids[2]);
+  assert(await page.locator("#chain-save").isDisabled());
+  assert(await list.evaluate(el => el.scrollWidth <= el.clientWidth));
+
+  // Testing a row at the bottom of a long list must leave it in view.
+  const original = chainNodes.length;
+  for (let i = original; i < 144; i++) {
+    chainNodes.push({...chainNodes[0], name: "Node " + i, id: i.toString(16).padStart(64, "0")});
+  }
+  await page.evaluate(() => refresh());
+  assert.equal(await rows.count(), 144);
+  await rows.last().locator("[data-measure=delay]").click();
+  const [last] = await run();
+  assert.equal(last.exit, chainNodes.at(-1).id);
+  assert.match(await rows.last().innerText(), /64 ms/);
+  assert(await list.evaluate(el => el.scrollTop > 0
+    && el.lastElementChild.getBoundingClientRect().top < el.getBoundingClientRect().bottom));
+  assert.equal(await page.locator("#chain-exit").inputValue(), ids[2]);
+  chainNodes.length = original;
+  await page.evaluate(() => refresh());
+}
+
+async function checkChain(page, calls, fixed, status, pause) {
+  await page.locator('nav a[href="#routes"]').click();
+  const enabled = page.locator("#chain-enabled");
+  const save = page.locator("#chain-save");
+  const single = page.locator("#egress-select");
+  const rules = page.locator("#route-rules");
+  const proxyOnly = page.locator("#route-fixed");
+  await save.waitFor({state: "visible"});
+  await page.waitForFunction(() => state.chainCatalog && !state.pending);
+  assert.equal(await page.locator("#view-routes .panel").count(), 1);
+  assert.equal(await page.locator("#view-routes [name=route-mode]").count(), 2);
+  assert.equal(await page.locator(".route-submit button:visible").count(), 1);
+  assert.equal(await page.locator('nav a[href="#nodes"], #view-nodes').count(), 0);
+  assert(await page.locator("#route-nodes").isVisible());
+  assert.equal(await proxyOnly.isChecked(), fixed);
+  assert.equal(await rules.isChecked(), !fixed);
+  assert.equal(await single.isVisible(), fixed);
+  assert(await page.locator("#chain-pickers").isHidden());
+  await rules.check();
+  assert(await single.isHidden());
+  assert.match(await page.locator("#route-explanation").innerText(), /DIRECT/);
+  await proxyOnly.check();
+  assert(await single.isVisible());
+  assert.equal(await single.inputValue(), fixed ? ids[1] : "");
+  assert(await save.isDisabled());
+  await enabled.check();
+  assert(await page.locator("#route-nodes").isVisible());
+  assert(await page.locator("#browse-entry").isChecked());
+  const rows = page.locator("#node-list .data-row");
+  assert.equal(await rows.count(), chainNodes.length);
+  assert(await page.locator("#speed-all-nodes").isEnabled());
+  assert(await page.locator("#test-all-nodes").isEnabled());
+  await rows.nth(5).locator("[data-measure=delay]").click();
+  await page.locator('#confirmation [value="continue"]').click();
+  await rows.nth(5).getByText("64 ms").waitFor();
+  assert.equal(calls.at(-1).entry, chainNodes[5].id);
+  assert(!("exit" in calls.at(-1)));
+  assert.match(await rows.nth(5).innerText(), /64 ms/);
+  assert.equal(await page.locator("#chain-entry").inputValue(), "");
+  await page.locator("#browse-exit").check();
+  assert(await page.locator("#test-all-nodes").isDisabled());
+  await page.locator("#browse-entry").check();
+  assert(await single.isHidden());
+  await page.locator("#chain-entry-filter").fill("aur");
+  assert.equal(await page.locator("#chain-entry option").count(), 2);
+  await rows.first().locator("button").last().click();
+  assert.equal(await page.locator("#chain-entry").inputValue(), ids[0]);
+  await page.locator("#chain-exit").selectOption(ids[0]);
+  assert(await page.locator("#chain-exit-test [data-measure=delay]").isDisabled());
+  assert(await page.locator("#chain-entry-test [data-measure=delay]").isDisabled());
+  assert(await save.isDisabled());
+  await page.locator("#chain-exit").selectOption(ids[2]);
+  const before = calls.length;
+  const test = async (selector, kind, cancel = false) => {
+    await page.locator(selector + " [data-measure=" + kind + "]").click();
+    assert.match(await page.locator("#confirmation").innerText(), /本机公网 IP|public IP/);
+    if (kind === "speed") assert.match(await page.locator("#confirmation").innerText(), /1\.5 MiB/);
+    const started = !cancel && page.waitForRequest(req => req.url().endsWith("/api/action"));
+    await page.locator('#confirmation [value="' + (cancel ? "cancel" : "continue") + '"]').click();
+    if (!cancel) {
+      await started;
+      await page.waitForFunction(([selector, kind]) => !state.pathJob && document.querySelector(selector + " output").textContent
+        .includes(kind === "speed" ? "Mbps" : " ms"), [selector, kind]);
+    }
+  };
+  await test("#chain-entry-test", "delay", true);
+  assert.equal(calls.length, before);
+  await test("#chain-entry-test", "delay");
+  assert.deepEqual(calls.at(-1), {action: "speed.measure", direction: "delay", entry: ids[0],
+    sample: "batch", generation: status.speed_binding, binding: ids[2]});
+  await test("#chain-exit-test", "speed");
+  assert.deepEqual(calls.slice(before + 1), ["download", "upload"].map(direction =>
+    ({action: "speed.measure", direction, entry: ids[0], exit: ids[2],
+      sample: "batch", generation: status.speed_binding, binding: ids[2]})));
+  assert.match(await page.locator("#chain-exit option:checked").innerText(), /Mbps/);
+  await page.locator("#chain-entry-filter").fill("Gemini");
+  assert.doesNotMatch(await page.locator("#chain-exit option:checked").innerText(), /Mbps/);
+  await page.locator("#chain-entry-filter").fill("");
+  await page.locator("#chain-entry").selectOption(ids[1]);
+  assert.doesNotMatch(await page.locator("#chain-exit-picker").innerText(), /Mbps/);
+  await page.locator("#chain-entry").selectOption(ids[0]);
+  assert.match(await page.locator("#chain-exit-test").innerText(), /Mbps/);
+  await page.locator("#chain-independent").check();
+  assert(await save.isDisabled());
+  await page.locator("#chain-identity").selectOption(ids[1]);
+  const backups = page.locator("#chain-entry-backup");
+  assert.equal(await backups.locator("option").count(), 2);
+  assert.match(await page.locator("#chain-entry-location").innerText(), /JP.*Tokyo.*Shibuya/);
+  await backups.selectOption(reserve);
+  assert(await page.locator("#chain-exit-backup").isDisabled());
+  await page.locator("#chain-entry-backups li > button").click();
+  assert(await page.locator("#chain-exit-backup").isEnabled());
+  await backups.selectOption(reserve);
+  assert(await single.isDisabled());
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await rules.check();
+  if (!fixed) {
+    await save.click();
+    await page.locator('#confirmation [value="continue"]').click();
+    await page.waitForFunction(() => /分流规则组|rule group/.test(document.querySelector("#notice").textContent));
+    assert.doesNotMatch(await page.locator("#notice").innerText(), /来源或路由已更新|source or route changed/);
+    assert.equal(calls.at(-1).mode, "rules");
+    await proxyOnly.check();
+  }
+  await save.click();
+  assert.match(await page.locator("#confirmation").innerText(), /Dawn/);
+  assert.match(await page.locator("#confirmation").innerText(), /本机公网 IP|public IP/);
+  await page.locator('#confirmation [value="continue"]').click();
+  await page.waitForFunction(() => document.querySelector("#chain-identity-status").textContent.includes("Gemini"));
+  assert.deepEqual(calls.at(-1), {action: "proxy.routing", mode: fixed ? "rules" : "proxy-only", binding: ids[2],
+    chain: "on", entry: ids[0], exit: ids[2], identity: ids[1], entry_backup: [reserve]});
+  await page.evaluate(() => refresh());
+  await page.evaluate(() => refresh());
+  assert.match(await page.locator("#chain-status").innerText(), /Aurora.*Orion/);
+  assert.match(await page.locator("#chain-recovery").innerText(), /国家或城市不同|city mismatch/);
+  assert.match(await page.locator("#chain-entry-backups").innerText(), /Dawn/);
+  assert.match(await page.locator("#chain-checks").innerText(), /IPv6 探测超时|IPv6 probe timed out/);
+  assert.match(await page.locator("#chain-checks").innerText(), /不会改走直连|never retries over a direct connection/);
+  assert.match(await page.locator("#chain-identity-status").innerText(), /当前已放行|Traffic allowed/);
+  assert.match(await page.locator("#chain-checks").innerText(), /城市不一致|cities differ/);
+  assert.match(await page.locator("#chain-fault").innerText(), /Dawn/);
+  assert.doesNotMatch(await page.locator("#chain-exit-test").innerText(), /Mbps/);
+  await checkChainList(page, calls, status, pause);
+  await test("#chain-entry-backups", "delay");
+  assert.equal(calls.at(-1).entry, reserve);
+  assert(!("exit" in calls.at(-1)));
+  await test("#chain-identity-test", "speed");
+  assert.equal(calls.at(-1).entry, ids[0]);
+  assert.equal(calls.at(-1).exit, ids[1]);
+  assert.equal(calls.at(-1).binding, ids[0]);
+  // Replacing the core invalidates results and stops a batch before the next request.
+  const release = pause();
+  const first = page.waitForRequest(req => req.url().endsWith("/api/action"));
+  const offset = calls.length;
+  await page.locator("#speed-all-nodes").click();
+  await page.locator('#confirmation [value="continue"]').click();
+  assert.equal((await first).postDataJSON().direction, "download");
+  status.speed_binding = status.speed_binding === ids[0] ? ids[1] : ids[0];
+  await page.evaluate(() => refresh());
+  release();
+  assert(await page.locator("#speed-progress").isHidden());
+  assert.equal(calls.length, offset + 1);
+  assert.doesNotMatch(await page.locator("#chain-identity option:checked").innerText(), /Mbps/);
+  assert.doesNotMatch(await page.locator("#chain-entry-backups").innerText(), /64 ms/);
+  const resume = pause();
+  const started = page.waitForRequest(req => req.url().endsWith("/api/action"));
+  await page.locator("#chain-exit-test [data-measure=speed]").click();
+  await page.locator('#confirmation [value="continue"]').click();
+  assert.equal((await started).postDataJSON().direction, "download");
+  await page.locator("#chain-exit-test button").click();
+  resume();
+  await page.evaluate(() => refresh());
+  assert.equal(calls.at(-1).direction, "download");
+  assert.doesNotMatch(await page.locator("#chain-exit-test").innerText(), /Mbps/);
+  assert.match(await page.locator("#chain-entry-location").innerText(), /首次实测|original observation/i);
+  assert(await enabled.isChecked());
+  assert.equal(await proxyOnly.isChecked(), !fixed);
+  if (await page.locator('html[lang="en"]').count()) {
+    assert.doesNotMatch(await page.locator(".route-editor").innerText(), /[\u4e00-\u9fff]/);
+  }
+  assert(await single.isHidden());
+  assert(await save.isDisabled());
+  assert.match(await page.locator("#route-live").innerText(), /双跳|Two hops/);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (fixed) {
+    Object.assign(status, {mode: "blocked", ready: false, identity_ready: false});
+    await page.evaluate(() => refresh());
+    assert.match(await page.locator("#mode-detail").textContent(), /双跳验证未通过|Chain verification failed/);
+    assert(await page.locator("#recovery").isHidden());
+    assert(await page.locator("#chain-entry-test [data-measure=delay]").isDisabled());
+    assert(await page.locator("#speed-all-nodes").isDisabled());
+    assert(await page.locator("#test-all-nodes").isDisabled());
+    assert.equal(await page.locator("#node-list [data-measure]:enabled").count(), 0);
+    assert(await save.isEnabled());
+  }
+  const count = calls.length;
+  await enabled.uncheck();
+  assert.equal(await proxyOnly.isChecked(), !fixed);
+  assert(await page.locator("#chain-pickers").isHidden());
+  await proxyOnly.check();
+  assert.equal(await single.inputValue(), fixed ? ids[1] : "");
+  assert.equal(await save.isDisabled(), !fixed);
+  assert.match(await save.innerText(), /返回固定出口|Return to Fixed egress/);
+  await rules.check();
+  assert(await single.isHidden());
+  assert.match(await save.innerText(), /返回规则路由|Return to Rule routing/);
+  assert.match(await page.locator("#route-live").innerText(), fixed ? /流量已阻断|Traffic blocked/ : /双跳|Two hops/);
+  assert.match(await page.locator("#route-preview").innerText(), /单跳|Single hop/);
+  await save.click();
+  assert.match(await page.locator("#confirmation-copy").innerText(), /DIRECT/);
+  await page.locator('#confirmation [value="cancel"]').click();
+  assert.equal(calls.length, count);
+  assert.match(await page.locator("#chain-status").innerText(), /Aurora.*Orion/);
+  const wide = page.viewportSize().width > 600;
+  const exit = wide ? (fixed ? ids[1] : null) : ids[0];
+  if (exit) {
+    await proxyOnly.check();
+    if (!wide) await single.selectOption(exit);
+  }
+  await save.click();
+  await page.locator('#confirmation [value="continue"]').click();
+  await page.waitForFunction(() => !state.status.chain && !state.pending);
+  assert.deepEqual(calls.at(-1), {action: "proxy.routing", mode: exit ? "proxy-only" : "rules", binding: ids[0],
+    chain: "off", ...(exit ? {egress: exit} : {})});
+  assert.equal(await single.isVisible(), Boolean(exit));
+  assert.match(await page.locator("#route-live").innerText(), /单跳|Single hop/);
+
+  // A regular single-hop edit must not send chain fields or reuse an old binding.
+  await page.waitForFunction(() => state.chainCatalog && !state.chainCatalog.chain);
+  if (exit) {
+    await rules.check();
+  } else {
+    await proxyOnly.check();
+    await single.selectOption(ids[1]);
+  }
+  await save.click();
+  await page.locator('#confirmation [value="continue"]').click();
+  await page.waitForFunction(expected => state.status.routing_applied === expected && !state.pending,
+    exit ? "rules" : "proxy-only");
+  assert.deepEqual(calls.at(-1), {action: "proxy.routing", ...(exit ? {mode: "rules"}
+    : {mode: "proxy-only", binding: ids[2], egress: ids[1]})});
+}
+
 async function check(browser, {fixed, language, width}) {
   const page = await browser.newPage({viewport: {width, height: 900}, reducedMotion: "reduce"});
   page.setDefaultTimeout(8500);
@@ -171,7 +500,10 @@ async function check(browser, {fixed, language, width}) {
     let result = {
       "/api/pair": {token: "x".repeat(40), expires_in: 60},
       "/api/status": status, "/api/nodes": {groups, leaves},
-      "/api/egress": {binding: ids[2], nodes}, "/api/sources": sources,
+      "/api/egress": {binding: status.chain ? ids[0] : ids[2], nodes}, "/api/sources": sources,
+      "/api/chain": {binding: status.chain ? ids[0] : ids[2], nodes: chainNodes, mode: status.routing_applied,
+        observed: status.chain && {entry: tokyo},
+        chain: status.chain, identity_preference: status.chain?.identity, single_egress: fixed ? ids[1] : null},
       "/api/rule-egress": rule,
     }[name];
     if (name === "/api/rule-egress" && !rule.group) {
@@ -180,6 +512,21 @@ async function check(browser, {fixed, language, width}) {
     if (name === "/api/action") {
       const body = route.request().postDataJSON();
       calls.push(body);
+      if (body.action === "proxy.routing") {
+        if (!fixed && body.chain === "on" && body.mode === "rules") {
+          return route.fulfill({status: 409, json: {ok: false, error: "ambiguous-chain-rules"}});
+        }
+        const {entry, exit, identity} = body;
+        Object.assign(status, {mode: "proxy", ready: true,
+          chain: body.chain === "on" ? {entry, exit, identity, backups: {entry: body.entry_backup}} : null,
+          routing_applied: body.mode, routing_requested: body.mode, egress_requested: exit || body.egress,
+          identity_ready: true, chain_recovery: {role: "entry", result: "different"},
+          chain_checks: {at: 1700000000, phase: "baseline", checks: {entry: "ok", exit: "ok", identity: "ipv6-timeout"},
+            city_issues: {entry: "family-mismatch"}},
+          chain_fault: {at: 1699999900, role: "entry", issue: "unreachable", node: reserve},
+          routing_epoch: status.routing_epoch + 1});
+        return route.fulfill({json: {ok: true, result: {result: "applied"}}});
+      }
       if (body.action === "nodes.use") {
         groups[2].selected = rule.node = body.name;
         return route.fulfill({json: {ok: true, result: {selected: body.name}}});
@@ -188,6 +535,14 @@ async function check(browser, {fixed, language, width}) {
         return route.fulfill({json: {ok: true, result: {delay: body.name === "Orion" ? null : 32}}});
       }
       if (hold) await hold;
+      if (body.action === "speed.measure" && body.entry) {
+        if (body.direction === "download" && body.exit === reserve) {
+          return route.fulfill({status: 409, json: {ok: false, error: "overlapping-chain-endpoints"}});
+        }
+        return route.fulfill({json: {ok: true, result: body.direction === "delay"
+          ? {delay: body.exit === chainNodes[4].id ? null : 64}
+          : {status: "ok", mbps: 24.25, setup_ms: 43}}}).catch(() => {});
+      }
       if (body.action === "nodes.delay-group") {
         return route.fulfill({json: {ok: true, result: {delays: {Aurora: 41, Gemini: null}}}});
       }
@@ -199,6 +554,7 @@ async function check(browser, {fixed, language, width}) {
   try {
     await page.goto("http://console.invalid/#nodes");
     if (!fixed) await checkPairing(page, width, language);
+    await page.waitForURL("**/#routes");
     const cn = language === "zh";
     const all = page.locator("#speed-all-nodes");
     await page.waitForSelector("#speed-all-nodes:enabled");
@@ -371,8 +727,13 @@ async function check(browser, {fixed, language, width}) {
     }
     await checkOverview(page, fixed);
     if (!fixed && language === "en") await checkInstrumentMotion(page);
+    await checkChain(page, calls, fixed, status, () => {
+      let resume;
+      hold = new Promise(resolve => { resume = resolve; });
+      return resume;
+    });
     assert.deepEqual(errors, []);
-    console.log(language, width, status.routing_applied, "passed");
+    console.log(language, width, fixed ? "proxy-only" : "rules", "passed");
   } finally {
     if (errors.length) console.error(errors);
     await page.close();

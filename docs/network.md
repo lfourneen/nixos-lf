@@ -64,12 +64,12 @@ Health evaluation looks at the core's service cgroup, namespace-specific passive
 
 `data_plane_ok`, `route_ok`, `dns_ok`, and `tun_ok` report per-layer verdicts (`null` means unproven or out of scope), and only an overall `ok=true` authorizes **B** or renews its lease. `health.json.scope` records what the invocation covered: `scope.requests` lists active request paths (empty for `--fast`), and the WireGuard exit adds real-address DNS plus native IPv4/IPv6 echo to the full proof. `scope.udp_data_plane="not-probed"` makes the UDP boundary explicit—listener identity is checked, while UDP reachability and association return traffic are not continuously probed, so a UDP-only outage can leave **B** and its TCP verdict healthy. In runtime `proxy-only`, the selected adapter reports `unsupported` when it lacks UDP, and IPv6 target support depends on the node.
 
-Mode **B** has two routing selections:
+Choose a [routing policy](proxy.md#routing-policy) for **B** in **Routes & nodes**. Running `mihomo-on` starts the proxy with the current selection.
 
-- `rules`: run the subscription's own routing rules. Traffic the rules send to DIRECT leaves directly; the Nodes page can switch rule-group nodes or measure latency. Use this for normal split routing.
-- `proxy-only`: all managed application and DNS egress goes through one approved fixed exit. DIRECT is not used and rule groups no longer affect application egress. The exit list contains only nodes from the currently selected subscription that passed review and are reachable from the catch-all; switch subscriptions on the Subscriptions page and let them verify first. Changing the selection or the exit goes through **C** and returns to **B** only after a complete health proof; a failure stays in **C**. Leave fixed exit with `mihomo-routing rules`.
+- Choose `rules` to follow the subscription’s rules, including `DIRECT`. On a single hop, use the list below the controls to switch group members and test speeds.
+- Choose `proxy-only` to proxy managed applications and DNS and ignore `DIRECT`. Single fixed exits come from reviewed nodes reachable from the active subscription’s catch-all. Use `mihomo-routing rules` to restore split routing.
 
-Both commands transition through **C** and wait for verified **B**, while `proxy-status` shows the selection and transaction state in **B** and **C**. `mihomo-off`/`mihomo-on` preserves the choice within the current boot, and rebooting resets to `rules` (see [routing policy](proxy.md#routing-policy)). `mihomo-on` only enters **B**; it does not choose `rules` or `proxy-only` for you.
+Both modes support a [proxy chain](proxy.md#two-subscription-hops). Changes enter **C** and return to **B** only after verification. Check the applied state with `proxy-status`. For a single hop, `mihomo-off` remembers the selection for this boot. With two hops it clears the chain and resets routing to `rules`. Rebooting also resets routing to `rules`.
 
 ### B authorization lifetime
 

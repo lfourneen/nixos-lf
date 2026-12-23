@@ -869,12 +869,24 @@ class Probe:
                 or value.get('boot_id') != (Path(self.settings['runtime']) / 'boot-id').read_text().strip():
             raise ProbeFailure('config', 'routing policy or transaction differs')
         keys = ['routing_requested', 'routing_epoch', 'routing_policy_digest']
-        if value['routing_requested'] == 'proxy-only' and 'egress_epoch' in value:
+        if (value['routing_requested'] == 'proxy-only' or value.get('chain')) and 'egress_epoch' in value:
             manifest = json.loads((Path(self.settings['effective_directory']) / 'source-manifest.json').read_text())
             if not re.fullmatch('[a-f0-9]{64}', str(value.get('egress_requested'))) \
                     or manifest.get('egress_id') != value['egress_requested']:
                 raise ProbeFailure('config', 'egress snapshot differs from selected leaf')
             keys += ['egress_requested', 'egress_epoch']
+        if value.get('chain'):
+            manifest = json.loads((Path(self.settings['effective_directory']) / 'source-manifest.json').read_text())
+            if manifest.get('chain') != value['chain']:
+                raise ProbeFailure('config', 'chain snapshot differs')
+            spec = importlib.util.spec_from_file_location('proxy_authorization', self.settings['authorization_module'])
+            auth = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(auth)
+            try:
+                value['entry_stamp'] = auth.entry_stamp()
+            except (ValueError, OSError) as error:
+                raise ProbeFailure('listener', 'entry service unavailable') from error
+            keys += ['chain', 'entry_stamp']
         return {key: value[key] for key in keys}
 
     def real_dns(self):
@@ -1550,7 +1562,8 @@ class Probe:
 
     def rules_outage(self, error):
         """Identify a failed foreign path under the current Rules authority."""
-        if (not self.settings.get('authorization_module') or self.routing.get('routing_requested') != 'rules'
+        if (self.routing.get('chain') or not self.settings.get('authorization_module')
+                or self.routing.get('routing_requested') != 'rules'
                 or self.core_mode != 'rule' or error.layer not in ('obs', 'dns', 'node', 'application')
                 or 'mixed-request' not in self.failure_stages or self.diagnostics['route_ok'] is True):
             return False
@@ -1701,7 +1714,7 @@ class Probe:
         if not fast and self.routing.get('egress_requested'):
             graph = self.api('/proxies')['proxies']
             selected = graph['lf-remote']['now']
-            self.diagnostics['node_udp_supported'] = graph[selected].get('udp') is True
+            self.diagnostics['node_udp_supported'] = not self.routing.get('chain') and graph[selected].get('udp') is True
         if fast:
             self.timed('ip_tunnel', lambda: self.ip_tunnel(fast=True))
             return fingerprint

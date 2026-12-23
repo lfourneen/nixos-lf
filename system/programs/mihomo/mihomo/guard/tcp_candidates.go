@@ -80,6 +80,54 @@ func raceTCP[T io.Closer](ctx context.Context, candidates []netip.Addr, dial fun
 	return zero, netip.Addr{}, last
 }
 
+// Only root-projected leaves can reach the entry. Its listeners each have
+// one immutable TCP target. No SOCKS request or user-chosen address crosses
+// this link. The adapter still sees the original peer for TLS and handshakes.
+type chainDialer struct {
+	C.Dialer
+	relay string
+}
+
+func (d chainDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if network != "tcp" && network != "tcp4" && network != "tcp6" {
+		return nil, errors.New("chain requires TCP")
+	}
+	if d.relay == "" {
+		select {
+		case conn := <-probeStreams:
+			return conn, nil
+		default:
+			return nil, errors.New("no remaining probe stream")
+		}
+	}
+	var relay net.Dialer
+	return relay.DialContext(ctx, "tcp4", d.relay)
+}
+
+func (d chainDialer) ListenPacket(context.Context, string, string, netip.AddrPort) (net.PacketConn, error) {
+	return nil, errors.New("chain requires TCP")
+}
+
+// Only the short-lived observation command supplies these anonymous streams.
+// They are connected to a single pinned peer before carrying a TLS request.
+var probeStreams <-chan net.Conn
+
+func SetProbeStreams(streams <-chan net.Conn) { probeStreams = streams }
+
+func WithChain(d C.Dialer, name string) C.Dialer {
+	if Chain() {
+		switch name {
+		case "lf-chain-observer":
+			return chainDialer{d, ""}
+		case "lf-exit":
+			return chainDialer{d, "10.255.252.2:19001"}
+		case "lf-identity-exit":
+			return chainDialer{d, "10.255.252.2:19002"}
+		}
+	}
+	return d
+}
+
 type nodeDialer struct {
 	C.Dialer
 	primary string

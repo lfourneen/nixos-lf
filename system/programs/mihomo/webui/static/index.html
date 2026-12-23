@@ -44,8 +44,7 @@
       <nav aria-label="页面" data-i18n-aria="页面">
         <a href="#overview" data-view="overview" aria-current="page"><span class="nav-mark nav-overview" aria-hidden="true"></span>概览</a>
         <a href="#sources" data-view="sources"><span class="nav-mark nav-sources" aria-hidden="true"></span>订阅</a>
-        <a href="#nodes" data-view="nodes"><span class="nav-mark nav-nodes" aria-hidden="true"></span>节点</a>
-        <a href="#routes" data-view="routes"><span class="nav-mark nav-routes" aria-hidden="true"></span>路由</a>
+        <a href="#routes" data-view="routes"><span class="nav-mark nav-routes" aria-hidden="true"></span>路由与节点</a>
         <a href="#settings" data-view="settings"><span class="nav-mark nav-settings" aria-hidden="true"></span>设置</a>
       </nav>
       <div class="rail-footer">
@@ -128,7 +127,7 @@
                 <p id="mode-detail" class="mode-detail"></p>
                 <div class="hero-actions">
                   <button id="proxy-toggle" class="button primary" type="button" disabled>启动代理</button>
-                  <a class="button dark" href="#routes">路由控制 <span class="button-arrow" aria-hidden="true">↗</span></a>
+                  <a class="button dark" href="#routes">路由与节点 <span class="button-arrow" aria-hidden="true">↗</span></a>
                 </div>
               </div>
               <div class="hero-side">
@@ -159,7 +158,7 @@
                   <dt>运行来源</dt><dd id="overview-source-active">—</dd>
                   <dt>刷新结果</dt><dd id="overview-source-result">—</dd>
                 </dl>
-                <p id="source-rollback" class="hint" hidden>请求的来源未通过健康验证，系统仍在使用运行来源。可在“路由控制”中选择该来源的固定出口重试。</p>
+                <p id="source-rollback" class="hint" hidden>请求的来源未通过健康验证，系统仍在使用运行来源。可在“路由与节点”中选择该来源的固定出口重试。</p>
                 <a class="text-link" href="#sources">管理订阅 <span aria-hidden="true">↗</span></a>
               </section>
               <section class="panel" aria-labelledby="network-title" data-draft="antenna">
@@ -190,77 +189,90 @@
             </div>
           </section>
 
-          <section id="view-nodes" class="view" aria-label="节点" hidden data-i18n-aria="节点">
-            <div class="panel">
+          <section id="view-routes" class="view" aria-label="路由与节点" hidden data-i18n-aria="路由与节点">
+            <section class="panel route-editor" aria-labelledby="route-title">
               <div class="section-toolbar">
-                <div><h2 id="nodes-title">规则组</h2><p id="nodes-description">在规则组内切换节点、测速或测延迟。</p></div>
-                <div class="button-group">
-                  <button id="test-paths" type="button" class="button outline" hidden>三路检查</button>
-                  <button id="speed-all-nodes" type="button" class="button outline" disabled>全部测速</button>
-                  <button id="test-all-nodes" type="button" class="button outline" disabled>全部测延迟</button>
-                  <button id="reload-nodes" type="button" class="button outline">重新读取</button>
+                <h2 id="route-title">路由模式</h2>
+                <span id="route-live" class="tag"></span>
+              </div>
+              <div class="route-current" role="status">
+                <p id="chain-status"></p>
+                <p id="chain-identity-status"></p>
+                <p id="chain-recovery" hidden></p>
+                <div id="chain-diagnosis" hidden>
+                  <div id="chain-checks"></div>
+                  <p id="chain-fault"></p>
                 </div>
               </div>
-              <div class="speed-progress" id="speed-progress" hidden>
-                <span id="speed-current" role="status"></span>
-                <progress id="speed-complete" aria-labelledby="speed-current"></progress>
-                <button id="cancel-speed" type="button" class="button small outline">取消测速</button>
+              <div class="route-switch" role="radiogroup" aria-labelledby="route-title" aria-describedby="route-explanation">
+                <label><input type="radio" name="route-mode" id="route-rules" value="rules" checked>
+                  <span>规则路由</span><code>rules</code></label>
+                <label><input type="radio" name="route-mode" id="route-fixed" value="proxy-only">
+                  <span>仅代理</span><code>proxy-only</code></label>
               </div>
-              <div class="node-filters">
-                <div id="node-group-wrapper">
-                  <div class="group-heading">
-                    <label for="node-group">规则组</label>
-                    <label id="node-advanced-wrapper" class="check-label" hidden><input type="checkbox" id="node-advanced">高级选项</label>
+              <p id="route-explanation" class="hint"></p>
+              <div class="route-chain-toggle">
+                <label class="check-label" id="chain-title"><input type="checkbox" id="chain-enabled" aria-controls="chain-pickers" aria-describedby="chain-help">链式代理</label>
+                <span id="chain-help"></span>
+              </div>
+              <div id="single-choice" hidden>
+                <label for="egress-select">单跳固定出口</label>
+                <select id="egress-select"></select>
+                <p class="hint"><span>当前订阅</span> · <strong id="fixed-source">—</strong></p>
+              </div>
+              <div id="chain-pickers" hidden>
+                <label class="check-label"><input type="checkbox" id="chain-independent" aria-controls="chain-identity-picker">Firefox Identity 独立出口</label>
+                <div class="chain-grid">
+                  <div id="chain-entry-picker">
+                    <label for="chain-entry">代理 1（入口）</label>
+                    <input id="chain-entry-filter" type="search" placeholder="搜索节点" data-i18n-placeholder="搜索节点" aria-label="代理 1（入口）" data-i18n-aria="代理 1（入口）">
+                    <select id="chain-entry"></select>
+                    <div class="path-test" id="chain-entry-test"></div>
+                    <p class="hint" id="chain-entry-location"></p>
+                    <label for="chain-entry-backup">手选备用（按添加顺序）</label>
+                    <select id="chain-entry-backup"></select>
+                    <ol class="chain-backups" id="chain-entry-backups"></ol>
                   </div>
-                  <select id="node-group" aria-describedby="node-group-help"></select>
+                  <div id="chain-exit-picker">
+                    <label for="chain-exit">代理 2（出口）</label>
+                    <input id="chain-exit-filter" type="search" placeholder="搜索节点" data-i18n-placeholder="搜索节点" aria-label="代理 2（出口）" data-i18n-aria="代理 2（出口）">
+                    <select id="chain-exit"></select>
+                    <div class="path-test" id="chain-exit-test"></div>
+                    <p class="hint" id="chain-exit-location"></p>
+                    <label for="chain-exit-backup">手选备用（按添加顺序）</label>
+                    <select id="chain-exit-backup"></select>
+                    <ol class="chain-backups" id="chain-exit-backups"></ol>
+                  </div>
+                  <div id="chain-identity-picker">
+                    <label for="chain-identity">身份出口</label>
+                    <input id="chain-identity-filter" type="search" placeholder="搜索节点" data-i18n-placeholder="搜索节点" aria-label="身份出口" data-i18n-aria="身份出口">
+                    <select id="chain-identity"></select>
+                    <div class="path-test" id="chain-identity-test"></div>
+                    <p class="hint" id="chain-identity-location"></p>
+                    <label for="chain-identity-backup">手选备用（按添加顺序）</label>
+                    <select id="chain-identity-backup"></select>
+                    <ol class="chain-backups" id="chain-identity-backups"></ol>
+                  </div>
                 </div>
-                <label>筛选节点 <input type="search" id="node-filter" placeholder="搜索名称或协议" data-i18n-placeholder="搜索名称或协议"></label>
+                <p id="path-test-help" class="hint"></p>
+                <p class="hint">优先自动尝试同订阅、服务器同城的节点，全部失败后才尝试手选备用。两种候选的 IPv4 和 IPv6 都须与首次实测同城，香港按全港处理。</p>
+                <p class="hint"><a href="https://db-ip.com" target="_blank" rel="noreferrer noopener">IP Geolocation by DB-IP</a></p>
               </div>
-              <p id="node-group-help" class="hint" hidden></p>
-              <p id="node-checks" class="hint" hidden></p>
-              <div id="node-list" class="data-list"></div>
-              <p id="node-empty" class="empty" hidden></p>
-            </div>
-          </section>
-
-          <section id="view-routes" class="view" aria-label="路由" hidden data-i18n-aria="路由">
-            <section class="panel mode-help" aria-labelledby="mode-help-title">
-              <div class="section-toolbar">
+              <div class="route-submit">
                 <div>
-                  <h2 id="mode-help-title">路由模式</h2>
-                  <p>两种模式只能选一种。切换时，系统会先进入保护模式 C 进行验证。</p>
+                  <strong id="route-preview" aria-live="polite"></strong>
+                  <p id="route-note" class="hint"></p>
                 </div>
+                <button id="chain-save" type="button" class="button primary" disabled>应用更改</button>
               </div>
-              <div class="route-panels">
-                <section class="panel" aria-labelledby="rules-title">
-                  <div class="section-toolbar"><h3 id="rules-title">规则路由 <code>rules</code></h3><span id="applied-rules" class="tag" hidden>已应用</span></div>
-                  <p>按订阅自带的分流规则运行。规则允许直连的流量会直接出网，其余流量按规则组走代理。你可以在“节点”页切换规则组节点，也可以测试节点延迟。</p>
-                  <p class="hint">从固定出口切回规则路由需要管理员授权。</p>
-                  <div class="card-actions"><button id="rules-action" type="button" class="button outline">切换到规则路由</button></div>
-                </section>
-                <section class="panel" aria-labelledby="fixed-title">
-                  <div class="section-toolbar"><h3 id="fixed-title">固定出口 <code>proxy-only</code></h3><span id="applied-fixed" class="tag" hidden>已应用</span></div>
-                  <p>所有受管应用和 DNS 都只通过一个已审核节点出网。规则中的 DIRECT 不会生效，规则组的选择也不再影响应用出口。切换模式或更换节点时，系统会先进入保护模式 C，验证通过后才回到 B。如果验证失败，会停在 C 等待处理。</p>
-                  <p class="hint"><span data-i18n="当前订阅：">当前订阅：</span><strong id="fixed-source">—</strong><span data-i18n="。只显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请先在“订阅”页切换。">。只显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请先在“订阅”页切换。</span></p>
-                  <label for="egress-select">已审核出口</label>
-                  <select id="egress-select"></select>
-                  <div class="card-actions"><button id="fixed-action" type="button" class="button primary">应用固定出口</button></div>
-                </section>
-              </div>
-            </section>
-            <section class="panel" aria-labelledby="pending-title">
-              <div class="section-toolbar"><h2 id="pending-title">策略事务</h2><span class="tag">请求 ≠ 生效</span></div>
-              <div class="transaction-grid">
+              <details class="route-details">
+                <summary>路由详情</summary>
                 <dl class="properties">
                   <dt>请求策略</dt><dd id="route-requested">—</dd>
                   <dt>生效策略</dt><dd id="route-applied">—</dd>
                   <dt>事务阶段</dt><dd id="route-phase">—</dd>
                 </dl>
-                <div class="transaction-note">
-                  <span class="transaction-mark" aria-hidden="true"></span>
-                  <p>请求策略是目标，生效策略是当前已经过验证并正在运行的模式。两者不同说明事务仍在保护模式 C 中验证，请不要把请求当成已经生效。</p>
-                </div>
-              </div>
+              </details>
               <div id="recovery" class="recovery" hidden>
                 <div><h3>恢复被阻断的代理</h3><p>可以尝试使用缓存，或请求管理员授权重新下载。</p></div>
                 <div class="button-group">
@@ -268,6 +280,45 @@
                   <button id="recover-download" class="button outline" type="button">重新下载</button>
                 </div>
               </div>
+              <section id="route-nodes" aria-labelledby="nodes-title" hidden>
+                <div class="section-toolbar">
+                  <div><h2 id="nodes-title">规则组</h2><p id="nodes-description">在规则组内切换节点、测速或测延迟。</p></div>
+                  <div class="button-group">
+                    <button id="test-paths" type="button" class="button outline" hidden>三路检查</button>
+                    <button id="speed-all-nodes" type="button" class="button outline" disabled>全部测速</button>
+                    <button id="test-all-nodes" type="button" class="button outline" disabled>全部测延迟</button>
+                    <button id="reload-nodes" type="button" class="button outline">重新读取</button>
+                  </div>
+                </div>
+                <div class="speed-progress" id="speed-progress" hidden>
+                  <span id="speed-current" role="status"></span>
+                  <progress id="speed-complete" aria-labelledby="speed-current"></progress>
+                  <button id="cancel-speed" type="button" class="button small outline">取消测速</button>
+                </div>
+                <div class="node-filters">
+                  <div id="chain-browser" hidden>
+                    <span id="chain-browser-label">测试位置</span>
+                    <div class="route-switch" role="radiogroup" aria-labelledby="chain-browser-label">
+                      <label><input type="radio" name="browse-hop" id="browse-entry" value="entry" checked><span>入口</span></label>
+                      <label><input type="radio" name="browse-hop" id="browse-exit" value="exit"><span>系统出口</span></label>
+                      <label id="browse-identity-label"><input type="radio" name="browse-hop" id="browse-identity" value="identity"><span>身份出口</span></label>
+                    </div>
+                  </div>
+                  <div id="node-group-wrapper">
+                    <div class="group-heading">
+                      <label for="node-group">规则组</label>
+                      <label id="node-advanced-wrapper" class="check-label" hidden><input type="checkbox" id="node-advanced">高级选项</label>
+                    </div>
+                    <select id="node-group" aria-describedby="node-group-help"></select>
+                  </div>
+                  <label>筛选节点 <input type="search" id="node-filter" placeholder="搜索名称或协议" data-i18n-placeholder="搜索名称或协议"></label>
+                </div>
+                <p id="chain-list-summary" class="hint" hidden></p>
+                <p id="node-group-help" class="hint" hidden></p>
+                <p id="node-checks" class="hint" hidden></p>
+                <div id="node-list" class="data-list"></div>
+                <p id="node-empty" class="empty" hidden></p>
+              </section>
             </section>
           </section>
 

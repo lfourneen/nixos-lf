@@ -331,6 +331,35 @@ class ConsoleTests(unittest.TestCase):
             sessions.revoke()
             self.assertFalse(sessions.transferring(ticket))
 
+    def test_chain_measurement_requires_a_live_generation_and_a_paired_session(self):
+        _, headers = self.pair()
+        request = dict(action="speed.measure", entry=EGRESS_A, exit=EGRESS_B, binding=EGRESS_B,
+                       generation=EGRESS_A, direction="delay", sample="batch")
+        self.assertEqual(self.request("/api/action", request)[0], 401)
+        current = STATUS | dict(speed_binding=EGRESS_A, chain=dict(entry=EGRESS_A, exit=EGRESS_B))
+        self.enterContext(patch.object(console, "public_status", return_value=current))
+        self.enterContext(patch.object(console, "speed_binding", return_value=EGRESS_A))
+        sent = self.enterContext(patch.object(console, "broker", return_value={"delay": 17, "secret": SECRET_URL}))
+        for invalid in (dict(name="unbound"), dict(id=EGRESS_A), dict(entry=SECRET_URL),
+                        dict(sample="single"), dict(target=SECRET_URL), dict(generation=EGRESS_B)):
+            self.assertGreaterEqual(self.request("/api/action", request | invalid, headers=headers)[0], 400)
+        for change in (dict(mode="direct"), dict(mode="blocked"), dict(ready=False)):
+            with patch.dict(current, change):
+                self.assertEqual(self.request("/api/action", request, headers=headers)[0], 409)
+        sent.assert_not_called()
+        for mode in ("rules", "proxy-only"):
+            current["routing_applied"] = mode
+            code, _, body = self.request("/api/action", request, headers=headers)
+            self.assertEqual((code, body["result"]), (200, {"delay": 17}))
+            self.assertIn("ticket", sent.call_args.args[1])
+            self.assertEqual(sent.call_args.args[1]["exit"], EGRESS_B)
+            with patch.object(console, "broker", return_value=dict(status="ok", bytes=1 << 20, setup_ms=25,
+                                                                   elapsed_ms=500, secret=SECRET_URL)):
+                code, _, body = self.request("/api/action", request | dict(direction="download"), headers=headers)
+                self.assertEqual(code, 200, body)
+                self.assertAlmostEqual(body["result"]["mbps"], 16.777216)
+                self.assertNotIn(SECRET_URL, str(body))
+
     def test_bad_speed_samples_never_return_zero_rates(self):
         args = dict(sample="batch", direction="download")
         for status in ("cancelled", "failed", "timeout"):
@@ -420,6 +449,66 @@ class ConsoleTests(unittest.TestCase):
             _, _, body = self.request("/api/action", action, headers=token)
             self.assertEqual(body["error"], "node-not-in-group")
             controller.assert_not_called()
+
+    def test_chain_status_never_exports_observation_addresses(self):
+        raw = dict(STATUS, chain=dict(entry=EGRESS_A, exit=EGRESS_B, secret=SECRET_URL),
+                   chain_checks=dict(at=1700000000, phase="live", checks=dict(entry="ok", exit="ipv6-timeout",
+                                                                             identity=SECRET_URL, alias="ok"),
+                                     city_issues=dict(entry="family-mismatch", exit=SECRET_URL, other="different")),
+                   chain_fault=dict(at=1700000000, role="exit", issue="dns", node=EGRESS_B, ip="8.8.8.8"),
+                   chain_recovery=dict(result="different", role="entry", addresses=["8.8.8.8"]))
+        with patch.object(console.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=json.dumps(raw).encode())):
+            public = console.public_status(self.web.settings)
+        self.assertEqual(public["chain_recovery"], {"result": "different", "role": "entry"})
+        self.assertEqual(public["chain_checks"]["checks"], {"entry": "ok", "exit": "ipv6-timeout"})
+        self.assertEqual(public["chain_checks"]["city_issues"], {"entry": "family-mismatch"})
+        self.assertEqual(public["chain_fault"], dict(at=1700000000, role="exit", issue="dns", node=EGRESS_B))
+        self.assertNotIn("8.8.8.8", str(public))
+        self.assertNotIn(SECRET_URL, str(public))
+
+    def test_chain_cli_and_web_share_an_atomic_bound_request(self):
+        location = dict(country="JP", region="Tokyo", city="Shibuya City")
+        catalog = dict(binding=EGRESS_B, mode="rules", source="example", password=SECRET_URL,
+                       observed={"entry": dict(location, ip=SECRET_URL)},
+                       nodes=[dict(id=EGRESS_A, name="Example", protocol="ss", source="secondary", url=SECRET_URL,
+                                   location=dict(location, address=SECRET_URL))])
+        args = console.cli_args("routing").parse_args(["proxy-only", "--chain", "on", EGRESS_A, EGRESS_B,
+                                                     "--identity-exit", "c" * 64, "--entry-backup", "d" * 64,
+                                                     "--entry-backup", "e" * 64, "--identity-backup", "f" * 64])
+        with patch.object(console, "broker", return_value=catalog):
+            action, fields = console.cli_operation("routing", args)
+        self.assertEqual(fields, dict(mode="proxy-only", binding=EGRESS_B, chain="on", entry=EGRESS_A,
+                                      exit=EGRESS_B, identity="c" * 64, entry_backup=["d" * 64, "e" * 64],
+                                      identity_backup=["f" * 64]))
+        _, token = self.pair()
+        with patch.object(console, "broker", return_value=catalog):
+            response = self.request("/api/chain", headers=token)
+            self.assertEqual(response[0], 200)
+            self.assertEqual(response[2]["result"]["nodes"][0]["source"], "secondary")
+            self.assertEqual(response[2]["result"]["nodes"][0]["location"], location)
+            self.assertEqual(response[2]["result"]["observed"], {"entry": location})
+            self.assertNotIn(SECRET_URL, str(response[2]))
+        with patch.object(console, "broker", return_value={"result": "applied"}) as broker:
+            self.assertEqual(self.request("/api/action", dict(fields, action=action), headers=token)[0], 200)
+            broker.assert_called_once_with(action, fields, "fixture")
+        for invalid in (dict(fields, chain="off"), dict(fields, egress=EGRESS_B), dict(fields, entry=SECRET_URL),
+                        dict(fields, exit_backup=SECRET_URL), dict(fields, exit_backup=[SECRET_URL]),
+                        dict(fields, entry_backup=[EGRESS_A, EGRESS_A]), dict(mode="rules", entry_backup=[])):
+            with self.assertRaises(console.RequestError):
+                console.validate_action(action, invalid)
+        with patch.object(console, "broker", return_value=catalog):
+            _, identity = console.cli_operation("routing", console.cli_args("routing").parse_args(["--identity-exit", "follow"]))
+            self.assertEqual(identity, dict(mode="rules", chain="keep", binding=EGRESS_B, identity="follow"))
+            _, cleared = console.cli_operation("routing", console.cli_args("routing").parse_args(["--exit-backup", "none"]))
+            self.assertEqual(cleared, dict(mode="rules", chain="keep", binding=EGRESS_B, exit_backup=[]))
+            for argv, mode, selection in ((["rules"], "rules", {}),
+                                          (["proxy-only", EGRESS_A], "proxy-only", {"egress": EGRESS_A})):
+                parsed = console.cli_args("routing").parse_args([*argv, "--chain", "off"])
+                with patch("builtins.print"):
+                    _, single = console.cli_operation("routing", parsed)
+                console.validate_action("proxy.routing", single)
+                self.assertEqual(single, dict(mode=mode, chain="off", binding=EGRESS_B, **selection))
 
     def test_fixed_egress_forwards_the_catalog_binding_and_session(self):
         _, token = self.pair()

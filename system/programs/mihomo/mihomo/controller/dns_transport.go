@@ -42,9 +42,19 @@ func updateManagedDNSTransport(c *config.LFDNSTransport, ipv6 bool) {
 			CacheAlgorithm: d.CacheAlgorithm, CacheMaxSize: d.CacheMaxSize,
 		}).Resolver
 	}
+	var extra []dns.ManagedDNSRole
+	if c.IdentityListen != "" {
+		var identity []dns.NameServer
+		for _, server := range d.NameServer {
+			server.ProxyName = "lf-identity-remote"
+			identity = append(identity, server)
+		}
+		isolated := dns.NewResolver(dns.Config{Main: identity, IPv6: d.IPv6 && ipv6, IPv6Timeout: d.IPv6Timeout})
+		extra = append(extra, dns.ManagedDNSRole{Address: c.IdentityListen, Resolver: isolated.Resolver})
+	}
 	lc := inbound.NewListenConfig()
 	lc.SetRouteMark(d.ListenRoutingMark)
-	if err := dns.ReCreateManagedDNSTransports(d.Listen, c.BootstrapListen, validation, alternate, lc, r); err != nil {
+	if err := dns.ReCreateManagedDNSTransports(d.Listen, c.BootstrapListen, validation, alternate, lc, r, extra...); err != nil {
 		// Missing listeners fail the supervisor's passive identity check.
 		log.Errorln("Managed encrypted DNS transport unavailable: %s", err)
 	}

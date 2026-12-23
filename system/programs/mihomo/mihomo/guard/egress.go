@@ -3,6 +3,7 @@ package lfguard
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -44,40 +45,161 @@ func traceAddress(body []byte, v4 bool) netip.Addr {
 	return ip
 }
 
+var errTraceDial = errors.New("trace dial failed")
+
+// Return only fixed categories. Network errors can include the node, peer
+// address or certificate contents.
+func traceFailure(ctx context.Context, err error) string {
+	var timeout net.Error
+	var certificate *tls.CertificateVerificationError
+	switch {
+	case ctx.Err() != nil || errors.As(err, &timeout) && timeout.Timeout():
+		return "timeout"
+	case errors.Is(err, errTraceDial):
+		return "dial"
+	case errors.As(err, &certificate):
+		return "tls-certificate"
+	default:
+		return "transport"
+	}
+}
+
 // Force the destination family *inside* the approved remote adapter. Never
 // dial the observer from the host, follow redirects or accept caller URLs.
-func traceExit(ctx context.Context, leaf C.Proxy, target netip.Addr) netip.Addr {
+func traceBody(ctx context.Context, leaf C.Proxy, target netip.Addr) ([]byte, string) {
 	transport := &http.Transport{
 		DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16384,
 		DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
 			if addr != "one.one.one.one:443" || ctx.Err() != nil {
 				return nil, errors.New("invalid egress observation")
 			}
-			return leaf.DialContext(ctx, &C.Metadata{
+			conn, err := leaf.DialContext(ctx, &C.Metadata{
 				NetWork: C.TCP, Type: C.INNER, DstIP: target, DstPort: 443, LFRuleDNS: true, LFDelay: true,
 			})
+			if err != nil {
+				return nil, errors.Join(errTraceDial, err)
+			}
+			return conn, nil
 		},
 	}
 	defer transport.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://one.one.one.one/cdn-cgi/trace", nil)
 	if err != nil {
-		return netip.Addr{}
+		return nil, "request"
 	}
 	req.Header.Set("Cache-Control", "no-store")
 	req.Header.Set("User-Agent", "")
 	res, err := transport.RoundTrip(req)
 	if err != nil {
-		return netip.Addr{}
+		return nil, traceFailure(ctx, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return netip.Addr{}
+		return nil, "http-status"
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, 4097))
 	if err != nil {
-		return netip.Addr{}
+		return nil, traceFailure(ctx, err)
 	}
+	return body, ""
+}
+
+func traceExit(ctx context.Context, leaf C.Proxy, target netip.Addr) netip.Addr {
+	body, _ := traceBody(ctx, leaf, target)
 	return traceAddress(body, target.Is4())
+}
+
+// Only the isolated probe command makes these observations. Never publish
+// either address in a controller response or on disk.
+type hopSample struct {
+	address netip.Addr
+	country string
+}
+
+func hopTrace(body []byte, v4 bool) hopSample {
+	sample := hopSample{address: traceAddress(body, v4)}
+	for _, line := range bytes.Split(body, []byte{'\n'}) {
+		if value, found := bytes.CutPrefix(line, []byte("loc=")); found {
+			code := string(bytes.TrimSuffix(value, []byte{'\r'}))
+			if sample.country != "" || len(code) != 2 || code == "XX" || code == "ZZ" ||
+				code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+				return hopSample{}
+			}
+			sample.country = code
+		}
+	}
+	if sample.country == "" || !sample.address.IsValid() {
+		return hopSample{}
+	}
+	return sample
+}
+
+// Only the private helper pipe carries Sample. A partial result contains
+// diagnostics for both families and no addresses.
+type hopObservation struct {
+	Sample []string `json:"sample,omitempty"`
+	IPv4   string   `json:"ipv4"`
+	IPv6   string   `json:"ipv6"`
+	DNS    string   `json:"dns,omitempty"`
+}
+
+type familyObservation struct {
+	hopSample
+	status string
+}
+
+func (p *policy) observeFamily(v4 bool, request func() ([]byte, string)) familyObservation {
+	var first hopSample
+	for attempt := 0; attempt < 2; attempt++ {
+		body, failure := request()
+		if failure != "" {
+			return familyObservation{status: failure}
+		}
+		item := hopTrace(body, v4)
+		switch {
+		case !item.address.IsValid():
+			if !traceAddress(body, v4).IsValid() {
+				return familyObservation{status: "invalid-address"}
+			}
+			return familyObservation{status: "invalid-country"}
+		case p.blocked(item.address):
+			return familyObservation{status: "address-policy"}
+		case attempt == 0:
+			first = item
+		case first.country != item.country:
+			return familyObservation{status: "country-changed"}
+		case first.address != item.address:
+			return familyObservation{status: "address-changed"}
+		}
+	}
+	return familyObservation{first, "ok"}
+}
+
+func combineHop(v4, v6 familyObservation) hopObservation {
+	if !v4.address.Is4() || !v6.address.Is6() {
+		return hopObservation{IPv4: v4.status, IPv6: v6.status}
+	}
+	if v4.country != v6.country {
+		return hopObservation{IPv4: "country-mismatch", IPv6: "country-mismatch"}
+	}
+	return hopObservation{Sample: []string{v4.address.String(), v6.address.String(), v4.country}, IPv4: "ok", IPv6: "ok"}
+}
+
+func ObserveHop(ctx context.Context, leaf C.Proxy) hopObservation {
+	p := current.Load()
+	if p == nil || !p.RequireProtectedTransport || !p.Chain || !ManagedDelay() {
+		return hopObservation{IPv4: "policy", IPv6: "policy"}
+	}
+	sample := func(address string) familyObservation {
+		target := netip.MustParseAddr(address)
+		return p.observeFamily(target.Is4(), func() ([]byte, string) {
+			return traceBody(ctx, leaf, target)
+		})
+	}
+	result := make(chan familyObservation, 1)
+	go func() { result <- sample("2606:4700:4700::1001") }()
+	v4, v6 := sample("1.0.0.1"), <-result
+	return combineHop(v4, v6)
 }
 
 func ObserveExit(parent context.Context, leaf C.Proxy) ObservedExit {

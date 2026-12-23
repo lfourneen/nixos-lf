@@ -4,6 +4,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import ipaddress
+import os
 import json
 from pathlib import Path
 import runpy
@@ -20,6 +21,10 @@ import time
 
 ROOT = Path('/tmp/egress-evidence')
 EXITS = {1: ('9.9.9.11', '2606:4700:1111::11'), 2: ('9.9.9.12', '2606:4700:1111::12')}
+if Path('/etc/netsec-managed.json').exists() and json.loads(Path('/etc/netsec-managed.json').read_text()).get('chain'):
+    EXITS[3] = ('9.9.9.13', '2606:4700:1111::13')
+    EXITS[4] = ('9.9.9.14', '2606:4700:1111::14')
+    EXITS[5], EXITS[6] = EXITS[2], EXITS[3]
 TARGETS = ('203.0.113.10', '2001:db8:ffff::10')
 DELAY_PEERS = Path('/run/fixture-exit-delay-peers')
 SPEED_PEERS = Path('/run/fixture-exit-speed-peers')
@@ -154,11 +159,17 @@ def node(number, association_override=None):
                     pass
                 return
             assert command == 1 and kind in (1, 4), 'node received an unpinned TCP name'
+            if number == 6 and target_port == 18081:
+                # This candidate can reach trace but cannot carry the system exit.
+                return
             family = socket.AF_INET if kind == 1 else socket.AF_INET6
             remote = socket.socket(family, socket.SOCK_STREAM)
             remote.settimeout(5)
             remote.bind((EXITS[number][0 if kind == 1 else 1], 0))
             remote.connect((host, target_port))
+            if 3 in EXITS:
+                with Path('/run/chain-hops').open('a') as log:
+                    print(number, host, target_port, file=log)
             client.sendall(b'\5\0\0' + header(bind_address, port))
             client.settimeout(None)
             remote.settimeout(None)
@@ -212,6 +223,26 @@ def origin():
             self.speed_reply(b'')
 
         def do_GET(self):
+            if self.path == '/cdn-cgi/trace' and 3 in EXITS:
+                assert self.headers['Host'] == 'one.one.one.one'
+                peer = self.client_address[0]
+                mismatch = peer in EXITS[4] and Path('/run/chain-wrong-country').exists()
+                country = 'DE' if mismatch else 'JP'
+                if peer == EXITS[3][1] and Path('/run/chain-incomplete').exists():
+                    country = 'XX'
+                # Return addresses in the pinned DB-IP Tokyo and Osaka ranges.
+                # No traffic leaves the outside fixture namespace.
+                number = next(index for index, pair in EXITS.items() if peer in pair)
+                prefixes = ('13.208.0.', '2406:da16::') if number == 2 else ('13.112.0.', '2406:da14::')
+                address = prefixes[int(':' in peer)] + str(10 + number)
+                if peer == EXITS[4][1] and Path('/run/chain-split-city').exists():
+                    address = '2406:da16::14'
+                body = f'ip={address}\nloc={country}\n'.encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path == '/__down?bytes=1048576':
                 self.speed_reply(b'x' * 1048576)
                 return
@@ -233,7 +264,7 @@ def origin():
             self.wfile.write(body)
         def log_message(self, *_):
             pass
-    def server(family, port):
+    def server(family, port, address=None):
         class Server(ThreadingHTTPServer):
             address_family = family
             def server_bind(self):
@@ -241,7 +272,7 @@ def origin():
                     self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
                 super().server_bind()
         bind = TARGETS[0] if port == 443 else ('0.0.0.0' if family == socket.AF_INET else '::')
-        http = Server((bind, port), Handler)
+        http = Server((address or bind, port), Handler)
         if port in (443, 18443):
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(settings['tls'] + '/trusted.pem', settings['tls'] + '/trusted.key')
@@ -253,6 +284,9 @@ def origin():
             while True:
                 packet, peer = stream.recvfrom(4096)
                 stream.sendto(json.dumps({'peer': peer[0], 'payload': packet.decode()}).encode(), peer)
+    if 3 in EXITS:
+        for family, address in ((socket.AF_INET, '1.0.0.1'), (socket.AF_INET6, '2606:4700:4700::1001')):
+            threading.Thread(target=server, args=(family, 443, address), daemon=True).start()
     if 'speedCommand' in settings:
         threading.Thread(target=server, args=(socket.AF_INET, 443), daemon=True).start()
     for family in (socket.AF_INET, socket.AF_INET6):
@@ -613,6 +647,300 @@ def check():
     wait(lambda: status()['ready'])
 
 
+
+def check_chain():
+    # Keep all endpoints within the existing outside namespace.
+    for address in ('1.1.1.1', '203.0.113.10', '203.0.113.53'):
+        run('ip', '-n', 'outside', 'addr', 'del', address + '/32', 'dev', 'peer0')
+        run('ip', '-n', 'outside', 'addr', 'add', address + '/32', 'dev', 'lo')
+    run('ip', '-n', 'outside', '-6', 'addr', 'add', TARGETS[1] + '/128', 'dev', 'lo', 'nodad')
+    run('systemctl', 'stop', 'control-node.service')
+    for v4, v6 in {*EXITS.values(), ('1.0.0.1', '2606:4700:4700::1001')}:
+        run('ip', '-n', 'outside', 'addr', 'add', v4 + '/32', 'dev', 'lo')
+        run('ip', '-n', 'outside', '-6', 'addr', 'add', v6 + '/128', 'dev', 'lo', 'nodad')
+    for number in EXITS:
+        run('systemd-run', f'--unit=chain-node-{number}', 'ip', 'netns', 'exec', 'outside',
+            sys.executable, __file__, 'node', number)
+    run('systemd-run', '--unit=chain-origin', 'ip', 'netns', 'exec', 'outside', sys.executable, __file__, 'origin')
+    wait(lambda: status()['ready'])
+    wait(lambda: Path('/var/lib/mihomo-source/selected/approved/rules/settled.json').exists())
+    cli = ['setpriv', '--reuid=1000', '--regid=users', '--clear-groups', 'mihomo-routing']
+    def catalog():
+        return json.loads(run(*cli, '--chain', 'list').stdout)
+    def preview(first, last=None, *, expected=None, reject=None):
+        # Use the root-only worker socket. The web session and generation
+        # ticket are checked separately in the desktop tests.
+        tools = json.loads(Path('/etc/netsec-egress.json').read_text())
+        generation = runpy.run_path(tools['authorization'])['speed_binding']()
+        assert generation
+        payload = dict(entry=first, generation=generation, binding=catalog()['binding'], sample='batch')
+        if last:
+            payload['exit'] = last
+        def test(direction):
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(40)
+                sock.connect('/run/mihomo-chain-measure.sock')
+                sock.sendall(json.dumps(dict(payload, direction=direction)).encode() + b'\n')
+                with sock.makefile('rb') as reader:
+                    return json.loads(reader.readline(2048))
+        result = test('delay')
+        if reject:
+            assert result.get('error') == reject, result
+            return
+        assert result.get('delay') and 0 < result['delay'] <= 4500, (expected, result)
+        if expected:
+            previous = SPEED_PEERS.read_text().splitlines() if SPEED_PEERS.exists() else []
+            for direction, size in (('download', 1 << 20), ('upload', 1 << 19)):
+                result = test(direction)
+                assert result.get('status') == 'ok' and result.get('bytes') == size, (direction, expected, result)
+            assert SPEED_PEERS.read_text().splitlines() == previous + [EXITS[expected][0] + ' GET', EXITS[expected][0] + ' POST']
+        print('Path measurement passed', expected, flush=True)
+
+    def change(mode, **request):
+        print('routing', mode, request.get('action', 'keep'), flush=True)
+        run('proxy-control', 'routing', mode, env=dict(os.environ, LF_CHAIN_REQUEST=json.dumps(request)))
+        wait(lambda: status()['ready'])
+    def target(url='http://203.0.113.10:18090/', ok=True):
+        result = run('curl', '--noproxy', '', '-x', 'http://127.0.0.1:33332', '-fsS', '--max-time', '6', url,
+                     required=ok)
+        if ok:
+            return json.loads(result.stdout)['peer']
+        assert result.returncode != 0, result.stdout
+
+    def watch(result, role=None):
+        info = Path('/run/proxy-mode/chain-watch.json')
+        data = json.loads(info.read_text()) if info.exists() else {}
+        return (data.get('result') == result and data.get('role') == role
+                and data.get('routing_epoch') == status()['routing_epoch'])
+    desktop = ['setpriv', '--reuid=1000', '--regid=users', '--clear-groups']
+    state_tool = json.loads(Path('/etc/netsec-egress.json').read_text())['stateTool']
+
+    def portal_allowed():
+        code = "import runpy, sys; print(runpy.run_path(sys.argv[1])['portal_authority']() is not None)"
+        return run(*desktop, sys.executable, '-c', code, state_tool).stdout.strip() == 'True'
+
+    def off():
+        assert not portal_allowed()
+        run(*desktop, 'mihomo-off')
+        assert status()['mode'] == 'direct'
+        assert not Path('/run/netns/lf-mihomo-entry').exists()
+        assert not Path('/run/mihomo-core/chain').exists()
+        assert not Path('/run/proxy-mode/chain-entry').exists()
+        for name in ('chain-stopping', 'chain-watch.json', 'chain-checks.json', 'chain-fault.json', 'chain-cities.json', 'chain-boundary.json', 'entry-network-owner'):
+            assert not (Path('/run/proxy-mode') / name).exists(), name
+        assert not run('ip', 'route', 'show', '198.18.0.0/16').stdout
+        assert not json.loads(Path('/run/proxy-mode/routing.json').read_text()).get('chain')
+        # Use the portal launcher's real Mode A check before relying on DNS.
+        wait(portal_allowed)
+        run(*desktop, 'curl', '--noproxy', '*', '-fsS', '--max-time', 5, 'http://203.0.113.10/')
+        wait(lambda: run('proxy-control', 'status', 'direct', '--check', required=False).returncode == 0)
+        run('python3', '/etc/netsec-assurance.py', 'direct')
+        assert status()['mode'] == 'direct' and portal_allowed()
+        checks = run('journalctl', '-b', '-u', 'nftables-verify', '--no-pager', '-o', 'cat').stdout
+        assert 'FAIL: routing outer-transport boundary differs' not in checks
+
+    options = catalog()['nodes']
+    assert all(node['location']['city'] == 'Sydney' for node in options), options
+    items = {item['name']: item['id'] for item in options}
+    entry, second, third = items['Fixture'], items['Other'], items['Identity']
+    assert target() == EXITS[1][0]
+    baseline = status()['routing_epoch']
+    for pair in ((entry, entry), (second, items['NoUDP'])):
+        bad = dict(action='on', entry=pair[0], exit=pair[1])
+        assert run('proxy-control', 'routing', 'proxy-only', required=False,
+                   env=dict(os.environ, LF_CHAIN_REQUEST=json.dumps(bad))).returncode != 0
+        assert status()['routing_epoch'] == baseline and status()['ready']
+    rejected = run(*cli, 'rules', '--chain', 'on', second, items['NoUDP'], required=False)
+    assert rejected.returncode and 'overlapping-chain-endpoints' in rejected.stderr, rejected.stderr
+    assert status()['routing_epoch'] == baseline and status()['ready']
+    pair = dict(action='on', entry=entry, exit=second)
+    # Only count what reached the physical peer. Inner hops use its loopback.
+    outside = ['ip', 'netns', 'exec', 'outside', 'nft']
+    run(*outside, '-f', '-', input="""table inet chain_observe {
+chain peer { type filter hook input priority -10; policy accept;
+ iifname "peer0" ip daddr 1.1.1.1 tcp dport 18080 counter
+ iifname "peer0" ip daddr 1.1.1.1 tcp dport { 18081, 18082, 18085 } counter
+}
+}
+""")
+    assert run(*desktop, 'test', '-w', '/run/mihomo-chain-measure.sock', required=False).returncode != 0
+    # A broker can disconnect before the worker flushes its answer.
+    with socket.socket(socket.AF_UNIX) as cancelled:
+        cancelled.connect('/run/mihomo-chain-measure.sock')
+        cancelled.sendall(b'{}\n')
+    preview(entry, second, expected=2)
+    assert not run('systemctl', '--failed', '--no-legend', 'list-units', 'mihomo-chain-measure@*').stdout.strip()
+    assert target() == EXITS[1][0] and status()['routing_epoch'] == baseline
+    incomplete = Path('/run/chain-incomplete')
+    incomplete.touch()
+    run(*cli, 'proxy-only', '--chain', 'on', entry, second, '--identity-exit', third)
+    wait(lambda: status()['ready'])
+    wait(lambda: watch('unavailable', 'identity'))
+    lines = run('journalctl', '-b', '-u', 'mihomo-chain-watch', '--no-pager', '-o', 'cat').stdout
+    assert 'role=identity ipv4=ok ipv6=invalid-country comparison=incomplete' in lines
+    assert not any(address in lines for pair_ips in EXITS.values() for address in pair_ips)
+    assert status()['chain_checks']['checks'] == dict(entry='ok', exit='ok', identity='ipv6')
+    incomplete.unlink()
+    preview(second, entry, reject='overlapping-chain-endpoints')
+    preview(entry, expected=1)
+    preview(entry, third, expected=3)
+    assert target() == EXITS[2][0]
+    assert target('http://[2001:db8:ffff::10]:18090/') == EXITS[2][1]
+    for family, address in enumerate(TARGETS):
+        reply = run('setpriv', '--reuid=1000', '--clear-groups', sys.executable, __file__, 'probe', 'tcp', address)
+        assert json.loads(reply.stdout)['peer'] == EXITS[2][family]
+    epoch = status()['routing_epoch']
+    change('proxy-only', **pair)
+    assert status()['routing_epoch'] == epoch
+    for uid, denied in (('mihomo-entry', '/run/mihomo-core/effective/mihomo.yaml'),
+                        ('mihomo-core', '/run/proxy-mode/chain-entry/mihomo.yaml'),
+                        ('mihomo-core', '/run/mihomo-core/snapshots')):
+        assert run('setpriv', '--reuid=' + uid, '--regid=' + uid, '--clear-groups',
+                   'test', '-r', denied, required=False).returncode != 0
+    assert not Path('/run/mihomo-core/effective/source-data.json').exists()
+    entry_pid = run('systemctl', 'show', 'mihomo-entry', '-p', 'MainPID', '--value').stdout.strip()
+    assert 'CapEff:\t0000000000000000' in Path(f'/proc/{entry_pid}/status').read_text()
+    assert os.stat(f'/proc/{entry_pid}/ns/net').st_ino == os.stat('/run/netns/lf-mihomo-entry').st_ino
+    # A regular TCP connect here is intercepted by TUN. Force the physical
+    # route and require an actual drop at the host boundary for each port.
+    def drops():
+        rules = json.loads(run('nft', '-j', 'list', 'chain', 'inet', 'lf_routing', 'chain_forward').stdout)
+        return sum(expr['counter']['packets'] for item in rules['nftables'] if 'rule' in item
+                   for expr in item['rule']['expr'] if 'counter' in expr)
+    def denied_endpoint(port):
+        before = drops()
+        run('ip', 'netns', 'exec', 'lf-mihomo-core', sys.executable, '-c', """
+import socket, sys
+with socket.socket() as sock:
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 8228)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'lf-host')
+    sock.settimeout(.6)
+    assert sock.connect_ex(('1.1.1.1', int(sys.argv[1]))) != 0
+""", port)
+        assert drops() > before, port
+    for port in (18080, 18081, 18082):
+        denied_endpoint(port)
+    assert '1 1.1.1.1 18081' in Path('/run/chain-hops').read_text()
+    assert '2 203.0.113.53 443' in Path('/run/chain-hops').read_text()
+    assert '2 203.0.113.10 18090' in Path('/run/chain-hops').read_text()
+    assert status()['chain']['identity'] == third
+    run(*cli, 'rules', '--chain', 'on', entry, second, '--identity-exit', third,
+        '--entry-backup', items['BackupEntry'], '--identity-backup', items['BackupIdentity'])
+    wait(lambda: status()['ready'] and status()['routing_applied'] == 'rules')
+    assert catalog()['chain']['backups'] == dict(entry=[items['BackupEntry']], identity=[items['BackupIdentity']])
+    # Force a verification during the short window a preview lease exists,
+    # regardless of whether the periodic verifier overlaps the real transfer.
+    routing_tool = json.loads(Path('/etc/netsec-egress.json').read_text())['speedCommand']
+    run('nft', '-f', '-', input='add element inet lf_routing preview4 { 1.1.1.1 . 18083 }\n')
+    try:
+        lease = json.loads(run('nft', '-j', 'list', 'set', 'inet', 'lf_routing', 'preview4').stdout)
+        assert next(item['set'] for item in lease['nftables'] if 'set' in item).get('elem'), lease
+        check = run(routing_tool, 'check', 'proxy', required=False)
+        assert check.returncode == 0, (lease, check.stderr)
+    finally:
+        run('nft', 'flush', 'set', 'inet', 'lf_routing', 'preview4')
+    preview(items['BackupEntry'], second, expected=2)
+    assert status()['chain']['entry'] == entry
+    for family in (4, 6):
+        lease = json.loads(run('nft', '-j', 'list', 'set', 'inet', 'lf_routing', f'preview{family}').stdout)
+        assert not next(item['set'] for item in lease['nftables'] if 'set' in item).get('elem'), lease
+    for port in (18080, 18081, 18082):
+        denied_endpoint(port)
+    assert target() == EXITS[2][0]
+    assert target('http://domestic.fixture.example:18090/') not in {v[0] for v in EXITS.values()}
+    target('http://denied.fixture.example:18090/', ok=False)
+    def identity():
+        try:
+            code, body = api('GET', 'http://domestic.fixture.example:18090/', inlet='/run/mihomo-identity/proxy.sock')
+            return json.loads(body)['peer'] if code == 200 else None
+        except (OSError, ValueError, http.client.HTTPException):
+            return None
+    wait(lambda: identity() == EXITS[3][0])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        daily = pool.submit(api, 'GET', 'http://domestic.fixture.example:18090/', inlet='/run/mihomo-strict/proxy.sock')
+        assert identity() == EXITS[3][0]
+        code, body = daily.result()
+        assert code == 200 and json.loads(body)['peer'] == EXITS[2][0]
+    assert '1 1.1.1.1 18082' in Path('/run/chain-hops').read_text()
+    assert '3 203.0.113.53 443' in Path('/run/chain-hops').read_text()
+    assert '3 203.0.113.10 18090' in Path('/run/chain-hops').read_text()
+    wait(lambda: watch('ready'))
+    places = catalog()['observed']
+    assert places['entry']['region'] == 'Tokyo' and places['exit']['city'] == 'Osaka', places
+    run('systemctl', 'stop', 'chain-node-3.service')
+    wait(lambda: status().get('identity_ready') is False)
+    assert identity() is None
+    assert status()['ready'] and target() == EXITS[2][0]
+    wait(lambda: status()['ready'] and status()['chain']['identity'] == items['BackupIdentity'], 180)
+    assert status()['chain']['anchors']['identity'] == third
+    assert status()['chain_fault']['role'] == 'identity' and status()['chain_fault']['node'] == third
+    probes = run('journalctl', '-b', '-u', 'mihomo-chain-watch', '--no-pager', '-o', 'cat').stdout
+    assert probes.index('phase=candidate role=identity') < probes.index('phase=reserve role=identity')
+    wait(lambda: identity() == EXITS[3][0])
+    assert '1 1.1.1.1 18085' in Path('/run/chain-hops').read_text()
+    assert status()['chain']['entry'] == entry and status()['chain']['exit'] == second
+    assert target() == EXITS[2][0]
+    change('proxy-only', identity='follow')
+    wait(lambda: identity() == EXITS[2][0])
+    run('systemctl', 'stop', 'mihomo-entry.service')
+    wait(lambda: status()['mode'] == 'blocked')
+    target(ok=False)
+    run(*cli, 'rules', '--chain', 'off')
+    wait(lambda: status()['ready'] and status()['routing_applied'] == 'rules' and not status().get('chain'))
+    assert not Path('/run/netns/lf-mihomo-entry').exists()
+    assert target() == EXITS[1][0]
+    change('proxy-only', **pair)
+    assert run('proxy-control', 'routing', 'proxy-only', required=False,
+               env=dict(os.environ, LF_CHAIN_REQUEST=json.dumps({'action': 'off'}))).returncode == 65
+    assert status()['ready']
+    run(*cli, 'proxy-only', entry, '--chain', 'off')
+    wait(lambda: status()['ready'] and status()['routing_applied'] == 'proxy-only' and not status().get('chain'))
+    assert target() == EXITS[1][0]
+    assert not Path('/run/netns/lf-mihomo-entry').exists() and not Path('/run/proxy-mode/chain-entry').exists()
+    observe = json.loads(run(*outside, '-j', 'list', 'chain', 'inet', 'chain_observe', 'peer').stdout)
+    first, exits = [expr['counter']['packets'] for item in observe['nftables'] if 'rule' in item
+                    for expr in item['rule']['expr'] if 'counter' in expr]
+    assert first > 0 and exits == 0, (first, exits)
+    change('proxy-only', **pair, entry_backup=[items['BackupEntry']])
+    wait(lambda: watch('ready'))
+    wrong = Path('/run/chain-wrong-country')
+    wrong.touch()
+    run('systemctl', 'stop', 'chain-node-1.service')
+    target(ok=False)
+    wait(lambda: status()['mode'] == 'blocked')
+    wait(lambda: 'phase=reserve role=entry ipv4=ok ipv6=ok comparison=ipv4+ipv6+country' in
+         run('journalctl', '-b', '-u', 'mihomo-chain-watch', '--no-pager', '-o', 'cat').stdout, 180)
+    assert status()['chain']['entry'] == entry
+    target(ok=False)
+    wrong.unlink()
+    backup = items['BackupEntry']
+    wait(lambda: status()['ready'] and status()['chain']['entry'] == backup, 180)
+    assert status()['chain']['anchors']['entry'] == entry
+    assert status()['chain_fault']['role'] == 'entry' and status()['chain_fault']['node'] == entry
+    assert target() == EXITS[2][0]
+    assert '4 1.1.1.1 18081' in Path('/run/chain-hops').read_text()
+    wait(lambda: watch('ready'))
+    run('systemctl', 'stop', 'chain-node-2.service')
+    target(ok=False)
+    wait(lambda: status()['mode'] == 'blocked')
+    wait(lambda: status()['ready'] and status()['chain']['exit'] == items['BackupExit'], 180)
+    assert target() == EXITS[2][0]
+    assert '4 1.1.1.1 18084' in Path('/run/chain-hops').read_text()
+    assert status()['chain_fault']['role'] == 'exit' and status()['chain_fault']['node'] == second
+    off()
+    Path('/run/chain-split-city').touch()
+    change('proxy-only', action='on', entry=backup, exit=items['BackupExit'])
+    wait(lambda: watch('unknown-city', 'entry'))
+    checks = status()['chain_checks']
+    assert checks['checks'] == dict(entry='ok', exit='ok') and checks['city_issues'] == dict(entry='family-mismatch'), checks
+    assert status()['ready'] and target() == EXITS[2][0]
+    run('systemctl', 'stop', 'mihomo.service')
+    wait(lambda: status()['mode'] == 'blocked')
+    target(ok=False)
+    off()
+    print('chain TCP, role isolation, DNS, direct and denied routes, identity, failure and rollback passed')
+
+
 if __name__ == '__main__':
-    {'check': check, 'node': lambda: node(int(sys.argv[2])), 'origin': origin,
+    {'check': check, 'chain': check_chain, 'node': lambda: node(int(sys.argv[2])), 'origin': origin,
      'probe': lambda: probe(*sys.argv[2:]), 'browser': browser, 'flows': flows}[sys.argv[1]]()

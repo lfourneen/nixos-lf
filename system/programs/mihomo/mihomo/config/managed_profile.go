@@ -133,6 +133,9 @@ func lfValidateRaw(raw *RawConfig) (string, error) {
 	if err := lfValidateRuleInvariants(raw); err != nil {
 		return "", err
 	}
+	if err := lfValidateChain(raw); err != nil {
+		return "", err
+	}
 	if err := lfValidateSingleEgress(raw); err != nil {
 		return "", err
 	}
@@ -168,6 +171,54 @@ func lfValidateRaw(raw *RawConfig) (string, error) {
 		lfApplyDelayProfile(raw)
 	}
 	return id, err
+}
+
+// A chain has one fixed selector for each inlet, no dynamic membership
+// and no subscription-supplied intermediate proxies.
+func lfValidateChain(raw *RawConfig) error {
+	if raw.LFPrivateTargets["chain"] != true {
+		return nil
+	}
+	refuse := func() error { return fmt.Errorf("invalid managed chain projection") }
+	if raw.LFPrivateTargets["single-egress"] == true || len(raw.ProxyProvider) != 0 ||
+		len(raw.Proxy) < 1 || len(raw.Proxy) > 2 || len(raw.ProxyGroup) != 2 || len(raw.Rule) < 3 ||
+		raw.Rule[0] != "IN-NAME,lf-identity,lf-identity-remote" || raw.Rule[1] != "IN-NAME,lf-strict,lf-remote" {
+		return refuse()
+	}
+	if raw.LFPrivateTargets["proxy-only"] == true && (len(raw.Rule) != 3 || raw.Rule[2] != "MATCH,lf-remote") {
+		return refuse()
+	}
+	names := []string{"lf-exit", "lf-identity-exit"}
+	for i, node := range raw.Proxy {
+		server, _ := node["server"].(string)
+		ip, err := netip.ParseAddr(server)
+		if node["name"] != names[i] || err != nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Is4In6() {
+			return refuse()
+		}
+		switch node["type"] {
+		case "ss", "vmess", "vless", "trojan", "http", "socks5", "anytls":
+		default:
+			return refuse()
+		}
+		for _, key := range []string{"dialer-proxy", "plugin", "interface-name", "routing-mark", "ports", "hop-interval", "lf-node-alternates"} {
+			if _, exists := node[key]; exists {
+				return refuse()
+			}
+		}
+	}
+	for i, group := range raw.ProxyGroup {
+		encoded, err := json.Marshal(group["proxies"])
+		leaf := names[0]
+		if i == 1 && len(raw.Proxy) == 2 {
+			leaf = names[1]
+		}
+		want, _ := json.Marshal([]string{leaf})
+		if err != nil || !bytes.Equal(encoded, want) || len(group) != 3 || group["type"] != "select" ||
+			group["name"] != []string{"lf-remote", "lf-identity-remote"}[i] {
+			return refuse()
+		}
+	}
+	return nil
 }
 
 // A strict snapshot has one immutable remote leaf. Selection changes require

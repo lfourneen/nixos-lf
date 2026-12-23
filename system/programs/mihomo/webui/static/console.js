@@ -3,8 +3,7 @@
 const titles = {
   overview: "网络概览",
   sources: "订阅管理",
-  nodes: "节点与出口",
-  routes: "路由控制",
+  routes: "路由与节点",
   settings: "界面设置",
 };
 
@@ -85,10 +84,19 @@ const errors = {
   "authorization-required": "请通过本机系统认证窗口确认操作。",
   "backend-timeout": "后端未及时返回。请刷新状态后确认操作结果。",
   "source-changed": "订阅已在另一处发生变更。刷新后再试。",
+  "chain-source-in-use": "链式代理正在使用本地快照。请先关闭链式代理，再更改或刷新订阅。",
   "node-not-in-group": "该规则组的节点列表已更新。请重新读取。",
   "egress-required": "请先选择一个已审核的出口。",
   "egress-selection-changed": "来源或路由已更新，请从刷新后的列表重新选择出口。",
-  "proxy-enable-required": "请先授权启动代理，再应用固定出口。",
+  "chain-catalog-changed": "订阅或路由已更新，请从刷新后的列表重新选择双跳节点。",
+  "invalid-chain-backup": "备用节点须来自同一订阅、与原服务器同城且不与其他角色重复。",
+  "chain-node-unavailable": "所选双跳节点已不可用，请重新选择。",
+  "overlapping-chain-endpoints": "所选节点共用服务器地址和端口，请换一个节点。",
+  "ambiguous-chain-rules": "分流规则组无法确定唯一动作。请检查订阅规则，或选择仅代理模式。",
+  "single-egress-required": "关闭双跳前，请为仅代理模式选择一个可用的单跳出口。",
+  "incompatible-chain-transport": "当前传输方式不支持双跳，请检查出口隧道配置。",
+  "chain-preflight-failed": "双跳预检失败。请检查已审核的本地订阅和当前路由。",
+  "proxy-enable-required": "请先在概览页授权启动代理。",
   "invalid-request": "请检查填写的内容。",
   "invalid-request-length": "来源定义超出控制台允许的大小。",
   "preferences-unavailable": "界面偏好暂时无法保存。",
@@ -113,16 +121,135 @@ const englishErrors = {
   "authorization-required": "Confirm the operation in the local system authentication window.",
   "backend-timeout": "The backend did not answer in time. Refresh the status before assuming the result.",
   "source-changed": "The source changed elsewhere. Refresh and try again.",
+  "chain-source-in-use": "The chain uses accepted local snapshots. Disable it before changing or refreshing the subscription.",
   "node-not-in-group": "The rule-group node list changed. Reload it.",
   "egress-required": "Choose a reviewed egress first.",
   "egress-selection-changed": "The source or route changed. Choose an exit from the refreshed list.",
-  "proxy-enable-required": "Authorize starting the proxy before applying fixed egress.",
+  "chain-catalog-changed": "The subscription or route changed. Select both hops again from the refreshed list.",
+  "invalid-chain-backup": "Choose distinct reserves from the original server’s subscription and city.",
+  "chain-node-unavailable": "A selected hop is no longer available. Choose another node.",
+  "overlapping-chain-endpoints": "The selected nodes share a server address and port. Choose a different node.",
+  "ambiguous-chain-rules": "A rule group has no unambiguous action. Check the subscription rules or choose Proxy only.",
+  "single-egress-required": "Choose an available single exit before turning off the chain in Proxy only mode.",
+  "incompatible-chain-transport": "The current transport cannot use a proxy chain. Check the exit tunnel settings.",
+  "chain-preflight-failed": "The chain preflight failed. Check the accepted local subscription and routing policy.",
+  "proxy-enable-required": "Start the proxy from Overview and authorize it first.",
   "invalid-request": "Check the submitted values.",
   "invalid-request-length": "The source definition exceeds the console limit.",
   "preferences-unavailable": "Interface preferences could not be saved.",
 };
 
 const english = {
+  "链式代理": "Proxy chain",
+  "入口": "Entry",
+  "系统出口": "System exit",
+  "上次异常": "Last issue",
+  "双栈观测": "Dual-stack check",
+  "发生故障时": "During failure",
+  "本机服务": "Local service",
+  "入口服务未运行": "Entry service offline",
+  "核心服务未运行": "Core service offline",
+  "探测无响应": "Probe failed",
+  "双栈响应": "Both families responded",
+  "IPv4 观测失败": "IPv4 probe failed",
+  "IPv6 观测失败": "IPv6 probe failed",
+  "IPv4 探测超时": "IPv4 probe timed out",
+  "IPv6 探测超时": "IPv6 probe timed out",
+  "探针未能确认出口地址。探测失败不会改走直连。": "The probe could not verify the exit address. It never retries over a direct connection.",
+  "当前已放行": "Traffic allowed",
+  "节点不可用": "Node unavailable",
+  "端点冲突": "Endpoint conflict",
+  "DNS 会话失败": "DNS session failed",
+  "受入口影响": "Entry unavailable",
+  "观测不完整": "Inconclusive",
+  "故障位置待确认": "Fault not yet isolated",
+  "测入口单跳": "Test entry only",
+  "测双跳路径": "Test both hops",
+  "双跳节点": "Chain nodes",
+  "浏览节点": "Browse nodes",
+  "测试位置": "Test as",
+  "选作入口": "Select entry",
+  "选作身份出口": "Select identity exit",
+  "入口单跳测试。正在使用或已选作出口的节点不参与入口测试。": "Test one hop. Entries exclude active and selected exits.",
+  "经 {entry} 测试双跳。测试后可选作出口，应用前不会切换路由。": "Test both hops via {entry}. Select an exit after testing. Your route only changes when you apply it.",
+  "先选一个入口，再经该入口测试各出口。": "Choose an entry first to test exits through it.",
+  "显示 {count} 个节点，{eligible} 个可测。批量测试只测列表中可测的节点。": "Showing {count} nodes, {eligible} testable. Batch tests use only eligible nodes in this list.",
+  "搜索节点、订阅、协议或城市": "Search name, source, protocol or city",
+  "逐个测试 {count} 个入口，每个入口都能看到本机公网 IP。": "Test {count} entries in order. Each entry will see your public IP.",
+  "通过 {entry} 逐个测试 {count} 个出口。只有该入口能看到本机公网 IP。": "Test {count} exits in order through {entry}. Only this entry sees your public IP.",
+  "下载和上传合计最多 {mib} MiB，另有协议开销。speed.cloudflare.com 可见测试路径的出口 IP。": "Downloads and uploads use up to {mib} MiB plus protocol overhead. The test site speed.cloudflare.com sees each path’s exit IP.",
+  "测试不会切换当前路由。": "Testing keeps your current route in place.",
+  "测试完成，{done}/{count} 个节点成功。": "Finished testing. {done}/{count} nodes passed.",
+  "已停止测试，保留已完成的数据。": "Testing stopped. Completed results are retained.",
+  "该入口会看到本机公网 IP。测试不会切换当前路由。": "The entry will see your public IP. Testing keeps your current route in place.",
+  "测试到受管 DNS 服务的 HTTPS 会话延迟。": "Measure HTTPS session latency to the managed DNS service.",
+  "入口测单跳，出口经所选入口测双跳。测速结果只适用于本次组合。": "Entry tests use one hop. Exit tests go through the selected entry. Results apply to that path only.",
+  "代理通过验证并进入 B 后才可测试节点。": "Node tests are available after the proxy passes verification in B.",
+  "停止测试": "Cancel test",
+  "测试中…": "Testing…",
+  "代理 1（入口）": "Proxy 1 (entry)",
+  "代理 2（出口）": "Proxy 2 (exit)",
+  "Firefox Identity 独立出口": "Separate Firefox Identity exit",
+  "身份出口": "Identity exit",
+  "应用更改": "Apply changes",
+  "选择已审核节点": "Choose an approved node",
+  "已生效": "Active",
+  "未放行": "Blocked",
+  "双跳期间暂停订阅切换、刷新和缓存恢复。": "Turn off the chain to switch sources, refresh or restore a cached download.",
+  "需要已审核的本地订阅": "An approved local subscription is required",
+  "关闭双跳后，身份浏览器将恢复原严格入口。": "Disabling the chain restores the original strict inlet for Firefox Identity.",
+  "已提交路由更改。": "Routing changes submitted.",
+  "优先自动尝试同订阅、服务器同城的节点，全部失败后才尝试手选备用。两种候选的 IPv4 和 IPv6 都须与首次实测同城，香港按全港处理。": "Automatic recovery tries servers in the same subscription and city first, then your reserves. Both IPv4 and IPv6 must match the original observed city. Hong Kong counts as one city.",
+  "手选备用（按添加顺序）": "Reserves in order of addition",
+  "添加同城备用节点": "Add a same-city reserve",
+  "暂无同城备用节点": "No same-city reserves available",
+  "城市未知，无法自动切换": "Unknown city, automatic recovery unavailable",
+  "未通过同城验证，无法自动切换": "City check inconclusive, automatic recovery unavailable",
+  "IPv4 城市未知": "IPv4 city unknown",
+  "IPv6 城市未知": "IPv6 city unknown",
+  "双栈城市未知": "City unknown for both families",
+  "国家或地区与观测不符": "Country or region differs from the observation",
+  "IPv4 与 IPv6 城市不一致": "IPv4 and IPv6 cities differ",
+  "与首次实测城市不同": "City differs from the original observation",
+  "服务器": "Server",
+  "首次实测": "Original observation",
+  "首次手选": "Original choice",
+  "手选备用": "Manual reserves",
+  "已清空": "Cleared",
+  "探测备用入口时，该入口能看到本机公网 IP。": "An entry candidate can see your public IP when probed.",
+  "移除备用": "Remove reserve",
+  "自动切换": "Automatic recovery",
+  "已记录双栈城市基准": "Dual-stack city references ready",
+  "缺少有效基准，未切换": "No fresh reference, selection unchanged",
+  "观测不完整，未切换": "Incomplete observations, selection unchanged",
+  "国家或城市不同，未切换": "Country or city mismatch, selection unchanged",
+  "没有符合条件的备选节点": "No eligible standby",
+  "候选比对通过，等待整链验证": "Candidate matched, waiting for full verification",
+  "当前节点仍有响应，未切换": "Current node responded, selection unchanged",
+  "双跳验证未通过。可在路由与节点页重试、更换节点或取消勾选链式代理并应用。": "Chain verification failed. In Routes & nodes, retry, change nodes, or uncheck Proxy chain and apply.",
+  "搜索节点": "Search nodes",
+  "单跳固定出口": "Single-hop fixed exit",
+  "当前订阅": "Current source",
+  "仅代理": "Proxy-only",
+  "单跳": "Single hop",
+  "双跳": "Two hops",
+  "将应用": "Next",
+  "路由详情": "Routing details",
+  "已验证": "Verified",
+  "服务器与首次实测": "Server and original observation",
+  "先选择主节点": "Choose a primary first",
+  "启用双跳": "Enable proxy chain",
+  "应用双跳更改": "Apply chain changes",
+  "订阅规则决定哪些流量走代理。命中 DIRECT 的流量会直连。": "Subscription rules choose which traffic uses the proxy. DIRECT traffic connects locally.",
+  "所有受管流量和 DNS 都走代理，忽略 DIRECT 规则。": "All managed traffic and DNS use the proxy. DIRECT rules are ignored.",
+  "单跳 · 勾选后通过入口和出口两个节点。": "Single hop. Enable to use an entry and an exit.",
+  "双跳 · 仅支持 TCP。取消勾选可返回单跳。": "Two hops over TCP. Uncheck to return to a single hop.",
+  "切换时先进入保护模式 C，验证通过后恢复联网。": "Protected mode C blocks traffic until verification succeeds.",
+  "请为每一跳选择不同的节点。": "Select a different node for each hop.",
+  "切换至单跳后，代理服务继续运行。": "The proxy stays on when you return to a single hop.",
+  "需要重新读取路由和节点列表。": "Refresh the route and node list before applying.",
+  "返回规则路由": "Return to Rule routing",
+  "返回固定出口": "Return to Fixed egress",
   "远端连接异常": "Remote connection degraded",
   "系统正在复查远端连接，完整检查通过后自动续租。": "Remote connectivity is being rechecked. A successful full check renews the lease.",
   "DNS 节点会话失败，缓存仍可能回答查询。": "The DNS node session failed. Cached answers may still be available.",
@@ -133,7 +260,7 @@ const english = {
   "严格入口未响应，系统会复测 lf-remote。": "The strict inlet did not respond. The system will recheck lf-remote.",
   "受管 DNS 查询失败，系统会检查 lf-dns 和备选节点。": "Managed DNS lookup failed. The system will check lf-dns and its alternatives.",
   "多个路径使用同一节点。": "Several paths share a node.",
-  "系统会自动复查，验证通过后恢复联网。也可在“节点与出口”查看三路检查结果或直接切换节点。": "Automatic checks continue. Service resumes after verification. You can also test current paths or switch nodes under Nodes.",
+  "系统会自动复查，验证通过后恢复联网。也可在“路由与节点”查看三路检查结果或直接切换节点。": "Automatic checks continue. Service resumes after verification. You can also test current paths or switch nodes under Routes & nodes.",
   "保护模式下，切换只会选择订阅。请使用可用缓存或授权重新下载，验证后才会启用。": "In protected mode, switching selects the source. Use an eligible cache or authorize a download to verify and activate it.",
   "模式 C 只测受管远端节点到指定 DNS 端点的 HTTPS 会话延迟。成功仅表示该会话可用。可边测边切换节点。": "Mode C measures only HTTPS sessions through managed remote nodes to configured DNS endpoints. A successful sample verifies that session alone. You can switch nodes during testing.",
   "严格入口 HTTP": "Strict HTTP",
@@ -173,7 +300,7 @@ const english = {
   "读取中": "Reading",
   "启动代理": "Start proxy",
   "关闭代理": "Stop proxy",
-  "路由控制": "Routing control",
+  "路由与节点": "Routes & nodes",
   "当前出口": "Current egress",
   "已应用策略": "Applied policy",
   "链路健康": "Link health",
@@ -183,7 +310,7 @@ const english = {
   "当前请求": "Requested source",
   "运行来源": "Running source",
   "刷新结果": "Refresh result",
-  "请求的来源未通过健康验证，系统仍在使用运行来源。可在“路由控制”中选择该来源的固定出口重试。": "The requested source did not pass health verification, so the running source remains active. Choose a fixed egress from the requested source under Routing control and retry.",
+  "请求的来源未通过健康验证，系统仍在使用运行来源。可在“路由与节点”中选择该来源的固定出口重试。": "The requested source did not pass health verification, so the running source remains active. Choose a fixed egress from the requested source under Routes & nodes and retry.",
   "管理订阅": "Manage sources",
   "网络诊断": "Network diagnostics",
   "解析模式": "Resolver mode",
@@ -214,24 +341,14 @@ const english = {
   "筛选节点": "Filter nodes",
   "搜索名称或协议": "Search name or protocol",
   "路由模式": "Routing modes",
-  "两种模式只能选一种。切换时，系统会先进入保护模式 C 进行验证。": "Only one mode can be active. Switching modes first runs verification in protected mode C.",
   "规则路由": "Rule routing",
   "固定出口": "Fixed egress",
-  "按订阅自带的分流规则运行。规则允许直连的流量会直接出网，其余流量按规则组走代理。你可以在“节点”页切换规则组节点，也可以测试节点延迟。": "Uses the routing rules supplied by the subscription. Traffic that the rules allow as DIRECT exits locally, and all other traffic follows the rule groups. You can switch rule-group nodes or test node latency on the Nodes page.",
-  "所有受管应用和 DNS 都只通过一个已审核节点出网。规则中的 DIRECT 不会生效，规则组的选择也不再影响应用出口。切换模式或更换节点时，系统会先进入保护模式 C，验证通过后才回到 B。如果验证失败，会停在 C 等待处理。": "All managed apps and DNS exit through one reviewed node. DIRECT entries in the rules no longer apply, and rule-group choices no longer affect app egress. Switching modes or nodes first enters protected mode C, and the system returns to B only after verification succeeds. If verification fails, it stays in C until the problem is fixed.",
   "已应用": "Applied",
-  "切换到规则路由": "Switch to rule routing",
-  "从固定出口切回规则路由需要管理员授权。": "Returning from fixed egress requires administrator authorization.",
-  "当前订阅：": "Current source: ",
-  "。只显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请先在“订阅”页切换。": ". Only reviewed nodes from this source that are eligible for fixed egress are shown. To use another source, switch to it on the Sources page first.",
   "已审核出口": "Reviewed egress",
   "应用固定出口": "Apply fixed egress",
-  "策略事务": "Policy transaction",
-  "请求 ≠ 生效": "Requested ≠ applied",
   "请求策略": "Requested policy",
   "生效策略": "Applied policy",
   "事务阶段": "Transaction phase",
-  "请求策略是目标，生效策略是当前已经过验证并正在运行的模式。两者不同说明事务仍在保护模式 C 中验证，请不要把请求当成已经生效。": "The requested policy is the target. The applied policy is the mode that passed verification and is running now. If they differ, the transaction is still being verified in protected mode C, so do not treat the request as applied.",
   "恢复被阻断的代理": "Recover blocked proxy",
   "可以尝试使用缓存，或请求管理员授权重新下载。": "Try the cached profile, or request administrator authorization to download again.",
   "使用缓存": "Use cache",
@@ -284,7 +401,7 @@ const english = {
   "验证中": "Verifying",
   "确认中": "Confirming",
   "关闭中": "Stopping",
-  "代理验证未通过。失败原因：{reason}。请在“路由控制”中选择一个固定出口并应用，验证通过后会恢复代理。": "Proxy verification failed. Failure reason: {reason}. Choose a fixed egress under Routing control and apply it; proxying resumes after verification.",
+  "代理验证未通过。失败原因：{reason}。请在“路由与节点”中选择一个固定出口并应用，验证通过后会恢复代理。": "Proxy verification failed. Failure reason: {reason}. Choose a fixed egress under Routes & nodes and apply it; proxying resumes after verification.",
   "代理已开启。": "Proxy is running.",
   "代理未通过验证：": "Proxy verification failed: ",
   "代理未通过验证，已停在保护模式 C。": "Proxy verification failed; the system remains in protected Mode C.",
@@ -293,7 +410,7 @@ const english = {
   "状态待确认": "Status unconfirmed",
   "策略验证、TUN 和 DNS 状态由系统服务维护。": "Policy verification, TUN and DNS state are maintained by the system service.",
   "本机流量按系统直连策略发送。": "Local traffic follows the system direct policy.",
-  "系统处于保护状态。请在“路由控制”中选择一个固定出口并应用。验证通过后会恢复代理。": "The system is in a protected state. Choose a fixed egress under Routing control and apply it. Proxying resumes after verification.",
+  "系统处于保护状态。请在“路由与节点”中选择一个固定出口并应用。验证通过后会恢复代理。": "The system is in a protected state. Choose a fixed egress under Routes & nodes and apply it. Proxying resumes after verification.",
   "系统暂未确认代理策略。": "The system has not confirmed the proxy policy.",
   "出站方式": "Egress type",
   "规则默认出口": "Rule default egress",
@@ -303,11 +420,6 @@ const english = {
   "不经过代理核心": "Bypasses the proxy core",
   "未读取到规则默认出口": "No rule default egress was read",
   "延迟未测": "Latency not tested",
-  "退出固定出口，切换到规则路由": "Leave fixed egress and switch to rule routing",
-  "当前已是规则路由": "Already using rule routing",
-  "当前已是该出口": "Already using this egress",
-  "请先选择一个固定出口。要退出固定出口，请使用上方的“切换到规则路由”。": "Choose a fixed egress first. To leave fixed egress, use Switch to rule routing above.",
-  "当前生效的固定出口就是这个节点。": "This node is the active fixed egress.",
   "暂无登记来源，请先导入订阅。": "No sources are registered. Import a subscription first.",
   "已有通过验证的快照": "Has a verified snapshot",
   "等待可用快照": "Waiting for an available snapshot",
@@ -361,10 +473,8 @@ const english = {
   "上下行速率为短样本估计值。单节点最多 6 MiB，测速站可见出口 IP。": "Rates are short-sample estimates. A single test uses up to 6 MiB and exposes the exit IP to the test site.",
   "正在测量「{group}」的节点延迟。": "Measuring node latency in {group}.",
   "「{group}」延迟测试完成，{count}/{total} 个节点返回延迟。": "Latency tests in {group} finished. {count} of {total} nodes returned a result.",
-  "使用出口": "Use egress",
+  "选作出口": "Select exit",
   "选择": "Choose",
-  "切换固定出口": "Switch fixed egress",
-  "已提交固定出口切换。": "Fixed egress switch submitted.",
   "所有受管应用和 DNS 将只通过该节点出网，规则中的 DIRECT 不再生效。系统会先进入保护模式 C，验证失败会停在 C。": "All managed apps and DNS will egress only through this node; DIRECT entries no longer apply. The system enters protected mode C first and stays in C if verification fails.",
   "「{group}」已切换到「{name}」。已有连接可能继续使用原节点。": "Switched “{group}” to “{name}”. Existing connections may keep using the previous node.",
   "已通过": "Passed",
@@ -379,13 +489,7 @@ const english = {
   "已提交关闭代理请求。": "Proxy stop submitted.",
   "关闭代理": "Stop proxy",
   "系统将恢复直连。该操作需要管理员授权。": "The system will return to direct mode. This requires administrator authorization.",
-  "已提交退出固定出口的请求。": "Request to leave fixed egress submitted.",
-  "已提交规则路由事务。": "Rule-routing transaction submitted.",
-  "退出固定出口": "Leave fixed egress",
   "应用规则路由": "Apply rule routing",
-  "这会取消固定出口，恢复按订阅规则分流。规则允许 DIRECT 的流量会直接出网。系统会通过保护模式 C 重新验证，失败会停在 C。": "This removes fixed egress and restores subscription rules. Traffic allowed as DIRECT exits locally. The system re-verifies through protected mode C and stays in C on failure.",
-  "这会切换到规则路由，并按订阅规则分流。规则允许 DIRECT 的流量会直接出网。系统可能要求管理员授权。": "This switches to rule routing and follows the subscription rules. Traffic allowed as DIRECT exits locally. Administrator authorization may be required.",
-  "已提交固定出口事务。": "Fixed-egress transaction submitted.",
   "已尝试从缓存恢复。": "Attempted recovery from the cache.",
   "已提交重新下载请求。": "Download request submitted.",
   "重新下载订阅": "Download subscription again",
@@ -406,7 +510,6 @@ const english = {
   "Mihomo 控制台": "Mihomo Console",
   "网络概览": "Network overview",
   "订阅管理": "Source management",
-  "节点与出口": "Nodes and egress",
   "跳到主内容": "Skip to main content",
   "模式 A": "Mode A",
   "模式 B": "Mode B",
@@ -567,6 +670,9 @@ const state = {
   speeds: new Map(),
   speedRows: new Map(),
   speedJob: null,
+  pathJob: null,
+  pathSamples: new Map(),
+  pathRows: new Map(),
   nodeMode: "",
   egress: [],
   egressRead: 0,
@@ -814,6 +920,7 @@ function setSession(token, expiresAt) {
     state.groups = [];
     state.egress = [];
     state.egressBinding = null;
+    state.chainCatalog = null;
     state.exitDelays.clear();
     state.ruleEgress = null;
     state.delays.clear();
@@ -893,10 +1000,14 @@ async function updateStatus() {
       if (performance.now() - item.at > 120000) state.delays.delete(key);
     }
   }
+  if (!previous || previous.routing_epoch !== status.routing_epoch || previous.routing_requested !== status.routing_requested) {
+    setRouteMode(status.routing_requested || status.routing_applied);
+  }
   state.status = status;
   renderStatus();
-  if (changed && state.view === "nodes") renderNodes();
-  return changed || previous?.application_health?.recovered_at !== status.application_health?.recovered_at
+  if (changed && state.view === "routes") renderNodes();
+  return changed || previous?.chain_checks?.at !== status.chain_checks?.at
+    || previous?.application_health?.recovered_at !== status.application_health?.recovered_at
     || previous?.last_proxy_health?.dns_switched_at !== status.last_proxy_health?.dns_switched_at;
 }
 
@@ -922,7 +1033,7 @@ async function updateSources() {
     state.sources = result;
     if (changed) {
       resetNodeChoice();
-      if (state.view === "nodes") renderNodes();
+      if (state.view === "routes") renderNodes();
     }
   }
   state.sourceError = issue;
@@ -936,14 +1047,16 @@ async function updateEgress() {
   const read = ++state.egressRead;
   let result;
   let issue = "";
+  let catalog;
   try {
-    result = await request("/api/egress");
+    [result, catalog] = await Promise.all([request("/api/egress"), request("/api/chain", null, 0).catch(() => null)]);
   } catch (error) {
     issue = error.message;
   }
   if (token !== state.token || read !== state.egressRead) return "";
   const binding = result?.binding ?? null;
   if (state.egressBinding !== binding) {
+    clearPathTests();
     state.exitDelays.clear();
     if (state.status?.routing_applied === "proxy-only") clearSpeeds();
   }
@@ -951,9 +1064,512 @@ async function updateEgress() {
   state.egressBinding = binding;
   state.egressError = issue;
   renderEgress();
+  syncChain(catalog);
   renderStatus();
+  if (state.view === "routes") renderNodes();
   return state.egressError;
 }
+
+const chainRoles = ["entry", "exit", "identity"];
+const chainRoleLabels = {entry: "代理 1（入口）", exit: "代理 2（出口）", identity: "身份出口"};
+const chainBackups = {entry: [], exit: [], identity: []};
+
+function cityName(location) {
+  return location ? [...new Set([location.country, location.region, location.city].filter(Boolean))].join(" / ") : "";
+}
+
+function sameServerCity(a, b) {
+  return a?.location && b?.location && a.source === b.source
+    && ["country", "region", "city"].every(key => a.location[key] === b.location[key]);
+}
+
+function chainName(id) {
+  const node = state.chainCatalog?.nodes.find(item => item.id === id);
+  return node ? [node.source, node.name || id.slice(0, 12)].filter(Boolean).join(" · ") : id?.slice(0, 12) || "—";
+}
+
+const hopLabels = {entry: "入口", exit: "系统出口", identity: "身份出口"};
+const cityIssues = {"missing-v4": "IPv4 城市未知", "missing-v6": "IPv6 城市未知", "missing-both": "双栈城市未知",
+  "country-mismatch": "国家或地区与观测不符", "family-mismatch": "IPv4 与 IPv6 城市不一致", different: "与首次实测城市不同"};
+const checkLabels = {ok: "双栈响应", ipv4: "IPv4 观测失败", ipv6: "IPv6 观测失败", dns: "DNS 会话失败",
+  "ipv4-timeout": "IPv4 探测超时", "ipv6-timeout": "IPv6 探测超时",
+  unreachable: "探测无响应", incomplete: "观测不完整", upstream: "受入口影响",
+  "entry-service": "入口服务未运行", "core-service": "核心服务未运行"};
+
+function renderDiagnosis(status) {
+  const sample = status.chain_checks;
+  const fault = status.chain_fault;
+  hidden("chain-diagnosis", !status.chain || !(sample || fault || status.mode === "blocked"));
+  if (!status.chain) return;
+  const list = element("chain-checks");
+  list.replaceChildren();
+  const when = at => new Date(at * 1000).toLocaleTimeString(language === "en" ? "en" : "zh-CN");
+  if (sample) {
+    const phase = {baseline: "双栈观测", live: "发生故障时", local: "本机服务"}[sample.phase];
+    list.append(make("span", "hint", tr(phase) + " · " + when(sample.at)));
+    for (const role of chainRoles) {
+      const value = sample.checks[role];
+      if (!value) continue;
+      const city = cityIssues[sample.city_issues?.[role]];
+      const badge = tag([hopLabels[role], checkLabels[value], city].filter(Boolean).map(label => tr(label)).join(" · "));
+      badge.classList.toggle("issue", !["ok", "upstream"].includes(value));
+      list.append(badge);
+    }
+    if (Object.values(sample.checks).some(value => /^ipv[46]/.test(value))) {
+      list.append(make("span", "hint", tr("探针未能确认出口地址。探测失败不会改走直连。")));
+    }
+  }
+  if (status.mode === "blocked" && (!sample || sample.phase === "baseline"
+      || !Object.values(sample.checks).some(v => !["ok", "upstream", "incomplete"].includes(v)))) {
+    list.append(tag(tr("故障位置待确认")));
+  }
+  text("chain-fault", fault ? [tr("上次异常"), when(fault.at), tr(hopLabels[fault.role]),
+    chainName(fault.node), tr(checkLabels[fault.issue])].join(" · ") : "");
+}
+
+function pathKey(role, id) {
+  const entry = element("chain-entry").value;
+  return role === "entry" ? id : entry + "/" + id;
+}
+
+function pathSummary(role, id) {
+  const sample = state.pathSamples.get(pathKey(role, id));
+  if (!sample) return "";
+  if (sample.issue) return tr(sample.issue);
+  const values = [];
+  if (Object.hasOwn(sample, "delay")) values.push(sample.delay ? sample.delay + " ms" : tr("未响应"));
+  for (const key of directions) {
+    const value = sample[key];
+    if (value) values.push((key === "download" ? "↓ " : "↑ ") + (value.status === "ok"
+      ? (value.mbps < .01 ? "<0.01" : value.mbps.toFixed(2)) + " Mbps" : speedSummary(value)));
+  }
+  return values.join(" · ");
+}
+
+function stopPathTest() {
+  if (!state.pathJob) return;
+  state.pathJob.controller.abort();
+  state.pathJob = null;
+  for (const role of chainRoles) {
+    fillChain(role, element("chain-" + role).value);
+    delete element("chain-" + role + "-backup").dataset.signature;
+  }
+}
+
+function cancelPathTest() {
+  stopPathTest();
+  renderStatus();
+  renderNodes();
+  notice("已停止测试，保留已完成的数据。");
+}
+
+function clearPathTests() {
+  stopPathTest();
+  if (!state.pathSamples.size) return;
+  state.pathSamples.clear();
+  for (const role of chainRoles) {
+    fillChain(role, element("chain-" + role).value);
+    delete element("chain-" + role + "-backup").dataset.signature;
+  }
+}
+
+function canTestPath(entry, exit) {
+  if (!entry || entry === exit || !element("chain-enabled").checked || !state.status?.ready
+      || state.status.mode !== "proxy" || !state.status.speed_binding
+      || !state.chainCatalog?.binding || state.chainCatalog.binding !== state.egressBinding) return false;
+  // Never present an exit as a direct test entry, including an unsaved draft.
+  const current = state.chainCatalog.chain;
+  for (const role of ["exit", "identity"]) {
+    if (entry === current?.[role] || entry === current?.anchors?.[role]
+        || current?.backups?.[role]?.includes(entry)) return false;
+    if (role === "identity" && !element("chain-independent").checked) continue;
+    if (entry === element("chain-" + role).value || chainBackups[role].includes(entry)) return false;
+  }
+  return true;
+}
+
+function renderPathTools(box, role, id) {
+  const key = pathKey(role, id);
+  const [entry, exit] = key.split("/");
+  const running = state.pathJob?.key === key;
+  const valid = id && canTestPath(entry, exit);
+  const disabled = !valid || Boolean(state.pathJob || state.speedJob || state.delayJob);
+  const summary = pathSummary(role, id);
+  const signature = JSON.stringify([key, running, disabled, summary, language, state.pending]);
+  if (box.dataset.signature === signature) return;
+  box.dataset.signature = signature;
+  const tools = make("div", "path-tools");
+  if (running) {
+    tools.append(control(tr("停止测试"), cancelPathTest));
+  } else {
+    for (const kind of ["delay", "speed"]) {
+      const button = control(tr(kind === "delay" ? "测延迟" : "测速"),
+        () => testPath(role, id, kind), disabled);
+      button.dataset.measure = kind;
+      button.setAttribute("aria-label", tr(hopLabels[role]) + " · " + chainName(id) + " · " + button.textContent);
+      tools.append(button);
+    }
+    if (box.id) {
+      tools.append(control(tr("浏览节点"), () => {
+        const radio = element("browse-" + role);
+        radio.click();
+        radio.focus({preventScroll: true});
+        element("route-nodes").scrollIntoView({block: "start"});
+      }, Boolean(state.pathJob)));
+    }
+  }
+  const output = make("output", "path-result", running ? tr("测试中…") : summary);
+  box.replaceChildren(tools, output);
+}
+
+async function testPath(role, id, kind) {
+  const token = state.token;
+  const generation = state.status?.speed_binding;
+  const catalog = state.chainCatalog;
+  if (!token || !generation || !catalog || state.pathJob || state.pending) return;
+  const binding = catalog.binding;
+  const keys = (id ? [id] : chainMatches().map(node => node.id))
+    .map(node => pathKey(role, node)).filter(key => canTestPath(...key.split("/")));
+  const count = keys.length;
+  if (!count) return;
+  const [first, last] = keys[0].split("/");
+  const title = id
+    ? tr(last ? "测双跳路径" : "测入口单跳") + " · " + [first, last].filter(Boolean).map(chainName).join(" → ")
+    : tr(hopLabels[role]) + " · " + tr(kind === "delay" ? "全部测延迟" : "全部测速") + " · " + count;
+  const path = id ? tr("该入口会看到本机公网 IP。测试不会切换当前路由。")
+    : tr(role === "entry" ? "逐个测试 {count} 个入口，每个入口都能看到本机公网 IP。"
+      : "通过 {entry} 逐个测试 {count} 个出口。只有该入口能看到本机公网 IP。", {count, entry: chainName(first)})
+      + " " + tr("测试不会切换当前路由。");
+  const cost = kind === "delay" ? tr("测试到受管 DNS 服务的 HTTPS 会话延迟。")
+    : tr("下载和上传合计最多 {mib} MiB，另有协议开销。speed.cloudflare.com 可见测试路径的出口 IP。", {mib: count * 1.5});
+  const current = () => state.token === token && state.view === "routes" && !state.pending
+    && state.status?.speed_binding === generation && state.chainCatalog?.binding === binding;
+  if (!await ask(title, path + " " + cost) || !current() || state.pathJob || state.speedJob || state.delayJob) return;
+  const job = {key: id ? keys[0] : null, controller: new AbortController(), count, completed: 0, kind};
+  state.pathJob = job;
+  renderStatus();
+  renderNodes();
+  let done = 0;
+  try {
+    // A single paired transfer owns one short-lived lease. Recheck the
+    // exact confirmed path before every request, including upload.
+    for (const key of keys) {
+      const [entry, exit] = key.split("/");
+      job.current = key;
+      job.name = chainName(exit || entry);
+      let passed = true;
+      for (const direction of kind === "delay" ? ["delay"] : directions) {
+        if (state.pathJob !== job || !current() || !canTestPath(entry, exit)
+            || pathKey(role, exit || entry) !== key) return;
+        job.direction = direction;
+        renderPathProgress();
+        renderPathRow(key);
+        let result;
+        try {
+          result = await request("/api/action", {action: "speed.measure", generation, binding, entry,
+            ...(exit ? {exit} : {}), sample: "batch", direction}, 0, job.controller.signal);
+        } catch (error) {
+          if (state.pathJob !== job || !current()) return;
+          if (!["overlapping-chain-endpoints", "chain-node-unavailable"].includes(error.code)) throw error;
+          // The worker can reject aliases that the public catalog cannot identify.
+          state.pathSamples.set(key, {issue: error.code === "overlapping-chain-endpoints" ? "端点冲突" : "节点不可用"});
+          if (id) throw error;
+          passed = false;
+          break;
+        }
+        if (state.pathJob !== job || !current()) return;
+        const sample = state.pathSamples.get(key) || {};
+        delete sample.issue;
+        if (direction === "delay") {
+          sample.delay = result.delay;
+          passed = Boolean(result.delay);
+        } else {
+          if (direction === "download") delete sample.upload;
+          sample[direction] = result;
+          if (result.status !== "ok") passed = false;
+        }
+        state.pathSamples.set(key, sample);
+      }
+      if (passed) done++;
+      job.completed++;
+      job.current = null;
+      renderPathRow(key);
+    }
+    if (!id) notice("测试完成，{done}/{count} 个节点成功。", done ? "" : "error", {done, count});
+  } catch (error) {
+    if (state.pathJob === job) notice(error.message, "error");
+  } finally {
+    if (state.pathJob === job) {
+      stopPathTest();
+      renderStatus();
+      renderNodes();
+    }
+  }
+}
+
+function fillChain(role, selected) {
+  const menu = element("chain-" + role);
+  const query = element("chain-" + role + "-filter").value.trim().toLowerCase();
+  const catalog = state.chainCatalog;
+  menu.replaceChildren(option("", tr("选择已审核节点")));
+  for (const node of catalog?.nodes || []) {
+    const label = [node.source || catalog.source, node.name || node.id.slice(0, 12), node.protocol, cityName(node.location)].filter(Boolean).join(" · ");
+    const sample = pathSummary(role, node.id);
+    if (!query || label.toLowerCase().includes(query)) menu.append(option(node.id, sample ? label + " · " + sample : label));
+  }
+  menu.value = selected || "";
+}
+
+function renderBackups(role, active, reserved) {
+  const catalog = state.chainCatalog;
+  const prefix = "chain-" + role;
+  const menu = element(prefix + "-backup");
+  const list = element(prefix + "-backups");
+  const selected = element(prefix).value;
+  const server = catalog?.nodes.find(node => node.id === selected);
+  const baseline = selected && selected === catalog?.chain?.[role] && catalog?.observed?.[role];
+  const original = selected && selected === catalog?.chain?.[role] && catalog?.chain?.anchors?.[role];
+  const same = baseline && cityName(server?.location) === cityName(baseline);
+  const hint = [server?.location ? tr(same ? "服务器与首次实测" : "服务器") + " · " + cityName(server.location)
+    : selected && tr("城市未知，无法自动切换"), original && tr("首次手选") + " · " + chainName(original),
+    baseline && !same && tr("首次实测") + " · " + cityName(baseline)];
+  text(prefix + "-location", hint.filter(Boolean).join(" · "));
+  renderPathTools(element(prefix + "-test"), role, selected);
+  const signature = JSON.stringify([catalog?.binding, selected, active, reserved, language, state.pending,
+    state.pathJob?.key, Boolean(state.status?.speed_binding), Boolean(state.speedJob || state.delayJob)]);
+  if (menu.dataset.signature === signature) return;
+  menu.dataset.signature = signature;
+  const options = (catalog?.nodes || []).filter(node => sameServerCity(server, node)
+    && !active.includes(node.id) && !reserved.includes(node.id)
+    && !Object.values(catalog.chain?.anchors || {}).includes(node.id));
+  menu.replaceChildren(option("", tr(!selected ? "先选择主节点" : options.length ? "添加同城备用节点" : "暂无同城备用节点")));
+  for (const node of options) menu.append(option(node.id, chainName(node.id)));
+  menu.disabled = state.pending || !options.length;
+  list.replaceChildren();
+  for (const [index, id] of chainBackups[role].entries()) {
+    const item = document.createElement("li");
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button small";
+    remove.textContent = tr("移除备用");
+    remove.disabled = state.pending;
+    remove.addEventListener("click", () => {
+      stopPathTest();
+      chainBackups[role].splice(index, 1);
+      renderStatus();
+      renderNodes();
+    });
+    const tools = make("div", "path-test");
+    renderPathTools(tools, role, id);
+    item.append(chainName(id), " ", remove, tools);
+    list.append(item);
+  }
+}
+
+function setRouteMode(mode) {
+  element(mode === "proxy-only" ? "route-fixed" : "route-rules").checked = true;
+}
+
+function routeName(fixed, chain) {
+  return tr(chain ? "双跳" : "单跳") + " · " + tr(fixed ? "仅代理" : "规则路由");
+}
+
+function syncChain(catalog) {
+  const changed = state.chainCatalog?.binding !== catalog?.binding
+    || catalog?.nodes.length !== state.chainCatalog?.nodes.length
+    || catalog?.nodes.some((node, i) => node.id !== state.chainCatalog?.nodes[i]?.id);
+  state.chainCatalog = catalog;
+  if (!changed || !catalog) return;
+  clearPathTests();
+  const path = catalog.chain;
+  setRouteMode(catalog.mode);
+  element("chain-enabled").checked = Boolean(path);
+  element(path ? "browse-exit" : "browse-entry").checked = true;
+  element("chain-independent").checked = Boolean(catalog.identity_preference);
+  for (const role of chainRoles) {
+    chainBackups[role] = [...(path?.backups?.[role] || [])];
+    element("chain-" + role + "-backup").removeAttribute("data-signature");
+    element("chain-" + role + "-filter").value = "";
+    fillChain(role, role === "identity" ? catalog.identity_preference : path?.[role]);
+  }
+  const saved = path ? catalog.single_egress : state.status?.egress_requested;
+  element("egress-select").value = state.egress.some(node => node.id === saved) ? saved : "";
+}
+
+function renderRouting(status) {
+  const catalog = state.chainCatalog;
+  const enabled = element("chain-enabled").checked;
+  const independent = element("chain-independent").checked;
+  const fixed = element("route-fixed").checked;
+  const path = status.chain;
+  const roles = enabled ? chainRoles.slice(0, independent ? 3 : 2) : [];
+  const active = roles.map(role => element("chain-" + role).value);
+  const reserved = roles.flatMap(role => chainBackups[role]);
+  const used = [...active, ...roles.flatMap((role, i) => chainBackups[role].filter(id => id !== active[i]))];
+  for (const role of roles) renderBackups(role, active, reserved);
+  const stale = !catalog || catalog.binding !== state.egressBinding
+    || chainRoles.some(role => catalog.chain?.[role] !== path?.[role]);
+  const chosen = element("egress-select").value;
+  const live = status.mode === "proxy" && status.ready;
+  const missing = used.some(id => !id) || new Set(used).size !== used.length;
+  const samePath = enabled ? path && roles.every((role, i) => active[i] === path[role]
+    && JSON.stringify(chainBackups[role]) === JSON.stringify(path.backups?.[role] || []))
+    && Boolean(path.identity) === independent && status.identity_ready !== false
+    : !path && (!fixed || chosen === status.egress_requested);
+  const unchanged = live && samePath && status.routing_applied === (fixed ? "proxy-only" : "rules");
+  const leave = path && !enabled;
+  const action = leave ? (fixed ? "返回固定出口" : "返回规则路由")
+    : enabled ? (path ? "应用双跳更改" : "启用双跳") : fixed ? "应用固定出口" : "应用规则路由";
+  const problem = status.mode === "direct" && (fixed || enabled) ? errorText("proxy-enable-required")
+    : (enabled || path) && stale ? tr("需要重新读取路由和节点列表。")
+    : missing ? tr("请为每一跳选择不同的节点。")
+    : !enabled && fixed && !state.egress.length ? tr("当前订阅没有可用的固定出口。请确认订阅已通过验证，或到“订阅”页切换来源。")
+    : !enabled && fixed && (!chosen || !state.egressBinding) ? errorText("egress-required") : "";
+  const badge = live ? tr("已生效") + " · " + routeName(status.routing_applied === "proxy-only", path)
+    : tr(status.mode === "blocked" ? "流量已阻断" : status.mode === "direct" ? "系统直连" : "未放行");
+  text("route-live", badge);
+  element("route-live").classList.toggle("active", Boolean(live));
+  text("route-explanation", tr(fixed ? "所有受管流量和 DNS 都走代理，忽略 DIRECT 规则。"
+    : "订阅规则决定哪些流量走代理。命中 DIRECT 的流量会直连。"));
+  text("chain-help", tr(!catalog ? "需要已审核的本地订阅" : enabled
+    ? "双跳 · 仅支持 TCP。取消勾选可返回单跳。" : "单跳 · 勾选后通过入口和出口两个节点。"));
+  hidden("single-choice", !fixed || enabled);
+  hidden("route-nodes", !enabled && (Boolean(path) || fixed !== (status.routing_applied === "proxy-only")));
+  renderDiagnosis(status);
+  text("path-test-help", tr(live && status.speed_binding
+    ? "入口测单跳，出口经所选入口测双跳。测速结果只适用于本次组合。"
+    : "代理通过验证并进入 B 后才可测试节点。"));
+  hidden("chain-pickers", !enabled);
+  hidden("chain-identity-picker", !independent);
+  for (const id of ["route-rules", "route-fixed"]) element(id).disabled = state.pending;
+  element("chain-enabled").disabled = state.pending || !catalog;
+  element("chain-independent").disabled = state.pending || !enabled;
+  for (const role of roles) {
+    element("chain-" + role).disabled = state.pending;
+    element("chain-" + role + "-filter").disabled = state.pending;
+  }
+  element("egress-select").disabled = state.pending || enabled || !fixed || !state.egress.length;
+  text("chain-save", tr(unchanged ? "已应用" : action));
+  element("chain-save").disabled = Boolean(!status.mode || state.pending || unchanged || problem);
+  hidden("route-preview", Boolean(unchanged));
+  text("route-preview", tr("将应用") + " · " + routeName(fixed, enabled));
+  text("route-note", problem || tr(leave ? "切换至单跳后，代理服务继续运行。" : "切换时先进入保护模式 C，验证通过后恢复联网。"));
+  const recovery = path && status.chain_recovery;
+  hidden("chain-recovery", !recovery);
+  if (recovery) {
+    const results = {ready: "已记录双栈城市基准", unobserved: "缺少有效基准，未切换",
+      unavailable: "观测不完整，未切换", different: "国家或城市不同，未切换",
+      "unknown-city": "未通过同城验证，无法自动切换", "no-candidate": "没有符合条件的备选节点", matched: "候选比对通过，等待整链验证",
+      responsive: "当前节点仍有响应，未切换"};
+    text("chain-recovery", [tr("自动切换"), recovery.role && tr(chainRoleLabels[recovery.role]),
+      tr(results[recovery.result])].filter(Boolean).join(" · "));
+  }
+  if (path) {
+    element("recover-cached").disabled = true;
+    element("recover-download").disabled = true;
+    const route = chainName(path.entry) + " → " + chainName(path.exit);
+    const identity = chainName(path.entry) + " → " + chainName(path.identity || path.exit);
+    text("chain-status", route);
+    text("chain-identity-status", "Firefox Identity · " + identity + " · " + tr(status.identity_ready ? "当前已放行" : "未放行"));
+    if (status.mode !== "direct") {
+      text("current-egress", status.ready ? route : tr("未放行"));
+      text("current-egress-meta", tr("链式代理") + " · TCP");
+    }
+  } else {
+    const single = state.egress.find(node => node.id === status.egress_requested);
+    text("chain-status", live && status.routing_applied === "proxy-only" && single?.name ? single.name : "");
+    text("chain-identity-status", "");
+  }
+}
+
+function applyRouting() {
+  if (element("chain-save").disabled) return;
+  const enabled = element("chain-enabled").checked;
+  const mode = element("route-fixed").checked ? "proxy-only" : "rules";
+  const request = {mode};
+  if (enabled || state.status?.chain) {
+    request.binding = state.chainCatalog.binding;
+    request.chain = enabled ? "on" : "off";
+  } else if (mode === "proxy-only") {
+    request.binding = state.egressBinding;
+  }
+  if (enabled) {
+    request.entry = element("chain-entry").value;
+    request.exit = element("chain-exit").value;
+    request.identity = element("chain-independent").checked ? element("chain-identity").value : "follow";
+    for (const role of chainRoles) {
+      if (request[role] === "follow") continue;
+      if (chainBackups[role].length || state.chainCatalog.chain?.backups?.[role]) {
+        request[role + "_backup"] = chainBackups[role];
+      }
+    }
+  } else if (mode === "proxy-only") {
+    request.egress = element("egress-select").value;
+  }
+  let copy = enabled ? chainName(request.entry) + " → " + chainName(request.exit)
+    + " · Firefox Identity → " + chainName(request.identity === "follow" ? request.exit : request.identity)
+    : (request.chain === "off" ? tr("关闭双跳后，身份浏览器将恢复原严格入口。") + " " : "")
+      + (request.egress ? element("egress-select").selectedOptions[0].textContent : "");
+  if (enabled) {
+    for (const role of chainRoles) {
+      const reserves = request[role + "_backup"];
+      if (reserves) copy += " · " + tr(chainRoleLabels[role]) + " " + tr("手选备用")
+        + " · " + (reserves.map(chainName).join(" → ") || tr("已清空"));
+    }
+    copy += " " + tr("探测备用入口时，该入口能看到本机公网 IP。");
+  }
+  void change("proxy.routing", request, tr("已提交路由更改。"), {
+    title: element("chain-save").textContent + " · " + mode,
+    copy: [copy, element("route-explanation").textContent, tr("切换时先进入保护模式 C，验证通过后恢复联网。")].filter(Boolean).join(" "),
+  });
+}
+
+for (const role of chainRoles) {
+  element("browse-" + role).addEventListener("change", () => {
+    element("node-list").scrollTop = 0;
+    renderNodes();
+  });
+  element("chain-" + role + "-filter").addEventListener("input", () => {
+    const menu = element("chain-" + role);
+    const before = menu.value;
+    fillChain(role, before);
+    if (menu.value !== before) {
+      menu.dispatchEvent(new Event("change"));
+      return;
+    }
+    renderStatus();
+  });
+  element("chain-" + role).addEventListener("change", event => {
+    stopPathTest();
+    if (role === "entry") {
+      for (const key of ["exit", "identity"]) fillChain(key, element("chain-" + key).value);
+    }
+    const path = state.chainCatalog?.chain;
+    chainBackups[role] = event.target.value === path?.[role] ? [...(path?.backups?.[role] || [])] : [];
+    renderStatus();
+    renderNodes();
+  });
+  element("chain-" + role + "-backup").addEventListener("change", event => {
+    const selected = event.target.value;
+    stopPathTest();
+    if (selected) chainBackups[role].push(selected);
+    renderStatus();
+    renderNodes();
+  });
+}
+for (const id of ["route-rules", "route-fixed", "chain-enabled", "chain-independent"]) {
+  element(id).addEventListener("change", () => {
+    stopSpeed();
+    if (id === "chain-enabled") {
+      element("node-filter").value = "";
+      element(element("chain-entry").value ? "browse-exit" : "browse-entry").checked = true;
+    }
+    if (!element("chain-independent").checked && element("browse-identity").checked) element("browse-exit").checked = true;
+    renderStatus();
+    renderNodes();
+  });
+}
+element("chain-save").addEventListener("click", applyRouting);
 
 function renderEgress() {
   const select = element("egress-select");
@@ -963,7 +1579,8 @@ function renderEgress() {
     const label = node.name || node.id.slice(0, 12);
     select.append(option(node.id, node.protocol ? label + " · " + node.protocol : label));
   }
-  const choice = prior || state.status?.egress_requested;
+  // The active chain exit is never an implicit choice for a single hop.
+  const choice = prior || (state.status?.chain ? state.chainCatalog?.single_egress : state.status?.egress_requested);
   select.value = state.egress.some((node) => node.id === choice) ? choice : "";
 }
 
@@ -996,7 +1613,7 @@ async function updateRuleEgress() {
   const previous = state.ruleEgress;
   state.ruleEgress = result;
   renderStatus();
-  if (state.view === "nodes" && (state.status.routing_applied === "proxy-only"
+  if (state.view === "routes" && (state.status.routing_applied === "proxy-only"
       ? previous?.node !== result?.node || previous?.delay !== result?.delay
       : previous?.group !== result?.group)) renderNodes();
   return issue;
@@ -1010,11 +1627,7 @@ async function updateNodes() {
     element("node-filter").value = "";
     state.nodeMode = mode;
   }
-  if (fixed) {
-    const error = await updateEgress();
-    renderNodes();
-    return error;
-  }
+  if (fixed) return "";
   state.nodeError = "";
   if (!rulesRecovery() && !state.delayJob) state.delays.clear();
   try {
@@ -1074,10 +1687,12 @@ function renderStatus() {
     } else {
       const failure = failureSummary(status);
       headline = "流量已阻断";
-      description = rulesRecovery(status)
-        ? (failure ? tr("代理未通过验证：") + failure + " · " : "") + tr("系统会自动复查，验证通过后恢复联网。也可在“节点与出口”查看三路检查结果或直接切换节点。")
-        : failure ? tr("代理验证未通过。失败原因：{reason}。请在“路由控制”中选择一个固定出口并应用，验证通过后会恢复代理。", {reason: failure})
-        : "系统处于保护状态。请在“路由控制”中选择一个固定出口并应用。验证通过后会恢复代理。";
+      description = status.chain
+        ? (failure ? failure + " · " : "") + tr("双跳验证未通过。可在路由与节点页重试、更换节点或取消勾选链式代理并应用。")
+        : rulesRecovery(status)
+        ? (failure ? tr("代理未通过验证：") + failure + " · " : "") + tr("系统会自动复查，验证通过后恢复联网。也可在“路由与节点”查看三路检查结果或直接切换节点。")
+        : failure ? tr("代理验证未通过。失败原因：{reason}。请在“路由与节点”中选择一个固定出口并应用，验证通过后会恢复代理。", {reason: failure})
+        : "系统处于保护状态。请在“路由与节点”中选择一个固定出口并应用。验证通过后会恢复代理。";
       badge = "模式 C";
     }
   } else if (mode) {
@@ -1093,7 +1708,7 @@ function renderStatus() {
   const ruleDelay = rulesRecovery(status) ? state.delays.get(rule?.node)?.delay : rule?.delay;
   const fixedDelay = state.exitDelays.has(fixed?.id) ? state.exitDelays.get(fixed.id)
     : (!fixed?.name || fixed.name === rule?.node ? rule?.delay : null);
-  text("egress-head", mode === "direct" ? tr("出站方式")
+  text("egress-head", mode === "direct" ? tr("出站方式") : status.chain ? tr("链式代理")
     : activeFixed ? tr("固定出口") : activeRoute === "rules" ? tr("规则默认出口") : tr("当前出口"));
   text("current-egress", mode === "direct" ? tr("系统直连")
     : activeFixed ? (fixed?.name || rule?.node || tr("已审核节点"))
@@ -1105,8 +1720,10 @@ function renderStatus() {
         ? [rule.group || tr("规则组"), ruleDelay ? ruleDelay + " ms" : tr("延迟未测"), rule.type]
             .filter(Boolean).join(" · ")
         : tr("未读取到规则默认出口")) : "—");
-  for (const id of ["overview-route", "route-applied"]) text(id, term(activeRoute));
-  text("route-requested", term(status.routing_requested));
+  const routeLabel = mode => status.chain && ["rules", "proxy-only"].includes(mode)
+    ? routeName(mode === "proxy-only", true) : term(mode);
+  for (const id of ["overview-route", "route-applied"]) text(id, routeLabel(activeRoute));
+  text("route-requested", routeLabel(status.routing_requested));
   text("route-phase", term(status.routing_phase));
   text("overview-phase", term(status.routing_phase));
   text("fixed-source", state.sources?.selected || "—");
@@ -1125,25 +1742,12 @@ function renderStatus() {
   text("overview-source-result", term(refreshResult));
   hidden("source-rollback", !(rolledBack && state.sources?.selected
     && state.sources?.active_source && state.sources.selected !== state.sources.active_source));
-  hidden("recovery", mode !== "blocked");
-  hidden("applied-rules", activeRoute !== "rules");
-  hidden("applied-fixed", !activeFixed);
-
+  hidden("recovery", mode !== "blocked" || Boolean(status.chain));
   text("proxy-toggle", mode === "direct" ? tr("启动代理") : tr("关闭代理"));
   element("proxy-toggle").disabled = state.pending || !["direct", "proxy", "blocked"].includes(mode);
-  const chosenEgress = element("egress-select").value;
-  const sameEgress = activeFixed && chosenEgress && chosenEgress === status.egress_requested;
-  text("rules-action", activeFixed ? tr("退出固定出口，切换到规则路由")
-    : activeRoute === "rules" ? tr("当前已是规则路由") : tr("切换到规则路由"));
-  element("rules-action").disabled = state.pending || (mode === "proxy" && activeRoute === "rules" && ready);
-  text("fixed-action", sameEgress ? tr("当前已是该出口") : tr("应用固定出口"));
-  element("fixed-action").disabled = state.pending || !chosenEgress || !state.egressBinding || sameEgress || mode === "direct";
-  element("fixed-action").title = mode === "direct" ? errorText("proxy-enable-required") : !chosenEgress
-    ? tr("请先选择一个固定出口。要退出固定出口，请使用上方的“切换到规则路由”。")
-    : sameEgress ? tr("当前生效的固定出口就是这个节点。") : "";
-  element("egress-select").disabled = state.pending || !state.egress.length;
   element("recover-cached").disabled = state.pending || status.source_recovery_cache !== "eligible";
   element("recover-download").disabled = state.pending;
+  renderRouting(status);
 }
 
 function tag(label, selected = false) {
@@ -1172,13 +1776,15 @@ function renderSources() {
   const fetch = state.status?.source_fetch;
   const info = fetch ? [fetch.result, fetch.phase, fetch.application].filter(Boolean).map(term) : [];
   if (fetch?.http_status) info.push("HTTP " + fetch.http_status);
-  if (blocked) info.push(tr("保护模式下，切换只会选择订阅。请使用可用缓存或授权重新下载，验证后才会启用。"));
+  const chained = Boolean(state.status?.chain);
+  if (chained) info.push(tr("双跳期间暂停订阅切换、刷新和缓存恢复。"));
+  else if (blocked) info.push(tr("保护模式下，切换只会选择订阅。请使用可用缓存或授权重新下载，验证后才会启用。"));
   text("source-detail", info.join(" · "));
   hidden("source-detail", !info.length);
   text("refresh-source", tr(blocked ? "重新下载" : "刷新当前订阅"));
   hidden("source-cached", !blocked || state.status.source_recovery_cache !== "eligible");
-  element("source-cached").disabled = state.pending;
-  element("refresh-source").disabled = state.pending || !state.sources?.selected;
+  element("source-cached").disabled = state.pending || chained;
+  element("refresh-source").disabled = state.pending || chained || !state.sources?.selected;
   element("add-source").disabled = state.pending;
   for (const source of records) {
     const active = source.id === state.sources.active_source;
@@ -1191,7 +1797,7 @@ function renderSources() {
         tr(blocked ? "已选订阅，请使用缓存或授权重新下载。" : "已提交来源切换。"), blocked ? null : {
         title: tr("切换订阅"),
         copy: tr("更换来源后，代理会重新验证新配置。当前连接可能短暂中断。"),
-      }), !blocked && selected && active),
+      }), (chained && (Boolean(state.sources?.selected) || !source.settled_digest)) || (!blocked && selected && active)),
       control(tr("修改"), () => openSource(source)),
       control(tr("撤销"), () => change("source.revoke", {id: source.id}, tr("已撤销来源。"), {
         title: tr("撤销来源"),
@@ -1218,6 +1824,10 @@ function exitChecks(extra, group, sample) {
 }
 
 function renderNodeChecks(status) {
+  if (element("chain-enabled").checked) {
+    hidden("node-checks", true);
+    return;
+  }
   const health = status.last_proxy_health || {};
   const recovery = rulesRecovery(status);
   const extra = [];
@@ -1326,7 +1936,7 @@ function renderNodeGroups(group) {
 
 function activeFixedExit() {
   const status = state.status;
-  return status?.mode === "proxy" && status.ready && status.routing_applied === "proxy-only"
+  return !status?.chain && status?.mode === "proxy" && status.ready && status.routing_applied === "proxy-only"
     ? status.egress_requested : null;
 }
 
@@ -1334,7 +1944,124 @@ function remoteMembers() {
   return new Set(state.groups.find(item => item.name === "lf-remote")?.members.map(node => node.name));
 }
 
+function browseRole() {
+  return document.querySelector('[name="browse-hop"]:checked').value;
+}
+
+function chainMatches() {
+  const query = element("node-filter").value.trim().toLocaleLowerCase();
+  return (state.chainCatalog?.nodes || []).filter(node => !query ||
+    [node.name, node.source, node.protocol, cityName(node.location)].join(" ").toLocaleLowerCase().includes(query));
+}
+
+function renderPathProgress() {
+  const job = state.pathJob;
+  hidden("speed-progress", !job);
+  if (!job || !job.direction) return;
+  const progress = element("speed-complete");
+  const steps = job.kind === "speed" ? 2 : 1;
+  progress.max = job.count * steps;
+  progress.value = job.completed * steps + Number(job.direction === "upload");
+  text("speed-current", tr("{index}/{count} · {name} · {direction}", {
+    index: job.completed + 1, count: job.count, name: job.name,
+    direction: tr({delay: "测延迟", download: "下载", upload: "上传"}[job.direction]),
+  }));
+}
+
+function renderPathRow(key) {
+  const row = state.pathRows.get(key);
+  if (!row) return;
+  const sample = state.pathSamples.get(key);
+  const current = state.pathJob?.current === key;
+  row.item.classList.toggle("testing", current);
+  row.delay.textContent = current && state.pathJob.direction === "delay" ? tr("测试中…")
+    : sample?.issue ? tr(sample.issue) : sample?.delay ? sample.delay + " ms" : tr(sample?.delay === null ? "未响应" : "延迟未测");
+  renderRates(row.values, sample);
+}
+
+function chooseHop(role, id) {
+  element("chain-" + role + "-filter").value = "";
+  fillChain(role, id);
+  const picker = element("chain-" + role);
+  picker.dispatchEvent(new Event("change"));
+  picker.focus();
+}
+
+function renderChainNodes() {
+  const role = browseRole();
+  const independent = element("chain-independent").checked;
+  const entry = element("chain-entry").value;
+  const matches = chainMatches();
+  const busy = Boolean(state.pathJob || state.speedJob || state.delayJob);
+  const other = new Set(chainRoles.filter(key => key !== role && (key !== "identity" || independent))
+    .flatMap(key => [element("chain-" + key).value, ...chainBackups[key]]));
+  hidden("node-group-wrapper", true);
+  hidden("node-group-help", true);
+  hidden("node-checks", true);
+  hidden("test-paths", true);
+  hidden("browse-identity-label", !independent);
+  for (const key of chainRoles) element("browse-" + key).disabled = busy || state.pending;
+  text("nodes-title", tr("双跳节点"));
+  text("nodes-description", role === "entry" ? tr("入口单跳测试。正在使用或已选作出口的节点不参与入口测试。")
+    : entry ? tr("经 {entry} 测试双跳。测试后可选作出口，应用前不会切换路由。", {entry: chainName(entry)})
+      : tr("先选一个入口，再经该入口测试各出口。"));
+  text("cancel-speed", tr("停止测试"));
+  renderPathProgress();
+  const list = element("node-list");
+  const rows = document.createDocumentFragment();
+  let eligible = 0;
+  for (const node of matches) {
+    const id = node.id;
+    const key = pathKey(role, id);
+    const valid = canTestPath(...key.split("/"));
+    if (valid) eligible++;
+    const selected = element("chain-" + role).value === id;
+    const {item, label, actions} = row(node.name || id.slice(0, 12),
+      [node.source, node.protocol, cityName(node.location)].filter(Boolean).join(" · "));
+    if (selected) label.append(tag(tr("已选"), true));
+    if (chainBackups[role].includes(id)) label.append(tag(tr("手选备用")));
+    for (const hop of chainRoles) {
+      if (state.status?.chain?.[hop] === id) label.append(tag(tr(hopLabels[hop])));
+    }
+    const values = make("div", "speed-values");
+    const delay = make("span", "data-latency");
+    label.parentElement.append(values);
+    state.pathRows.set(key, {item, delay, values});
+    renderPathRow(key);
+    actions.append(delay);
+    for (const kind of ["speed", "delay"]) {
+      const button = control(tr(kind === "speed" ? "测速" : "测延迟"), () => testPath(role, id, kind), busy || !valid);
+      button.dataset.measure = kind;
+      actions.append(button);
+    }
+    const labelText = {entry: "选作入口", exit: "选作出口", identity: "选作身份出口"}[role];
+    actions.append(control(tr(labelText), () => chooseHop(role, id), selected || other.has(id) || busy));
+    rows.append(item);
+  }
+  list.replaceChildren(rows);
+  hidden("node-empty", Boolean(matches.length));
+  text("node-empty", state.chainCatalog ? tr("没有匹配的节点。") : tr("需要重新读取路由和节点列表。"));
+  text("chain-list-summary", state.status?.ready && state.status.speed_binding
+    ? tr("显示 {count} 个节点，{eligible} 个可测。批量测试只测列表中可测的节点。", {count: matches.length, eligible})
+    : tr("代理通过验证并进入 B 后才可测试节点。"));
+  for (const button of ["speed-all-nodes", "test-all-nodes"]) {
+    element(button).disabled = !eligible || busy || state.pending;
+  }
+}
+
 function renderNodes() {
+  const chained = element("chain-enabled").checked;
+  hidden("chain-browser", !chained);
+  hidden("chain-list-summary", !chained);
+  element("node-filter").placeholder = tr(chained ? "搜索节点、订阅、协议或城市" : "搜索名称或协议");
+  state.speedRows.clear();
+  state.pathRows.clear();
+  if (chained) return renderChainNodes();
+  text("cancel-speed", tr("取消测速"));
+  if (state.status?.chain) {
+    element("node-list").replaceChildren();
+    return;
+  }
   const fixed = state.status?.routing_applied === "proxy-only";
   const activeExit = activeFixedExit();
   const canTestExits = Boolean(activeExit && state.egressBinding);
@@ -1357,12 +2084,12 @@ function renderNodes() {
   if (fixed) hidden("node-group-help", true);
   else renderNodeGroups(group);
   const targets = speedTargets();
-  state.speedRows.clear();
   renderSpeedProgress();
   element("speed-all-nodes").disabled = !targets.size || !!state.speedJob || state.pending;
   element("test-all-nodes").disabled = !state.token || (state.pending && !recovery) || !!state.speedJob || !!state.delayJob
     || (recovery && !group?.members.some(node => eligible.has(node.name)))
     || (fixed ? !canTestExits || !state.egress.length : !group?.name || !group.members.length);
+
   const nodes = fixed ? state.egress : (group?.members || []);
   const query = element("node-filter").value.trim().toLocaleLowerCase();
   const matches = nodes.filter((node) => ((node.name || node.id) + " " + (node.protocol || node.type || "")).toLocaleLowerCase().includes(query));
@@ -1383,7 +2110,7 @@ function renderNodes() {
     const values = make("div", "speed-values");
     label.parentElement.append(values);
     state.speedRows.set(key, values);
-    renderRates(key);
+    renderRates(values, state.speeds.get(key));
     const delay = fixed
       ? (state.exitDelays.has(node.id) ? state.exitDelays.get(node.id)
         : (node.id === activeExit && state.ruleEgress?.node === name ? state.ruleEgress.delay : null))
@@ -1394,11 +2121,11 @@ function renderNodes() {
     actions.append(control(tr("测延迟"), () => fixed ? measureExits(node.id) : measure(name),
       !!state.speedJob || !!state.delayJob || (fixed && !canTestExits) || (recovery && !eligible.has(name)), state.pending && !recovery));
     if (fixed) {
-      actions.append(control(tr("使用出口"), () => change("egress.use",
-        {id: node.id, binding: state.egressBinding}, tr("已提交固定出口切换。"), {
-        title: tr("切换固定出口"),
-        copy: tr("所有受管应用和 DNS 将只通过该节点出网，规则中的 DIRECT 不再生效。系统会先进入保护模式 C，验证失败会停在 C。"),
-      }), selected));
+      actions.append(control(tr("选作出口"), () => {
+        element("egress-select").value = node.id;
+        renderStatus();
+        element("chain-save").focus();
+      }, selected));
     } else if (group.name) {
       actions.append(control(tr("选择"), () => useNode(group.name, name), selected || state.selecting,
         state.pending && !recovery));
@@ -1411,7 +2138,9 @@ let viewAnimationTimer = 0;
 
 function showView() {
   const hash = window.location.hash.slice(1);
-  const view = Object.hasOwn(titles, hash) ? hash : "overview";
+  const view = hash === "nodes" ? "routes" : Object.hasOwn(titles, hash) ? hash : "overview";
+  if (hash === "nodes") history.replaceState(null, "", "#routes");
+  if (view !== "routes") stopPathTest();
   state.view = view;
   text("page-title", tr(titles[view]));
   let currentView = null;
@@ -1440,12 +2169,11 @@ function showView() {
     syncPreferenceControls();
     void loadPreferences();
   }
-  else if (view === "nodes") {
+  else if (view === "routes") {
     renderNodes();
     if (state.status) void refresh({foreground: false});
   }
   else if (view === "sources") void updateSources();
-  else if (view === "routes") void updateEgress();
 }
 
 function ask(title, copy) {
@@ -1528,9 +2256,11 @@ async function refresh({foreground = true, full = true} = {}) {
     const nodesChanged = await updateStatus();
     if (token !== state.token) return {};
     const details = [updateSources(), updateRuleEgress()];
-    const nodes = state.view === "nodes";
-    if (nodes && (full || nodesChanged || state.nodeError || rulesRecovery() || rulesDegraded(state.status))) details.push(updateNodes());
-    if (full && !nodes) details.push(updateEgress());
+    const routes = state.view === "routes";
+    if (routes && !state.status.chain && (full || nodesChanged || state.nodeError || rulesRecovery() || rulesDegraded(state.status))) {
+      details.push(updateNodes());
+    }
+    if (full || nodesChanged || (routes && state.status.chain && !state.chainCatalog?.observed)) details.push(updateEgress());
     const issues = [...new Set((await Promise.all(details)).filter(Boolean))];
     return {issues};
   } catch (error) {
@@ -1645,18 +2375,17 @@ function speedSummary(result) {
 
 function speedTargets() {
   const status = state.status;
-  if (!state.token || status?.mode !== "proxy" || !status.ready || !status.speed_binding) return new Map();
+  if (!state.token || status?.chain || status?.mode !== "proxy" || !status.ready || !status.speed_binding) return new Map();
   if (status.routing_applied === "rules") return new Map(state.leaves.map((node) => [node.name, node]));
   if (!activeFixedExit() || !state.egressBinding) return new Map();
   return new Map(state.egress.map((node) => [node.id, node]));
 }
 
-function renderRates(key) {
-  const row = state.speedRows.get(key);
+function renderRates(row, sample) {
   if (!row) return;
   row.replaceChildren();
   for (const direction of directions) {
-    const result = state.speeds.get(key)?.[direction];
+    const result = sample?.[direction];
     const label = direction === "download" ? "↓ " + tr("下载") : "↑ " + tr("上传");
     const column = make("span", "", label + " ");
     if (result?.status === "ok") {
@@ -1684,6 +2413,7 @@ function renderSpeedProgress() {
 }
 
 function stopSpeed() {
+  stopPathTest();
   const job = state.speedJob;
   if (!job) return;
   state.speedJob = null;
@@ -1697,6 +2427,7 @@ function stopSpeed() {
 
 function clearSpeeds() {
   stopSpeed();
+  clearPathTests();
   state.speeds.clear();
   state.leaves = [];
   state.nodeRead++;
@@ -1728,7 +2459,7 @@ async function measureSpeed(key = null) {
       const entry = state.speeds.get(id);
       for (const direction of directions) {
         entry[direction] = {status: "running"};
-        renderRates(id);
+        renderRates(state.speedRows.get(id), entry);
         renderSpeedProgress();
         let value;
         try {
@@ -1751,7 +2482,7 @@ async function measureSpeed(key = null) {
         entry[direction] = value;
         if (value.status === "ok") done++;
         job.completed++;
-        renderRates(id);
+        renderRates(state.speedRows.get(id), entry);
       }
     }
     const single = state.speeds.get(key);
@@ -1927,8 +2658,12 @@ element("node-advanced").addEventListener("change", (event) => {
   renderNodes();
 });
 element("node-filter").addEventListener("input", renderNodes);
-element("speed-all-nodes").addEventListener("click", () => measureSpeed());
+element("speed-all-nodes").addEventListener("click", () => {
+  if (element("chain-enabled").checked) void testPath(browseRole(), null, "speed");
+  else void measureSpeed();
+});
 element("cancel-speed").addEventListener("click", () => {
+  if (state.pathJob) return cancelPathTest();
   stopSpeed();
   renderNodes();
   notice("已取消测速，保留已完成的数据。");
@@ -1936,7 +2671,8 @@ element("cancel-speed").addEventListener("click", () => {
 window.addEventListener("pagehide", () => { stopSpeed(); renderNodes(); });
 element("test-paths").addEventListener("click", () => void measure(null, true));
 element("test-all-nodes").addEventListener("click", () => {
-  if (state.status?.routing_applied === "proxy-only") void measureExits();
+  if (element("chain-enabled").checked) void testPath(browseRole(), null, "delay");
+  else if (state.status?.routing_applied === "proxy-only") void measureExits();
   else void measure();
 });
 element("reload-nodes").addEventListener("click", () => {
@@ -1952,23 +2688,6 @@ element("proxy-toggle").addEventListener("click", () => {
       copy: tr("系统将恢复直连。该操作需要管理员授权。"),
     });
   }
-});
-element("rules-action").addEventListener("click", () => {
-  const leavingFixed = state.status?.routing_applied === "proxy-only";
-  void change("proxy.routing", {mode: "rules"},
-    leavingFixed ? tr("已提交退出固定出口的请求。") : tr("已提交规则路由事务。"), {
-      title: leavingFixed ? tr("退出固定出口") : tr("应用规则路由"),
-      copy: leavingFixed
-        ? tr("这会取消固定出口，恢复按订阅规则分流。规则允许 DIRECT 的流量会直接出网。系统会通过保护模式 C 重新验证，失败会停在 C。")
-        : tr("这会切换到规则路由，并按订阅规则分流。规则允许 DIRECT 的流量会直接出网。系统可能要求管理员授权。"),
-    });
-});
-element("fixed-action").addEventListener("click", () => {
-  void change("proxy.routing", {mode: "proxy-only", egress: element("egress-select").value, binding: state.egressBinding},
-    tr("已提交固定出口事务。"), {
-      title: tr("应用固定出口"),
-      copy: tr("所有受管应用和 DNS 将只通过所选节点出网，规则中的 DIRECT 不再生效。系统会先进入保护模式 C，验证失败会停在 C。"),
-    });
 });
 element("recover-cached").addEventListener("click", () => {
   void change("proxy.recover", {cached: true}, tr("已尝试从缓存恢复。"));

@@ -246,6 +246,9 @@ func lfRefuseDelay(w http.ResponseWriter, r *http.Request, status int, message s
 }
 
 func lfStartDelay(w http.ResponseWriter, r *http.Request, group string) *lfDelayCall {
+	if lfguard.Chain() {
+		return lfRefuseDelay(w, r, http.StatusForbidden, "chain is pinned")
+	}
 	managed := lfguard.ManagedDelay()
 	if managed && len(r.URL.RawQuery) > 4096 {
 		return lfRefuseDelay(w, r, http.StatusBadRequest, "invalid delay test parameters")

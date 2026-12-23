@@ -37,6 +37,9 @@ type wireguardRelay struct {
 }
 
 type policy struct {
+	Chain                      bool   `json:"chain"`
+	IdentityDNSSEC             string `json:"identity-dnssec"`
+	identityValidated          *validatedCache
 	DelayTestURL               string   `json:"delay-test-url"`
 	HealthTestURLs             []string `json:"health-test-urls"`
 	sessionTargets             []string
@@ -80,7 +83,8 @@ var current atomic.Pointer[policy]
 // The managed DNS service preserves HTTPS/SVCB discovery even with fake-IP.
 func Managed() bool { return current.Load() != nil }
 
-func SingleEgress() bool { p := current.Load(); return p != nil && p.SingleEgress }
+func Chain() bool        { p := current.Load(); return p != nil && p.Chain }
+func SingleEgress() bool { p := current.Load(); return p != nil && (p.SingleEgress || p.Chain) }
 
 // The trusted local validator decides secure, insecure (unsigned), or bogus.
 // AD received from an upstream is never used as a validation decision here.
@@ -272,6 +276,13 @@ func Configure(value map[string]any, sessionTargets ...string) error {
 		return err
 	}
 	p.validated = newValidatedCache()
+	if p.Chain {
+		host, port, err := net.SplitHostPort(p.IdentityDNSSEC)
+		if err != nil || host != "127.0.0.1" || port == "" || p.IdentityDNSSEC == p.LocalDNSSEC {
+			return fmt.Errorf("chain requires an independent identity resolver")
+		}
+		p.identityValidated = newValidatedCache()
+	}
 	installPolicy(p)
 	return nil
 }
@@ -513,6 +524,7 @@ func (p *policy) unsafe(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsValid() || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() ||
 		(ip.Is4() && netip.MustParsePrefix("0.0.0.0/8").Contains(ip)) ||
+		(p.Chain && netip.MustParsePrefix("10.255.252.0/30").Contains(ip)) ||
 		contains(metadataTargets, ip) || (p.fake.IsValid() && p.fake.Contains(ip)) {
 		return true
 	}
@@ -554,6 +566,9 @@ func CheckLeafEgress(m *C.Metadata, direct bool, leaf string, identity C.LFLeafI
 	p := current.Load()
 	if p == nil || infrastructure(m) {
 		return nil
+	}
+	if p.Chain && !direct && m.NetWork == C.UDP {
+		return fmt.Errorf("chain supports TCP only")
 	}
 	if direct {
 		if err := CheckDirect(m); err != nil {
@@ -643,6 +658,9 @@ func Protect(ctx context.Context, original, dial *C.Metadata,
 	}
 	if localValidation {
 		lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			if p.Chain && original.InName == "lf-identity" {
+				return validatedIPsForCache(ctx, p, p.identityValidated, host)
+			}
 			return validatedIPsForPolicy(ctx, p, host)
 		}
 	}

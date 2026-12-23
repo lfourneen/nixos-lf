@@ -137,9 +137,9 @@ async def host(settings):
         observer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(observer)
 
-    async def dial():
+    async def dial(port):
         source = settings.get('sourceAddress', '127.0.0.1')
-        reader, writer = await asyncio.open_connection('127.0.0.1', settings['port'], local_addr=(source, 0))
+        reader, writer = await asyncio.open_connection('127.0.0.1', port, local_addr=(source, 0))
         try:
             table = None
             if observer:
@@ -170,7 +170,7 @@ async def host(settings):
             return
         active[task] = binding
         try:
-            result = await bridge(reader, writer, dial, lambda: authority() == binding)
+            result = await bridge(reader, writer, lambda: dial(binding[-1]), lambda: authority() == binding)
             outcomes[result] += 1
         finally:
             active.pop(task, None)
@@ -198,8 +198,14 @@ async def host(settings):
                     return None
                 observe_after = min(observe_after, until)
                 lease_binding = tuple(lease.get(key) for key in ('boot_id', 'digest', 'authorization_epoch'))
+            port = settings['port']
+            if settings.get('identityPort') and verdict.get('chain'):
+                if verdict.get('identity_ready') is not True:
+                    return None
+                port = settings['identityPort']
+                observe_after = min(observe_after, verdict['identity_until'])
             observed = tuple(verdict.get(key) for key in (
-                'policy_version', 'routing_epoch', 'routing_policy_digest', 'egress_epoch', 'egress_requested')) + lease_binding
+                'policy_version', 'routing_epoch', 'routing_policy_digest', 'egress_epoch', 'egress_requested')) + lease_binding + (port,)
         except Exception:
             pass
         return observed

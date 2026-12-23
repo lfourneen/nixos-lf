@@ -119,7 +119,8 @@ def open_recovery(settings, worker, registry, nat64=()):
         raise ValueError('source recovery is unavailable')
     with ExitStack() as cleanup:
         with policy_lock():
-            if ((STATE / 'intent').read_text().strip() != 'proxy'
+            if ((STATE / 'routing.json').exists() and json.loads((STATE / 'routing.json').read_bytes()).get('chain')
+                    or (STATE / 'intent').read_text().strip() != 'proxy'
                     or (STATE / 'status').read_text().strip() != 'blocked'
                     or (STATE.parent / 'dns-policy/sleeping').exists()):
                 raise ValueError('source recovery requires blocked proxy intent')

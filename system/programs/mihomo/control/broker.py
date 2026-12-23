@@ -12,6 +12,7 @@ import socket
 import struct
 import subprocess
 import sys
+import syslog
 
 
 MAX_REQUEST_BYTES = 64 * 1024
@@ -20,6 +21,12 @@ DIGEST = re.compile(r'[0-9a-f]{64}')
 SESSION_ID = re.compile(r'[a-zA-Z0-9_-]{1,40}')
 POLKIT_PREFIX = 'io.github.lfourneen.mihomo.'
 SO_PEERPIDFD = getattr(socket, 'SO_PEERPIDFD', 77)
+CHAIN_REFUSALS = {
+    b'proxy routing: ' + code.encode(): code for code in (
+        'ambiguous-chain-rules', 'chain-catalog-changed', 'overlapping-chain-endpoints',
+        'chain-node-unavailable', 'single-egress-required', 'incompatible-chain-transport', 'invalid-chain-backup',
+    )
+}
 
 
 class Refused(ValueError):
@@ -218,15 +225,48 @@ def run_control(settings, *args, environment=None, output=False):
         proc = subprocess.run(command, check=True, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, timeout=230, env=environment)
         return json.loads(proc.stdout)
-    result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    chain = args[0] == 'desktop-chain'
+    result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE if chain else subprocess.DEVNULL,
                             timeout=230, env=environment)
-    if args[0] in ('desktop-fixed', 'desktop-egress', 'desktop-on'):
+    if args[0] in ('desktop-fixed', 'desktop-egress', 'desktop-on', 'desktop-chain'):
         if result.returncode == 77:
             raise Refused('proxy-enable-required')
         if result.returncode == 65:
+            if chain:
+                # Only the exact preflight codes can cross the root/desktop boundary.
+                code = CHAIN_REFUSALS.get(result.stderr.strip(), 'chain-preflight-failed')
+                syslog.syslog(syslog.LOG_NOTICE, f'mihomo chain preflight mode={args[1]} result={code}')
+                raise Refused(code)
             raise Refused('egress-selection-changed')
     result.check_returncode()
     return {'result': 'applied'}
+
+
+def chain_request(settings, request, approve):
+    backups = {'entry_backup', 'exit_backup', 'identity_backup'}
+    request_fields(request, ('mode', 'chain', 'binding'), ('entry', 'exit', 'identity', 'egress', *backups))
+    mode, action = request['mode'], request['chain']
+    if (mode not in ('rules', 'proxy-only') or action not in ('on', 'off', 'keep')
+            or ('entry' in request) != (action == 'on') or ('exit' in request) != (action == 'on')
+            or 'identity' in request and action == 'off'
+            or 'egress' in request and (action != 'off' or mode != 'proxy-only')):
+        raise Refused('invalid-request')
+    value = dict(action=action, binding=identifier(request, 'binding', DIGEST))
+    for key in backups & request.keys():
+        choices = request[key]
+        if (action == 'off' or not isinstance(choices, list)
+                or any(not isinstance(item, str) or not DIGEST.fullmatch(item) for item in choices)
+                or len(set(choices)) != len(choices)):
+            raise Refused('invalid-request')
+        value[key] = choices
+    for key in ('entry', 'exit', 'identity'):
+        if key in request:
+            value[key] = ('follow' if key == 'identity' and request[key] == 'follow'
+                          else identifier(request, key, DIGEST))
+    egress = identifier(request, 'egress', DIGEST, required=False)
+    confirmed = approve('allow-rules')() if mode == 'rules' else {}
+    env = {**os.environ, **confirmed, 'LF_CHAIN_REQUEST': json.dumps(value)}
+    return run_control(settings, 'desktop-chain', mode, *([egress] if egress else []), environment=env)
 
 
 def fixed_egress(settings, request, command, key):
@@ -286,10 +326,13 @@ class SourceControl:
             self.broker.acquire(lock)
             if self.broker.review_definitions(self.root, {identity: data})[0]['previous'] != previous:
                 raise Refused('source-changed')
-            confirmed()
+            chain = self.broker.requested_chain(self.settings)
             revision = self.broker.digest(data)
+            if previous != revision and self.broker.chain_uses(chain, identity):
+                raise Refused('chain-source-in-use')
+            confirmed()
             if previous != revision:
-                self.broker.register(self.root, data, revision, previous)
+                self.broker.register(self.root, data, revision, previous, chain)
             selected = self.broker.requested_source(self.root)
             queued = selected is not None and selected.name == identity and self.queue_refresh()
         if queued:
@@ -311,6 +354,8 @@ class SourceControl:
         return self.broker.revoke_source(self.settings, self.root, identity, expected, confirm=confirmed)
 
     def queue_refresh(self):
+        if self.broker.requested_chain(self.settings):
+            return False
         mode, intent, policy = self.manual.network_mode(self.stage_settings, self.stage)
         if not (mode == 'direct' and intent != 'proxy' or mode == 'proxy' and intent == 'proxy'):
             return False
@@ -341,6 +386,9 @@ class SourceControl:
             if revision is not None and self.broker.digest(self.broker.read_private(path / 'registry.json')) != revision:
                 raise Refused('source-changed')
             mode, intent, _ = self.manual.network_mode(self.stage_settings, self.stage)
+            if self.broker.requested_chain(self.settings) and (
+                    mode == 'proxy' or self.broker.requested_source(self.root) is not None):
+                raise Refused('chain-source-in-use')
             if mode == 'proxy' and intent == 'proxy':
                 manual, stage, stage_settings, candidate, initial = self.broker.prepare_manual(
                     self.settings, self.root, lock, identity, revision, protect_network=True)
@@ -359,6 +407,8 @@ class SourceControl:
             self.broker.acquire(lock)
             if self.broker.requested_source(self.root) is None:
                 raise Refused('source-not-selected')
+            if self.broker.requested_chain(self.settings):
+                raise Refused('chain-source-in-use')
             if not self.queue_refresh():
                 raise Refused('recovery-required')
         self.start_refresh()
@@ -394,7 +444,12 @@ def dispatch(settings, request, approve):
         request_fields(request)
         confirmed = approve('allow-direct')
         return run_control(settings, 'off', environment={**os.environ, **confirmed()})
+    if action == 'chain.list':
+        request_fields(request)
+        return run_control(settings, 'chain-list', output=True)
     if action == 'proxy.routing':
+        if 'chain' in request:
+            return chain_request(settings, request, approve)
         request_fields(request, ('mode',), ('egress', 'binding'))
         if request['mode'] == 'rules' and 'egress' not in request and 'binding' not in request:
             confirmed = approve('allow-rules')
@@ -442,18 +497,25 @@ def speed_request(settings, peer, pid, uid, session, request):
     # Call back the paired console, not a URL or a socket supplied by the request.
     if not session or not settings.get('routing'):
         raise Refused('local-session-required')
-    fixed = 'id' in request
-    request_fields(request, ('ticket', 'generation', 'direction', 'sample',
-                            *(('id', 'binding') if fixed else ('name',))))
+    fixed, path = 'id' in request, 'entry' in request
+    selector = ('entry', 'binding') if path else ('id', 'binding') if fixed else ('name',)
+    request_fields(request, ('ticket', 'generation', 'direction', 'sample', *selector), ('exit',) if path else ())
     ticket = identifier(request, 'ticket', DIGEST)
     identifier(request, 'generation', DIGEST)
-    if fixed:
+    if path:
+        identifier(request, 'entry', DIGEST)
+        identifier(request, 'binding', DIGEST)
+        identifier(request, 'exit', DIGEST, required=False)
+        if request['sample'] != 'batch':
+            raise Refused('invalid-request')
+    elif fixed:
         identifier(request, 'id', DIGEST)
         identifier(request, 'binding', DIGEST)
     elif (not isinstance(request['name'], str) or not 0 < len(request['name']) <= 256
           or any(ord(c) < 32 or ord(c) == 127 for c in request['name'])):
         raise Refused('invalid-request')
-    if request['direction'] not in ('upload', 'download') or request['sample'] not in ('single', 'batch'):
+    if (request['direction'] not in ('upload', 'download') and not (path and request['direction'] == 'delay')
+            or request['sample'] not in ('single', 'batch')):
         raise Refused('invalid-request')
     props = session_properties(settings, session)
     if (props.get('User') != str(uid) or props.get('Remote') != 'no' or not props.get('Seat')
@@ -471,10 +533,21 @@ def speed_request(settings, peer, pid, uid, session, request):
         if callback.recv(4) != b'ok\n':
             raise Refused('session-required')
     payload = {key: value for key, value in request.items() if key not in ('ticket', 'action')}
-    fd = peer.fileno()
-    proc = subprocess.run([settings['routing'], 'probe-speed', str(fd)], pass_fds=(fd,),
-                          input=json.dumps(payload).encode(), check=True, capture_output=True, timeout=50)
-    result = json.loads(proc.stdout)
+    if path:
+        with socket.socket(socket.AF_UNIX) as worker:
+            worker.settimeout(40)
+            worker.connect('/run/mihomo-chain-measure.sock')
+            worker.sendall(json.dumps(payload).encode() + b'\n')
+            ready, _, _ = select.select([worker, peer], [], [], 40)
+            if peer in ready or worker not in ready:
+                raise Refused('speed-cancelled')
+            with worker.makefile('rb') as reader:
+                result = json.loads(reader.readline(2048))
+    else:
+        fd = peer.fileno()
+        proc = subprocess.run([settings['routing'], 'probe-speed', str(fd)], pass_fds=(fd,),
+                              input=json.dumps(payload).encode(), check=True, capture_output=True, timeout=50)
+        result = json.loads(proc.stdout)
     if 'error' in result:
         raise Refused(result['error'])
     return result

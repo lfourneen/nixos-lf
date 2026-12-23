@@ -50,10 +50,16 @@ func installPolicy(p *policy) {
 	if old != nil && old.cancelStartupDelay != nil {
 		old.cancelStartupDelay()
 	}
-	if old == nil || old.validated == nil {
+	if old != nil {
+		old.validated.retire()
+		old.identityValidated.retire()
+	}
+}
+
+func (c *validatedCache) retire() {
+	if c == nil {
 		return
 	}
-	c := old.validated
 	c.Lock()
 	c.retired = true
 	c.answers = nil
@@ -68,14 +74,20 @@ func validatedIPs(ctx context.Context, host string) ([]netip.Addr, error) {
 }
 
 func validatedIPsForPolicy(ctx context.Context, p *policy, host string) ([]netip.Addr, error) {
+	if p == nil {
+		return nil, fmt.Errorf("local DNSSEC validator is unavailable")
+	}
+	return validatedIPsForCache(ctx, p, p.validated, host)
+}
+
+func validatedIPsForCache(ctx context.Context, p *policy, c *validatedCache, host string) ([]netip.Addr, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if p == nil || p.LocalDNSSEC == "" || p.validated == nil {
+	if p == nil || p.LocalDNSSEC == "" || c == nil {
 		return nil, fmt.Errorf("local DNSSEC validator is unavailable")
 	}
 	key := strings.ToLower(strings.TrimSuffix(host, "."))
-	c := p.validated
 	c.Lock()
 	if c.retired || current.Load() != p {
 		c.Unlock()
@@ -119,7 +131,11 @@ func validatedIPsForPolicy(ctx context.Context, p *policy, host string) ([]netip
 
 func (c *validatedCache) lookup(ctx context.Context, p *policy, key string, flight *validatedFlight) {
 	defer flight.cancel()
-	answer, err := lookupValidated(ctx, p, key)
+	resolver := p
+	if c == p.identityValidated {
+		resolver = &policy{LocalDNSSEC: p.IdentityDNSSEC}
+	}
+	answer, err := lookupValidated(ctx, resolver, key)
 	c.Lock()
 	defer c.Unlock()
 	if c.retired || current.Load() != p {

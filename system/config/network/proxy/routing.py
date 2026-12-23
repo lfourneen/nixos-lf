@@ -70,6 +70,21 @@ class StalePolicy(ValueError):
     """A boot-scoped selection cannot be used with the current artifacts."""
 
 
+def chain_tool(settings):
+    return module(settings['chain']['tool'], 'routing_chain')
+
+
+def policy_key(record):
+    return ('chain-' if record.get('chain') else '') + record['routing_requested']
+
+
+def chain_plan(settings, sources, current, target, egress=None):
+    request = json.loads(os.environ.get('LF_CHAIN_REQUEST', '{}'))
+    if not request and not current.get('chain'):
+        return None
+    return chain_tool(settings).plan(sys.modules[__name__], settings, sources, current, target, request, egress)
+
+
 def selection(settings):
     state = Path(settings['state'])
     record = read(safe_file(state / 'routing.json'))
@@ -89,6 +104,7 @@ def selection(settings):
     # Only artifacts from this generation can be used for forwarding. The
     # record still carries the epoch for explicit recovery if an old artifact
     # was garbage collected or the symlink update was interrupted.
+    target = policy_key(record)
     stale = (not active.is_symlink() or active.readlink() != Path(settings['artifacts'][target])
              or record['routing_policy_digest'] != sha(Path(settings['policies'][target]).read_bytes()))
     return record, stale
@@ -123,7 +139,7 @@ def initialize(settings, mode=None):
         # the inactive selection to the new generation's safe default.
         if mode != 'direct':
             return
-        if not stale:
+        if not stale and not record.get('chain'):
             if record['routing_phase'] != 'inactive':
                 atomic(state / 'routing.json', dict(record, routing_applied=None, routing_phase='inactive',
                                                      routing_epoch=record['routing_epoch'] + 1))
@@ -213,6 +229,11 @@ def begin(settings, target, egress_id=None, prepared=None):
         current, stale = selection(settings)
         if stale and target != 'rules':
             raise StalePolicy('routing policy changed; run mihomo-routing rules to recover')
+        if stale:
+            source_settings = dict(source_settings, policy=settings['policies']['rules'])
+        plan = chain_plan(settings, source_settings, current, target, egress_id)
+        chained = plan and plan['chain']
+        key = 'chain-' + target if chained else target
         stage = module(settings['stage_tool'], 'routing_stage')
         if prepared is not None:
             if stale or target != current['routing_requested'] or egress_id is not None:
@@ -230,13 +251,27 @@ def begin(settings, target, egress_id=None, prepared=None):
         record = dict(current, routing_requested=target, routing_epoch=current['routing_epoch'] + 1,
             egress_requested=None if stale else egress_id or current['egress_requested'],
             egress_epoch=current['egress_epoch'] + int(stale or target == 'proxy-only'),
-            routing_policy_digest=sha(Path(settings['policies'][target]).read_bytes()), routing_phase='preparing')
+            routing_policy_digest=sha(Path(settings['policies'][key]).read_bytes()), routing_phase='preparing')
+        if plan:
+            if record.pop('pending_comparison', False) and not os.environ.get('LF_CHAIN_REQUEST'):
+                raise ValueError('new chain selection required')
+            if os.environ.get('LF_CHAIN_CHECK_FD'):
+                record['pending_comparison'] = True
+            if chained:
+                if not current.get('chain'):
+                    record['single_egress'] = current.get('egress_requested')
+                record.update(chain=chained, identity_preference=chained['identity'])
+            else:
+                record.pop('chain', None)
+                record.pop('chain_snapshot', None)
+                record.pop('single_egress', None)
+            record.update(egress_requested=plan['fixed'], egress_epoch=current['egress_epoch'] + 1)
         # The core has stopped and C is installed before the immutable policy changes.
-        activate(settings, target)
+        activate(settings, key)
         atomic(state / 'routing.json', record)
         # A Rules source switch can roll back to its accepted snapshot after
         # rechecking that snapshot's registration, policy and audit.
-        if stale or target != 'rules' or current['routing_requested'] != 'rules':
+        if plan or stale or target != 'rules' or current['routing_requested'] != 'rules':
             (state / 'profile-refresh-settled.json').unlink(missing_ok=True)
         for name in ('authorize-window', 'authorized-config', 'config-digest', 'effective-config-sha256',
                      'effective-config.json', 'health.json', 'source-refresh-stable.json'):
@@ -244,7 +279,12 @@ def begin(settings, target, egress_id=None, prepared=None):
         enforce(settings, 'blocked')
         if target == 'rules' or not settings.get('ip_tunnel'):
             stop_ip_tunnel(settings)
-        if prepared is None:
+        if plan:
+            chain = chain_tool(settings)
+            chain.cleanup(settings, keep_cities=bool(chained and current.get('chain')))
+            if chained:
+                chain.prepare(sys.modules[__name__], settings, source_settings, stage, plan, record)
+        if prepared is None and not chained:
             broker = module(settings['source_tool'], 'routing_source')
             source = broker.selected(Path(source_settings['root']))
             selected = broker.render_local(source_settings, source, target, current['routing_requested'])
@@ -254,14 +294,19 @@ def begin(settings, target, egress_id=None, prepared=None):
                 record['egress_requested'] = selected
         if target == 'proxy-only' and settings.get('ip_tunnel'):
             ip_tunnel(settings).start(settings['ip_tunnel'])
-        if prepared is not None:
+        if record.get('pending_comparison'):
+            (state / 'authorize-window').unlink(missing_ok=True)
+        elif prepared is not None:
             if target == 'rules' and os.environ.get('LF_AUTOMATIC_RECOVERY'):
                 prepared = 'automatic:' + prepared
             stage.atomic_text(state / 'authorize-window', prepared, mode=0o600)
         else:
             (state / 'authorize-window').touch(mode=0o600)
-            (state / 'source-refresh-pending').touch(mode=0o600)
+            if not chained:
+                (state / 'source-refresh-pending').touch(mode=0o600)
         atomic(state / 'routing.json', dict(record, routing_phase='verifying'))
+        if chained:
+            enforce(settings, 'blocked')
 
 
 def recover(settings):
@@ -270,7 +315,7 @@ def recover(settings):
         fcntl.flock(authorization, fcntl.LOCK_EX)
         fcntl.flock(policy, fcntl.LOCK_EX)
         record, stale = selection(settings)
-        target = record['routing_requested']
+        target = policy_key(record)
         if stale:
             if record['routing_policy_digest'] != sha(Path(settings['policies'][target]).read_bytes()):
                 raise StalePolicy('routing policy changed; run mihomo-routing rules to recover')
@@ -288,7 +333,8 @@ def applied(settings):
     state = Path(settings['state'])
     record, proof = binding(settings), read(state / 'health.json')
     authorization = module(settings['authorization_tool'], 'routing_authorization')
-    if (record['routing_phase'] not in ('verifying', 'ready')
+    if (record.get('pending_comparison') or record['routing_phase'] not in ('verifying', 'ready')
+            or record.get('chain') and not authorization.chain_proof(record, proof)
             or not authorization.full_routing_proof(proof, record['routing_requested'], settings.get('ip_tunnel'))
             or proof.get('boot_id') != record['boot_id']
             or any(proof.get(key) != record[key] for key in ('routing_epoch', 'routing_policy_digest'))
@@ -340,6 +386,15 @@ def node_endpoints(nodes):
             elif 'tcp' in protocols:
                 result.add((address.version, str(address), 'tcp', port))
     return sorted(result)
+
+
+def chain_peers(node):
+    """Separate roles even when two subscriptions pinned a shared name at different times."""
+    peers = set(node_endpoints([node]))
+    name = node.get('lf-source-server')
+    if name:
+        peers.add(('name', name.rstrip('.').casefold(), 'tcp', node['port']))
+    return peers
 
 
 def tunnel_rules(settings, nodes, uplinks):
@@ -402,10 +457,30 @@ def firewall(settings, mode):
         if mode != 'blocked':
             raise
         record = None
+    chained = record and record.get('chain')
+    extra = []
+    if chained:
+        # In C the old and new entry cannot acquire uplink access from a
+        # missing or partially written boundary.
+        chain = chain_tool(settings)
+        limits = dict(outer=[], denied=[])
+        # Off sets this marker before arming C and removes it under the
+        # policy lock on entry to A. Revoke even trial traffic immediately
+        # and keep the same blocked policy while chain files disappear.
+        stopping = mode == 'blocked' and (Path(settings['state']) / 'chain-stopping').exists()
+        if not stopping and record['routing_phase'] in ('verifying', 'ready'):
+            try:
+                limits = chain.boundary(settings, record)
+            except (OSError, ValueError, KeyError, TypeError):
+                if mode != 'blocked':
+                    raise
+        guard, extra = chain.host_filter(settings, limits, record['routing_requested'] == 'proxy-only',
+                                         blocked=mode == 'blocked')
+        result += guard
     if record is not None and record['routing_requested'] != 'proxy-only':
         return result + '}\n'
     nodes = []
-    if record is not None and record['routing_phase'] != 'preparing':
+    if not chained and record is not None and record['routing_phase'] != 'preparing':
         try:
             nodes = endpoints(settings, record)
         except (OSError, ValueError, KeyError, TypeError):
@@ -414,13 +489,13 @@ def firewall(settings, mode):
     t, dev = settings['topology'], json.dumps(settings['interface'])
     source_recovery = settings['source_recovery_connmark']
     exit_probe = settings.get('exit_probe_connmark')
-    probe_match = f'meta mark {exit_probe} ct mark {exit_probe}' if exit_probe else ''
+    probe_match = f'meta mark {exit_probe} ct mark {exit_probe}' if exit_probe and not chained else ''
     core_link_reply = (f'ct direction reply ct state established,related '
                        f'ct mark & {settings["core_link_connmark_bit"]:#010x} != 0 {PROVE_ALLOW}')
     uplinks = '{ ' + ', '.join(map(json.dumps, settings['uplinks'])) + ' }'
     guests = '{ ' + ', '.join(map(json.dumps, settings['guest_interfaces'])) + ' }'
     tunnel_in, tunnel_out, to_tunnel, from_tunnel = '', '', '', ''
-    if record is not None and settings.get('ip_tunnel'):
+    if record is not None and not chained and settings.get('ip_tunnel'):
         tunnel_in, tunnel_out, nodes, to_tunnel, from_tunnel = tunnel_rules(settings, nodes, uplinks)
     for family in (4, 6):
         elements = [f'{address} . {protocol} . {port}' for version, address, protocol, port in nodes if version == family]
@@ -449,6 +524,8 @@ def firewall(settings, mode):
  meta iif 0 oifname {dev} meta l4proto {{ tcp, udp }} {PROVE_ALLOW}
 {tunnel_out}
 '''
+    for line in extra:
+        result += f' {line} {PROVE_ALLOW}\n'
     for guest in settings['guests']:
         sources = [value for value in guest['sources'] if ':' not in value]
         if sources:
@@ -506,6 +583,28 @@ def table_views(settings, document, names=tuple(FIREWALL_TABLES.values()), *, re
     # nft echo can publish set elements separately and uses numeric protocols;
     # a live listing embeds the elements in the set and prints protocol names.
     objects = tables.get('lf_routing', {}).get('objects', {})
+    for family in (4, 6):
+        trial = objects.get('set:trial' + str(family))
+        maximum = 7000
+        if trial is None:
+            trial = objects.get('set:preview' + str(family))
+            maximum = 24000
+        if trial is None:
+            continue
+        # A live nft listing includes the number of active leases. The
+        # immutable declaration (including size and timeout) must still match.
+        count = trial.pop('count', 0)
+        entries = trial.pop('elem', [])
+        if type(count) is not int or count not in (0, 1) or len(entries) > 1:
+            raise ValueError('multiple entry probe leases')
+        for entry in entries:
+            data = entry.get('elem', {})
+            values = data.get('val', {}).get('concat', [])
+            timeout = data.get('timeout', trial.get('timeout', 0))
+            if (len(values) != 2 or not 0 < timeout <= maximum or not 0 <= data.get('expires', 0) <= timeout
+                    or ipaddress.ip_address(values[0]).version != family
+                    or type(values[1]) is not int or not 1 <= values[1] <= 65535):
+                raise ValueError('invalid entry probe lease')
     for name in ('nodes4', 'nodes6'):
         value = objects.get('set:' + name)
         if value is not None:
@@ -598,7 +697,18 @@ def view(settings):
     except (OSError, ValueError, KeyError, TypeError):
         return dict(routing_schema=1, routing_requested='unknown', routing_applied='unknown',
                     routing_epoch=None, routing_policy_digest=None, routing_phase='unknown')
-    return {key: record[key] for key in FIELDS} | {'routing_schema': 1}
+    return {key: record[key] for key in (*FIELDS, 'chain', 'identity_preference', 'single_egress')
+            if key in record} | {'routing_schema': 1}
+
+
+def measurement_reply(fd, result):
+    # The broker closes its socket on cancellation. Flush inside the handler
+    # so a disconnect cannot become a failed unit during interpreter shutdown.
+    try:
+        with os.fdopen(fd, 'w', closefd=False) as output:
+            print(json.dumps(result), file=output)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
 
 
 def main():
@@ -617,10 +727,43 @@ def main():
             if record['routing_phase'] not in ('verifying', 'ready'):
                 raise ValueError('routing transaction is incomplete')
         return
+    if command == 'entry-ready':
+        chain_tool(settings).entry_ready(settings, binding(settings))
+        return
     if os.geteuid() != 0:
         raise ValueError('routing changes require root')
     if command == 'initialize' and (len(sys.argv) == 3 or len(sys.argv) == 4 and sys.argv[3] in ('direct', 'blocked')):
         initialize(settings, sys.argv[3] if len(sys.argv) == 4 else None)
+    elif command in ('chain-watch', 'confirm-chain'):
+        watch = module(settings['chain']['watch'], 'chain_watch')
+        if command == 'chain-watch':
+            watch.run(settings, sys.modules[__name__], sys.argv[3])
+        else:
+            watch.confirm(settings, sys.modules[__name__], binding(settings))
+    elif command in ('chain-catalog', 'check-chain'):
+        with transition_locks(settings) as source:
+            record, stale = selection(settings)
+            if stale and command == 'check-chain' and sys.argv[3] != 'rules':
+                raise StalePolicy('routing policy changed; run mihomo-routing rules to recover')
+            if stale:
+                source = dict(source, policy=settings['policies']['rules'])
+            if command == 'chain-catalog':
+                public = chain_tool(settings).catalog(sys.modules[__name__], settings, source, record)[0]
+                public.update(mode=record['routing_requested'], chain=record.get('chain'),
+                              identity_preference=record.get('identity_preference'),
+                              single_egress=record.get('single_egress', record.get('egress_requested')))
+                print(json.dumps(public))
+            else:
+                chain_plan(settings, source, record, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None)
+                if os.environ.get('LF_CHAIN_CHECK_FD'):
+                    watch = module(settings['chain']['watch'], 'chain_watch')
+                    watch.validate_request(settings, sys.modules[__name__], record)
+    elif command == 'entry-up':
+        chain_tool(settings).network(settings, binding(settings), True)
+    elif command == 'entry-down':
+        chain_tool(settings).network(settings, {}, False)
+    elif command == 'chain-cleanup':
+        chain_tool(settings).cleanup(settings)
     elif command == 'begin' and len(sys.argv) in (4, 5):
         begin(settings, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None,
               os.environ.get('LF_SOURCE_GENERATION'))
@@ -634,6 +777,20 @@ def main():
                              else choices, ensure_ascii=True))
     elif command == 'check-egress' and len(sys.argv) in (4, 5):
         check_egress(settings, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None)
+    elif command == 'probe-chain' and len(sys.argv) == 3:
+        probe = module(settings['exit_probe']['tool'], 'routing_exit_probe')
+        request = json.loads(sys.stdin.buffer.readline(2048))
+        try:
+            result = probe.chain_measurement(settings, request, sys.stdin.fileno(), sys.modules[__name__])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            # Do not put endpoints, credentials or child output in the journal.
+            frame = error.__traceback__
+            while frame.tb_next and frame.tb_next.tb_frame.f_globals.get('__name__') == probe.__name__:
+                frame = frame.tb_next
+            print(f'chain measurement error={type(error).__name__} stage={frame.tb_frame.f_code.co_name} '
+                  f'line={frame.tb_lineno}', file=sys.stderr)
+            result = {'status': 'failed'}
+        measurement_reply(sys.stdout.fileno(), result)
     elif command == 'probe-speed' and len(sys.argv) == 4:
         probe = module(settings['exit_probe']['tool'], 'routing_exit_probe')
         print(json.dumps(probe.speed(settings, json.load(sys.stdin), int(sys.argv[3]), sys.modules[__name__])))
@@ -670,6 +827,10 @@ def main():
         stage_settings = read(settings['stage_settings'])
         lock = nullcontext() if inherited_source_lock(stage_settings['source_root']) else stage.source_lock(stage_settings)
         with lock:
+            plan = chain_plan(settings, read(settings['source_settings']), record, sys.argv[3],
+                              sys.argv[4] if len(sys.argv) == 5 else None)
+            if plan and record.get('chain') != plan['chain']:
+                raise SystemExit(1)
             effective = Path(settings['runtime']) / 'effective'
             authority = Path(settings['state']) / 'authorized-config'
             stage.verify(effective, authority.with_name('config-digest'), authority)
@@ -689,6 +850,20 @@ if __name__ == '__main__':
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         codes = {
             'proxy-only requires an accepted pinned local source': 'accepted-source-required',
+            'ambiguous chain rules': 'ambiguous-chain-rules',
+            'select a single exit before disabling the chain': 'single-egress-required',
+            'chain catalog changed': 'chain-catalog-changed',
+            'overlapping chain endpoints': 'overlapping-chain-endpoints',
+            'invalid chain backup': 'invalid-chain-backup',
+            'chain node unavailable': 'chain-node-unavailable',
+            'chain address conflict': 'entry-route-conflict',
+            'chain link already in use': 'entry-link-in-use',
+            'foreign entry namespace': 'entry-namespace-replaced',
+            'chain link setup failed': 'entry-link-setup-failed',
+            'entry projection changed': 'entry-digest-mismatch',
+            'chain boundary differs': 'entry-boundary-mismatch',
+            'inactive chain': 'chain-inactive',
+            'incompatible chain transport': 'incompatible-chain-transport',
             'accepted source was modified': 'accepted-source-modified',
             'source content baseline differs': 'source-content-mismatch',
             'source requires pinned public endpoints': 'pinned-endpoints-required',

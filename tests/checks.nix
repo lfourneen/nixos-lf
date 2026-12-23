@@ -514,6 +514,7 @@ let
       } ''
         export PYTHONDONTWRITEBYTECODE=1
         python3 ${./network/proxy/test_routing.py} ${repoSource}
+        python3 ${./network/proxy/chain_udp.py} ${pkgs.lib.getExe self.nixosConfigurations.lfour.config.my.proxy.managedCore}
         touch "$out"
       '';
 
@@ -561,6 +562,15 @@ let
         routing = true;
         recoveryOnly = true;
         automaticRecovery = true;
+      };
+
+      proxy-chain-vm = import ./network/proxy/control-vm.nix {
+        inherit pkgs;
+        runtime = managedRuntimeFor true;
+        managedSources = true;
+        assurance = true;
+        routing = true;
+        chain = true;
       };
 
       proxy-single-egress-vm = import ./network/proxy/control-vm.nix {

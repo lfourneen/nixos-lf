@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/netip"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -18,6 +19,44 @@ import (
 )
 
 const speedHost = "speed.cloudflare.com"
+
+// The isolated measurement helpers have no DNS socket. Resolve the one
+// built-in service through the managed validator before entering either hop.
+func SpeedPeer(ctx context.Context) (netip.Addr, error) {
+	p := current.Load()
+	if p == nil || !p.Chain || !p.RequireProtectedTransport {
+		return netip.Addr{}, errors.New("missing chain policy")
+	}
+	ips, err := validatedIPs(ctx, speedHost)
+	if err != nil || len(ips) == 0 {
+		return netip.Addr{}, errors.New("speed site unavailable")
+	}
+	peer := ips[0].Unmap()
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		if p.unsafe(ip) || p.blocked(ip) {
+			return netip.Addr{}, errors.New("invalid speed site address")
+		}
+		if !peer.Is4() && ip.Is4() {
+			peer = ip
+		}
+	}
+	return peer, nil
+}
+
+// Keep the normal certificate, Host header and byte limits. Only the
+// coordinator supplies the validated numeric destination on the private pipe.
+func MeasureHopSpeed(ctx context.Context, proxy C.Proxy, direction string, peer netip.Addr) SpeedResult {
+	p := current.Load()
+	if p == nil || !p.Chain || !p.RequireProtectedTransport || !peer.IsValid() || p.unsafe(peer) || p.blocked(peer) {
+		return SpeedResult{Status: "failed"}
+	}
+	return speedTransfer(ctx, direction, "batch", nil, func(ctx context.Context) (net.Conn, error) {
+		return proxy.DialContext(ctx, &C.Metadata{
+			NetWork: C.TCP, Type: C.INNER, DstIP: peer, DstPort: 443, LFRuleDNS: true, LFDelay: true,
+		})
+	})
+}
 
 type SpeedResult struct {
 	Status    string  `json:"status"`

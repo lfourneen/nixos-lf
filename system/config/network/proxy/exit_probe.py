@@ -1,7 +1,9 @@
 """Measure one remote path without changing the selected forwarding configuration."""
 
+from contextlib import ExitStack, contextmanager
 import fcntl
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -38,6 +40,121 @@ def apply(settings, changes):
                    capture_output=True, timeout=5)
 
 
+def preview_nodes(routing, record, catalog, request):
+    public, nodes = catalog[:2]
+    if public['binding'] != request['binding']:
+        raise ValueError('chain-catalog-changed')
+    entry, exit_node = nodes.get(request['entry']), nodes.get(request.get('exit'))
+    if not entry or ('exit' in request and not exit_node):
+        raise ValueError('chain-node-unavailable')
+    # An exit (including its aliases and reserves) must never see the
+    # physical address just because it was picked as a test entry.
+    selected = record.get('chain') or {}
+    protected = [exit_node] if exit_node else []
+    for role in ('exit', 'identity'):
+        if selected.get(role):
+            protected.append(nodes[selected[role]])
+            if role in selected.get('anchors', {}):
+                protected.append(nodes[selected['anchors'][role]])
+            protected.extend(nodes[key] for key in selected.get('backups', {}).get(role, []))
+    peers = routing.chain_peers(entry)
+    if not peers or any(peers.intersection(routing.chain_peers(node)) for node in protected):
+        raise ValueError('overlapping-chain-endpoints')
+    return entry, exit_node
+
+
+def chain_measurement(settings, request, peer, routing):
+    """One explicit path per paired session request. Never change the running selection."""
+    fields = {'entry', 'binding', 'generation', 'direction', 'sample'}
+    if (not isinstance(request, dict) or not fields <= request.keys() <= fields | {'exit'}
+            or any(not isinstance(request[k], str) or not DIGEST.fullmatch(request[k])
+                   for k in request.keys() - {'direction', 'sample'})
+            or request['sample'] != 'batch' or request['direction'] not in ('delay', 'download', 'upload')):
+        return {'error': 'invalid-request'}
+    state = Path(settings['state'])
+    auth = routing.module(settings['authorization_tool'], 'preview_authorization')
+    chain = routing.chain_tool(settings)
+    poll = select.poll()
+    poll.register(peer, select.POLLIN | select.POLLHUP | select.POLLERR)
+
+    def active():
+        return not poll.poll(0) and auth.speed_binding(state.parent) == request['generation']
+
+    if settings.get('ip_tunnel') or not active():
+        return {'error': 'controller-denied'}
+    with (state / 'exit-probe.lock').open('a') as job, ExitStack() as cleanup:
+        try:
+            fcntl.flock(job, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {'error': 'controller-busy'}
+        with routing.transition_locks(settings) as source:
+            record = routing.binding(settings)
+            if not active():
+                return {'error': 'controller-denied'}
+            catalog = chain.catalog(routing, settings, source, record)
+            try:
+                entry, exit_node = preview_nodes(routing, record, catalog, request)
+            except ValueError as error:
+                if str(error) in ('chain-catalog-changed', 'chain-node-unavailable', 'overlapping-chain-endpoints'):
+                    return {'error': str(error)}
+                raise
+            linked = bool(record.get('chain'))
+            if linked and request['entry'] != record['chain']['entry']:
+                watch = routing.module(settings['chain']['watch'], 'preview_lease')
+                cleanup.enter_context(watch.trial(routing, settings, chain, entry, preview=True))
+            elif not linked:
+                first = chain.leaf(entry, 'lf-entry')
+                apply(settings, load_leases(settings, [(ipaddress.ip_address(first['server']).version,
+                                                      first['server'], 'tcp', first['port'])]))
+                cleanup.callback(apply, settings, FLUSH)
+        # Do not hold any transition lock while waiting on the network.
+        result = measure_path(settings, routing, chain, linked, entry, exit_node, request['direction'], active)
+        return result if active() else {'error': 'controller-denied'}
+
+
+def measure_path(settings, routing, chain, linked, entry, exit_node, direction, active):
+    probe, cfg = settings['exit_probe'], settings['chain']
+    policy = routing.read(settings['policies']['chain-proxy-only'])['lf-private-targets']
+    base = dict(text=True, cwd='/', extra_groups=[],
+                env={'SSL_CERT_FILE': '/etc/ssl/certs/ca-certificates.crt', 'SKIP_SYSTEM_IPV6_CHECK': '1'})
+    host = dict(base, user=probe['uid'], group=probe['gid'])
+    command = [probe['core'], 'lf-probe-exits']
+    credentials = [f'--setgid={probe["gid"]}', f'--setuid={probe["uid"]}']
+    def inside(namespace):
+        return [cfg['nsenter'], '--net=/run/netns/' + namespace, *credentials, *command]
+
+    payload = dict(hop=True, policy=policy, direction=direction)
+    if direction == 'delay':
+        payload['resolvers'] = cfg['resolvers'][:1]
+    else:
+        # The host gateway is strict-mode only. Both policies have the
+        # managed validator in the core namespace, independent of the draft.
+        resolver = inside(settings['topology']['namespace'])
+        answer = fixed_speed(resolver, base, dict(payload, direction='resolve-speed'), active)
+        if not isinstance(answer, str):
+            return {'status': 'failed', 'reason': 'connect'}
+        payload['speed_peer'] = str(ipaddress.ip_address(answer))
+    outer = inside(chain.NS) if linked else command
+    options = base if linked else host
+    first = dict(payload, nodes=[chain.leaf(entry, 'lf-entry')])
+    if not exit_node:
+        return fixed_speed(outer, options, first, active)
+    if not active():
+        return {'error': 'controller-denied'}
+    # Even before activation, the second adapter has no physical interface.
+    inner = (inside(settings['topology']['namespace']) if linked else
+             [cfg['unshare'], '--net', *credentials, *command])
+    outside, inside_fd = socket.socketpair()
+    with outside, inside_fd:
+        first.update(target=chain.endpoint(exit_node), streams=[outside.fileno()])
+        with speed_child(outer, options, first, output=subprocess.DEVNULL) as (relay, data):
+            outside.close()
+            relay.stdin.write(data)
+            relay.stdin.close()
+            second = dict(payload, nodes=[chain.leaf(exit_node, 'lf-chain-observer')], streams=[inside_fd.fileno()])
+            return fixed_speed(inner, base, second, active)
+
+
 def speed(settings, request, peer, routing):
     directory = Path(settings['state'])
     authorization = routing.module(settings['authorization_tool'], 'speed_authorization')
@@ -54,7 +171,7 @@ def speed(settings, request, peer, routing):
         return (not disconnect.poll(0) and authorization.speed_binding(directory.parent) == generation
                 and routing.view(settings)['routing_applied'] == target)
 
-    if not current():
+    if not current() or routing.view(settings).get('chain'):
         return {'error': 'controller-denied'}
     if target == 'proxy-only':
         return measure(settings, request['binding'], request['id'], routing, speed=(transfer, current))
@@ -111,7 +228,7 @@ def run_job(settings, directory, binding, identity, routing, *, speed=None):
     authorization = routing.module(settings['authorization_tool'], 'routing_probe_authorization')
     target = 'proxy-only'
     with routing.transition_locks(settings) as source:
-        if (not authorization.routing_lease_active(directory.parent, target=target)
+        if (routing.view(settings).get('chain') or not authorization.routing_lease_active(directory.parent, target=target)
                 or speed and (identity is None or not speed[1]())):
             return {'error': 'controller-denied'}
         worker, nodes, current = routing.egress_catalog(settings, source)
@@ -135,7 +252,7 @@ def run_job(settings, directory, binding, identity, routing, *, speed=None):
         payload = {'nodes': nodes, 'policy': policy}
         if speed:
             transfer, active = speed
-            result = fixed_speed(command, options, json.dumps(payload | transfer), active)
+            result = fixed_speed(command, options, payload | transfer, active)
         else:
             child = subprocess.run(command, input=json.dumps(payload), capture_output=True,
                                    check=True, timeout=38, **options)
@@ -154,23 +271,32 @@ def run_job(settings, directory, binding, identity, routing, *, speed=None):
     return {'binding': binding, 'delays': {node_id: delays.get(name) for name, node_id in identities.items()}}
 
 
+@contextmanager
+def speed_child(command, options, payload, *, output=subprocess.PIPE):
+    # Helpers drop to a separate uid. Close a private pipe on completion,
+    # revocation or coordinator exit instead of requiring CAP_KILL.
+    read, write = os.pipe()
+    with os.fdopen(read, 'rb'), os.fdopen(write, 'wb') as stop:
+        data = json.dumps(dict(payload, cancel_fd=read))
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
+                              pass_fds=(read, *payload.get('streams', ())), **options) as child:
+            try:
+                yield child, data
+            finally:
+                stop.close()
+
+
 def fixed_speed(command, options, payload, active):
     if not active():
         return {'error': 'controller-denied'}
     deadline = time.monotonic() + 22
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, **options) as child:
-        try:
-            while active():
-                try:
-                    output, _ = child.communicate(payload, timeout=.15)
-                    return json.loads(output) if child.returncode == 0 else {'status': 'failed'}
-                except subprocess.TimeoutExpired:
-                    payload = None
-                    if time.monotonic() >= deadline:
-                        return {'status': 'timeout'}
-            return {'error': 'controller-denied'}
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait()
+    with speed_child(command, options, payload) as (child, data):
+        while active():
+            try:
+                output, _ = child.communicate(data, timeout=.15)
+                return json.loads(output) if child.returncode == 0 else {'status': 'failed'}
+            except subprocess.TimeoutExpired:
+                data = None
+                if time.monotonic() >= deadline:
+                    return {'status': 'timeout'}
+        return {'error': 'controller-denied'}

@@ -2454,6 +2454,21 @@ class DNSPolicyTests(unittest.TestCase):
         values['carrier'] = '0'
         with self.assertRaises(ValueError): dns_policy.network_context(settings, run, read)
 
+    def test_resolved_race_only_ignores_a_retired_interface(self):
+        settings = {"ip": "ip", "resolvectl": "resolvectl", "tun": "Mihomo"}
+        for gone, check in ((True, False), (True, True), (False, False)):
+            seen = []
+            def run(argv, **kwargs):
+                if argv[0] == "resolvectl" or (gone and seen):
+                    raise subprocess.CalledProcessError(1, argv)
+                seen.append(argv)
+                return subprocess.CompletedProcess(argv, 0, "Link 6 (Mihomo)", "")
+            if gone and not check:
+                resolved_policy.reconcile_tun(settings, run=run)
+            else:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    resolved_policy.reconcile_tun(settings, check, run)
+
     def test_resolved_reconcile_only_managed_tun(self):
         calls = []
         def run(argv, **kwargs):

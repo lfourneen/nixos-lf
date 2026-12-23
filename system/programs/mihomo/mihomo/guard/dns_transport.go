@@ -198,8 +198,13 @@ var lfTransportServers struct {
 	listeners []io.Closer
 }
 
+type ManagedDNSRole struct {
+	Address  string
+	Resolver *Resolver
+}
+
 func ReCreateManagedDNSTransports(application, bootstrap string, validation, alternate *Resolver,
-	lc C.InboundListenConfig, resolvers Resolvers) error {
+	lc C.InboundListenConfig, resolvers Resolvers, extra ...ManagedDNSRole) error {
 	lfTransportServers.Lock()
 	defer lfTransportServers.Unlock()
 	closeAll := func() {
@@ -216,12 +221,16 @@ func ReCreateManagedDNSTransports(application, bootstrap string, validation, alt
 	if application == "" && bootstrap == "" {
 		return nil
 	}
-	roles := []struct {
+	type transportRole struct {
 		address    string
 		resolver   *Resolver
 		validation *Resolver
 		alternate  *Resolver
-	}{{application, resolvers.Resolver, validation, alternate}, {bootstrap, resolvers.ProxyResolver, nil, nil}}
+	}
+	roles := []transportRole{{application, resolvers.Resolver, validation, alternate}, {bootstrap, resolvers.ProxyResolver, nil, nil}}
+	for _, additional := range extra {
+		roles = append(roles, transportRole{address: additional.Address, resolver: additional.Resolver})
+	}
 	for _, role := range roles {
 		host, port, err := net.SplitHostPort(role.address)
 		number, portErr := strconv.Atoi(port)

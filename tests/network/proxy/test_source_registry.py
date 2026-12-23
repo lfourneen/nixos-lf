@@ -221,6 +221,48 @@ class RegistryTests(unittest.TestCase):
             {'id': 'one', 'subscription': {'url': 'https://fixture.example/new'}}))))
         self.assertNotIn('https://', json.dumps(result))
 
+    def test_chain_activated_during_approval_preserves_both_registrations(self):
+        control = self.control()
+        routing = self.root / 'routing.json'
+        control.settings['routing_state'] = str(routing)
+        chain = {'source': 'one', 'origins': {'exit': {'source_id': 'two'}}}
+
+        def approve(_):
+            routing.write_text(json.dumps({'chain': chain}))
+            return lambda: self.fail('protected registration cannot commit')
+
+        for identity in ('one', 'two'):
+            original = self.register(identity)
+            routing.write_text('{}')
+            request = dict(action='source.import', id=identity, url='https://fixture.example/new',
+                           revision=b.digest(original))
+            with self.assertRaisesRegex(c.Refused, 'chain-source-in-use'):
+                control.import_source(request, approve)
+            self.assertEqual(b.read_private(self.root / 'sources' / identity / 'registry.json'), original)
+        with self.assertRaisesRegex(c.Refused, 'chain-source-in-use'):
+            control.refresh()
+        self.assertFalse(control.queue_refresh())
+
+    def test_chain_requires_accepted_replacement_after_rule_source_revocation(self):
+        self.register('one')
+        self.register('two')
+        routing = self.root / 'routing.json'
+        routing.write_text('{"chain":{"source":"one"}}')
+        settings = dict(routing_state=str(routing))
+        with self.assertRaisesRegex(b.DefinitionError, 'disable the chain'):
+            b.select_registered(settings, self.root, 'two', None)
+        (self.root / 'selected').unlink()
+        with patch.object(b, 'local_source', side_effect=ValueError('unaccepted')), self.assertRaisesRegex(
+                ValueError, 'unaccepted'):
+            b.select_registered(settings, self.root, 'two', None)
+        self.assertIsNone(b.requested_source(self.root))
+        with patch.object(b, 'local_source') as local, patch.object(
+                b, 'refresh_context', return_value=(refresh_tool, stage_tool, dict(state=str(self.root)))):
+            b.select_registered(settings, self.root, 'two', None)
+            local.assert_called_once_with(settings, self.root / 'sources/two', 'proxy-only')
+        self.assertEqual(b.selected(self.root).name, 'two')
+        self.assertEqual(b.requested_chain(settings), {'source': 'one'})
+
     def test_import_refuses_competing_registration_during_approval(self):
         previous = self.register('one')
         request = dict(action='source.import', id='one', url='https://fixture.example/new',

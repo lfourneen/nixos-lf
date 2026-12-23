@@ -1,4 +1,4 @@
-{ pkgs, runtime, restricted ? false, strictDns ? false, ech ? null, targetPolicy ? false, guests ? false, uniformProxy ? false, refresh ? false, hermesContainers ? false, managedSources ? false, assurance ? false, routing ? false, egressBrowser ? null, evidenceIdentity ? {}, ipTunnelRelay ? null, arpProtection ? false, recoveryOnly ? false, automaticRecovery ? false, sourceAuditAutoApproveIdentity ? false }:
+{ pkgs, runtime, restricted ? false, strictDns ? false, ech ? null, targetPolicy ? false, guests ? false, uniformProxy ? false, refresh ? false, hermesContainers ? false, managedSources ? false, assurance ? false, routing ? false, chain ? false, egressBrowser ? null, evidenceIdentity ? {}, ipTunnelRelay ? null, arpProtection ? false, recoveryOnly ? false, automaticRecovery ? false, sourceAuditAutoApproveIdentity ? false }:
 
 let
   desktop = runtime.desktopIdentity;
@@ -22,9 +22,9 @@ let
   sourceTls = import ../../home/firefox/tls-fixture.nix {
     inherit pkgs;
     extraDnsNames = [ "source.fixture.example" "dot.fixture.test" "v4.egress.fixture.example" "v6.egress.fixture.example" ]
-      ++ pkgs.lib.optional (egressBrowser != null) "speed.cloudflare.com"
+      ++ pkgs.lib.optional (egressBrowser != null || chain) "speed.cloudflare.com"
       ++ pkgs.lib.optional ipTunnel "tunnel.egress.fixture.example"
-      ++ pkgs.lib.optionals automaticRecovery [ "node.fixture.example" "one.one.one.one" ];
+      ++ pkgs.lib.optionals (automaticRecovery || chain) [ "node.fixture.example" "one.one.one.one" ];
     extraIpAddresses = pkgs.lib.optional assurance "203.0.113.53";
   };
 
@@ -38,7 +38,7 @@ let
 
 in
 pkgs.testers.runNixOSTest {
-  name = if automaticRecovery then "proxy-routing-automatic" else if recoveryOnly then "proxy-routing-recovery" else if arpProtection then "proxy-arp-protection" else if ipTunnel then "proxy-ip-tunnel" else if routing then "proxy-runtime-routing" else if assurance then "proxy-authorization-and-dnssec" else if managedSources then "managed-core-namespace" else if hermesContainers then "hermes-container-network" else if refresh then "managed-profile-refresh" else if uniformProxy then (if ech != null then "browser-ech-uniform" else "proxy-uniform-policy") else if guests then "guest-trust-layers" else if targetPolicy then "proxy-target-authorization" else if ech != null then "browser-ech" else if strictDns then "strict-dns-policy" else if restricted then "restricted-egress-core" else "proxy-control-privileges";
+  name = if chain then "proxy-chain" else if automaticRecovery then "proxy-routing-automatic" else if recoveryOnly then "proxy-routing-recovery" else if arpProtection then "proxy-arp-protection" else if ipTunnel then "proxy-ip-tunnel" else if routing then "proxy-runtime-routing" else if assurance then "proxy-authorization-and-dnssec" else if managedSources then "managed-core-namespace" else if hermesContainers then "hermes-container-network" else if refresh then "managed-profile-refresh" else if uniformProxy then (if ech != null then "browser-ech-uniform" else "proxy-uniform-policy") else if guests then "guest-trust-layers" else if targetPolicy then "proxy-target-authorization" else if ech != null then "browser-ech" else if strictDns then "strict-dns-policy" else if restricted then "restricted-egress-core" else "proxy-control-privileges";
   node.pkgs = pkgs.lib.mkForce (pkgs.extend (_final: prev: { unstable = prev; }));
   nodes.machine = { config, lib, pkgs, ... }: {
     imports = [
@@ -87,12 +87,20 @@ pkgs.testers.runNixOSTest {
     ] ++ lib.optional assurance (import ../dns/assurance-config.nix {
       inherit sourceTls;
       localProbeAnswers = !recoveryOnly;
-      speedFixture = egressBrowser != null;
+      speedFixture = egressBrowser != null || chain;
     })
       ++ lib.optional guests ../guests/guest-config.nix
       ++ lib.optional hermesContainers ../guests/hermes-container-config.nix
       ++ lib.optional (ech != null || egressBrowser != null) ../../home/firefox/firefox-desktop.nix;
     my.machine.desktopUser = desktop.name;
+    # Only the synthetic desktop user can authorize Rules and direct mode in this VM.
+    security.polkit.extraConfig = lib.mkIf chain ''
+      polkit.addRule(function(action, subject) {
+        if ((action.id == "io.github.lfourneen.mihomo.allow-direct" ||
+             action.id == "io.github.lfourneen.mihomo.allow-rules") && subject.user == "${desktop.name}")
+          return polkit.Result.YES;
+      });
+    '';
     users.users.${desktop.name} = { isNormalUser = true; inherit (desktop) uid home; };
     _module.args.desktopTestUser = desktop.name;
     environment.etc."netsec-desktop.json".text = builtins.toJSON {
@@ -169,7 +177,7 @@ pkgs.testers.runNixOSTest {
     my.proxy.remoteOnlyCatchAll = managedSources;
     my.proxy.nodeProbeUrls = if automaticRecovery then [ "https://node.fixture.example:17443/probe" ]
       else [ "http://node.fixture.example:8080/" ];
-    my.proxy.delayTestUrl = lib.mkIf (automaticRecovery || egressBrowser != null)
+    my.proxy.delayTestUrl = lib.mkIf (automaticRecovery || egressBrowser != null || chain)
       (if automaticRecovery then "https://node.fixture.example:17443/probe" else "https://v4.egress.fixture.example:18443/delay");
 
     my.proxy.tunProbeName = "tun.fixture.example";
@@ -255,20 +263,23 @@ pkgs.testers.runNixOSTest {
     };
 
     environment.etc."netsec-managed.json" = lib.mkIf managedSources {
-      text = builtins.toJSON { tls = sourceTls; inherit routing ipTunnel automaticRecovery; egress = egressBrowser != null; stage = ../../../system/programs/mihomo/service/mihomo-stage.py;
+      text = builtins.toJSON { tls = sourceTls; inherit routing ipTunnel automaticRecovery chain; egress = egressBrowser != null || chain; stage = ../../../system/programs/mihomo/service/mihomo-stage.py;
         stageSettings = config.my.proxy.stageSettings; launcher = config.my.proxy.coreLauncher; };
     };
 
+    environment.etc."netsec-chain-udp.py" = lib.mkIf chain { source = ./chain_udp.py; };
     environment.etc."netsec-routing.py" = lib.mkIf routing { source = ./routing_fixture.py; };
     environment.etc."netsec-ip-tunnel.py" = lib.mkIf ipTunnel { source = ./ip_tunnel_fixture.py; };
-    environment.etc."netsec-egress.py" = lib.mkIf (egressBrowser != null || ipTunnel) { source = ./egress_fixture.py; };
-    environment.etc."netsec-egress.json" = lib.mkIf (egressBrowser != null || ipTunnel) {
+    environment.etc."netsec-egress.py" = lib.mkIf (egressBrowser != null || ipTunnel || chain) { source = ./egress_fixture.py; };
+    environment.etc."netsec-egress.json" = lib.mkIf (egressBrowser != null || ipTunnel || chain) {
       text = builtins.toJSON ({
         tls = sourceTls;
         identity = evidenceIdentity;
-      } // lib.optionalAttrs (egressBrowser != null) {
+        stateTool = ../../../system/config/network/proxy/state.py;
+      } // lib.optionalAttrs (egressBrowser != null || chain) {
         speedCommand = config.my.proxy.routingCommand;
         authorization = ../../../system/config/network/proxy/authorization.py;
+      } // lib.optionalAttrs (egressBrowser != null) {
         browser = { package = egressBrowser; settings = egressBrowser.netsec.settings; };
       });
     };
@@ -537,7 +548,9 @@ pkgs.testers.runNixOSTest {
     machine.succeed("python3 /etc/netsec-control.py provider-setup && systemd-run --unit=provider-origin ip netns exec outside ${pkgs.python3}/bin/python3 -m http.server 18095 --bind 100.67.0.1 --directory /tmp/netsec-provider")
     machine.wait_until_succeeds("ip netns exec outside ss -lnt | grep -q :18095")
     ''}
+    ${pkgs.lib.optionalString (!chain) ''
     machine.succeed("python3 /etc/netsec-control.py refuse")
+    ''}
     ${pkgs.lib.optionalString (assurance && !routing) ''
     machine.succeed("python3 -u /etc/netsec-assurance.py dns-handoff-start", timeout=55)
     ''}
@@ -776,7 +789,16 @@ pkgs.testers.runNixOSTest {
             machine.execute("systemctl stop egress-capture-host.service egress-capture-core.service egress-capture-remote.service")
             machine.copy_from_machine("/tmp/egress-evidence")
     ''}
-    ${pkgs.lib.optionalString (!recoveryOnly) ''
+    ${pkgs.lib.optionalString chain ''
+    with subtest("two namespaces and two pinned TCP hops"):
+        try:
+            print(machine.succeed("python3 -u /etc/netsec-egress.py chain", timeout=1260))
+            machine.succeed("ip netns exec outside python3 /etc/netsec-chain-udp.py ${runtime.managedCore}/bin/mihomo 2001:db8:ffff::10")
+        except Exception:
+            print(machine.execute("journalctl -b -u 'mihomo-chain-measure@*' -n 25; cat /run/proxy-mode/{routing,state,health,chain-watch,chain-checks}.json /run/mihomo-core/validator.log; journalctl -u mihomo-chain-watch -n 10; journalctl -u mihomo-entry-network -u mihomo-entry -u mihomo -u proxy-mode -n 25; proxy-status --json; cat /run/mihomo-identity-health/status.json; nft list chain inet lf_routing chain_forward; tail /run/chain-hops"))
+            raise
+    ''}
+    ${pkgs.lib.optionalString (!recoveryOnly && !chain) ''
     with subtest("root routing transactions, exact outer transports and proxied real DNS"):
         try:
             print(machine.succeed("python3 -u /etc/netsec-routing.py check", timeout=1200))

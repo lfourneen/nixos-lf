@@ -16,6 +16,12 @@ let
       transport = m.ports.coreDnsBootstrapTransport;
       budget = p.dnsQueryBudget.infrastructure;
     };
+  } // lib.optionalAttrs p.runtimeRouting {
+    identity = {
+      port = m.ports.identityValidator;
+      transport = m.ports.identityTransport;
+      budget = p.dnsQueryBudget.infrastructure;
+    };
   };
 
   settings = role: value: pkgs.writeText "mihomo-dns-${role}.conf" ''
@@ -88,6 +94,9 @@ in
     systemd.services = lib.mapAttrs' (role: value:
       lib.nameValuePair "mihomo-dns-${role}" {
         description = "Local DNSSEC validator for core ${role} queries";
+        unitConfig = lib.optionalAttrs (role == "identity") {
+          ConditionPathExists = "/run/mihomo-core/chain/mihomo.yaml";
+        };
         requires = [ "mihomo-core-network.service" ];
         after = [ "mihomo-core-network.service" ];
         bindsTo = [ "mihomo-core-network.service" ];
@@ -125,8 +134,10 @@ in
         };
       }) roles // {
         mihomo = {
-          requires = [ "mihomo-dns-application.service" "mihomo-dns-infrastructure.service" ];
-          after = [ "mihomo-dns-application.service" "mihomo-dns-infrastructure.service" ];
+          requires = [ "mihomo-dns-application.service" "mihomo-dns-infrastructure.service" ]
+            ++ lib.optional p.runtimeRouting "mihomo-dns-identity.service";
+          after = [ "mihomo-dns-application.service" "mihomo-dns-infrastructure.service" ]
+            ++ lib.optional p.runtimeRouting "mihomo-dns-identity.service";
         };
       };
   };

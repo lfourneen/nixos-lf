@@ -67,6 +67,7 @@
       mihomoRecoveryDns = lib.mkOption { type = lib.types.int; default = 980; };
       mihomoCore = lib.mkOption { type = lib.types.int; default = 982; };
       mihomoValidate = lib.mkOption { type = lib.types.int; default = 1197; };
+      mihomoEntry = lib.mkOption { type = lib.types.int; default = 1196; };
       mihomoExitProbe = lib.mkOption { type = lib.types.int; default = 1198; };
       unbound = lib.mkOption { type = lib.types.int; default = 983; };
       unboundInfrastructure = lib.mkOption { type = lib.types.int; default = 979; };
@@ -95,6 +96,9 @@
       coreLoopback = lib.mkOption { type = lib.types.port; default = 14661; };
       gostHttp = lib.mkOption { type = lib.types.port; default = 33332; };
       gostRedirect = lib.mkOption { type = lib.types.port; default = 33333; };
+      mihomoIdentity = lib.mkOption { type = lib.types.port; default = 7899; };
+      identityValidator = lib.mkOption { type = lib.types.port; default = 1064; };
+      identityTransport = lib.mkOption { type = lib.types.port; default = 1065; };
       mihomoStrict = lib.mkOption { type = lib.types.port; default = 7898; };
       mihomoMixed = lib.mkOption { type = lib.types.port; default = 7897; };
       mihomoTproxy = lib.mkOption { type = lib.types.port; default = 7896; };

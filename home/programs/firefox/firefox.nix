@@ -306,6 +306,8 @@ let
     downloads = if portal then dailyDownloads else identityDownloads;
     isolatedSettings = pkgs.writeText "firefox-${name}.json" (builtins.toJSON (settingsData // {
       inherit downloads;
+      proxySocket = if !portal && osConfig.my.proxy.runtimeRouting then "/run/mihomo-identity/proxy.sock"
+        else settingsData.proxySocket;
       profile = "${config.programs.firefox.configPath}/${name}";
       cache = "${config.xdg.cacheHome}/firefox-${name}";
       appId = "org.nixos.ManagedFirefox.${name}";

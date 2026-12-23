@@ -33,6 +33,546 @@ probe = module('probe', 'system/config/network/proxy/exit_probe.py')
 broker = module('broker', 'system/programs/mihomo/control/broker.py')
 
 
+chain = module('chain', 'system/config/network/proxy/chain.py')
+watch = module('chain_watch', 'system/config/network/proxy/chain_watch.py')
+worker = module('worker', 'system/programs/mihomo/service/source_worker.py')
+authorization = module('authorization', 'system/config/network/proxy/authorization.py')
+
+
+class ChainTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.nodes = [dict(name=f'leaf{i}', type='ss', server=f'1.1.1.{i}', port=8443, udp=True,
+                           password=f'secret-{i}', cipher='aes-128-gcm') for i in range(1, 5)]
+        self.nodes[0]['lf-node-alternates'] = ['2606:4700:4700::1111']
+        self.base = {'proxies': self.nodes, 'proxy-groups': [
+            dict(name='Remote', type='select', proxies=[n['name'] for n in self.nodes]),
+            dict(name='Nested', type='select', proxies=['Remote'])],
+            'rules': ['DOMAIN,domestic.example,DIRECT', 'DOMAIN,blocked.example,REJECT',
+                      'IP-CIDR,9.9.9.0/24,Nested,no-resolve', 'MATCH,Remote']}
+        self.record = dict(boot_id='boot', routing_epoch=2, routing_policy_digest='a' * 64)
+        self.source = Mock()
+        self.source.selected.return_value = self.root / 'example'
+        self.source.pending_revocation.return_value = {}
+        self.source.local_source.return_value = (worker, self.base, None, self.root / ('b' * 64),
+                                                 dict(revision='c' * 64, source_id='example'))
+        self.source.renderer_settings.return_value = {}
+        self.enterContext(patch.object(routing, 'module', return_value=self.source))
+        self.settings = {'source_tool': 'broker', 'policies': {}, 'chain': {'mark': 6666}, 'state': self.root,
+                         'interface': 'Mihomo', 'uplinks': ['wired']}
+        self.tokyo = dict(country='JP', region='Tokyo', city='Shibuya City')
+        self.osaka = dict(country='JP', region='Osaka', city='Osaka')
+        self.places = {node['server']: self.tokyo for node in self.nodes}
+        self.enterContext(patch.object(chain, 'locations', return_value=self.places))
+        for mode in routing.MODES:
+            path = self.root / mode
+            path.write_text(json.dumps({'lf-private-targets': {'chain': True, 'proxy-only': mode == 'proxy-only'}}))
+            self.settings['policies']['chain-' + mode] = path
+        self.public = chain.catalog(routing, self.settings, {'root': self.root}, self.record)[0]
+        self.ids = [n['id'] for n in self.public['nodes']]
+        self.request = dict(action='on', entry=self.ids[0], exit=self.ids[1], binding=self.public['binding'])
+
+    def plan(self, mode='rules', current=None, **request):
+        return chain.plan(routing, self.settings, {'root': self.root}, current or self.record, mode, request or self.request)
+
+    def test_roles_are_disjoint_and_routes_have_no_fallback(self):
+        self.assertNotIn('secret-', json.dumps(self.public))
+        for mode in routing.MODES:
+            result = self.plan(mode, **dict(self.request, identity=self.ids[2]))
+            first, second = json.loads(result['first']), worker.load(result['second'])
+            self.assertEqual(set(first), {'mode', 'ipv6', 'log-level', 'tunnels', 'rules', 'proxies'})
+            self.assertEqual([n['password'] for n in first['proxies']], ['secret-1'])
+            self.assertEqual([t['target'] for t in first['tunnels']], ['1.1.1.2:8443', '1.1.1.3:8443'])
+            self.assertTrue(all(t['network'] == ['tcp'] and t['proxy'] == 'lf-entry' for t in first['tunnels']))
+            self.assertEqual([n['password'] for n in second['proxies']], ['secret-2', 'secret-3'])
+            self.assertEqual([g['proxies'] for g in second['proxy-groups']], [['lf-exit'], ['lf-identity-exit']])
+            self.assertEqual(second['rules'][:2], ['IN-NAME,lf-identity,lf-identity-remote', 'IN-NAME,lf-strict,lf-remote'])
+            self.assertEqual(second['rules'][2:], ([] if mode == 'proxy-only' else [
+                *self.base['rules'][:2], 'IP-CIDR,9.9.9.0/24,lf-remote,no-resolve']) + ['MATCH,lf-remote'])
+            self.assertEqual(result['boundary']['outer'], [(4, '1.1.1.1', 'tcp', 8443)])
+            guard, accepted = chain.host_filter(self.settings, result['boundary'], True)
+            self.assertIn('2606:4700:4700::1111', guard)
+            for item in accepted:
+                self.assertNotIn('1.1.1.2', item)
+                self.assertNotIn('1.1.1.3', item)
+            self.assertNotIn('secret-', str(result['chain']))
+
+    def test_other_source_binds_only_the_selected_leaf_and_never_supplies_rules(self):
+        other = self.root / 'sources' / 'secondary'
+        other.mkdir(parents=True)
+        primary = self.source.local_source.return_value
+        secondary = (worker, dict(proxies=[self.nodes[3]], rules=['MATCH,DIRECT']), None,
+                     other / ('d' * 64), dict(revision='e' * 64, source_id='secondary'))
+        self.source.source_path.return_value = other
+        self.source.local_source.side_effect = lambda _, path, mode: secondary if path == other else primary
+        public = chain.catalog(routing, self.settings, {'root': self.root}, self.record)[0]
+        other_id, = [node['id'] for node in public['nodes'] if node['source'] == 'secondary']
+        self.assertNotEqual(other_id, self.ids[3])
+        self.assertNotIn('secret-', json.dumps(public))
+        request = dict(self.request, exit=other_id)
+        plan = self.plan(**request)
+        self.assertEqual(plan['chain']['origins'], {'exit': dict(source_id='secondary', revision='e' * 64,
+                                                                accepted='d' * 64)})
+        result = worker.load(plan['second'])
+        self.assertEqual(result['rules'][-1], 'MATCH,lf-remote')
+        self.assertEqual([n['password'] for n in result['proxies']], ['secret-4'])
+        self.assertNotIn(b'secret-4', plan['first'])
+        source_tool = module('test_chain_source', 'system/programs/mihomo/service/source_broker.py')
+        self.assertTrue(source_tool.chain_uses(plan['chain'], 'secondary'))
+        self.assertFalse(source_tool.chain_uses(plan['chain'], 'unrelated'))
+        with self.assertRaises(source_tool.DefinitionError):
+            source_tool.register(self.root, b'{"id":"secondary"}', None, None, plan['chain'])
+        secondary[-1]['revision'] = 'f' * 64
+        with self.assertRaisesRegex(ValueError, 'chain node unavailable'):
+            self.plan(**request)
+        secondary[-1]['revision'] = 'e' * 64
+        self.source.pending_revocation.return_value = dict(source_id='secondary')
+        with self.assertRaisesRegex(ValueError, 'chain node unavailable'):
+            self.plan(**request)
+
+    def test_secondary_must_still_be_approved_on_restart(self):
+        stage = module('chain_stage', 'system/programs/mihomo/service/mihomo-stage.py')
+        folder = self.root / 'approved/rules'
+        folder.mkdir(parents=True)
+        (self.root / 'registry.json').write_text('{"id":"two"}')
+        revision = chain.sha((self.root / 'registry.json').read_bytes())
+        manifest = dict(source_id='two', revision=revision)
+        directory = folder / 'candidate'
+        directory.mkdir()
+        (directory / 'source-manifest.json').write_text(json.dumps(manifest))
+        (directory / 'mihomo.yaml').write_text('approved')
+        digest = stage.snapshot_digest(directory)
+        directory.rename(folder / digest)
+        marker = folder / 'settled.json'
+        marker.write_text(json.dumps(dict(digest=digest)))
+        value = dict(origins=dict(entry=dict(manifest, accepted=digest)))
+        with patch.object(stage, 'source_directory', return_value=self.root):
+            self.assertTrue(stage.chain_sources_current({}, value))
+            (folder / digest / 'mihomo.yaml').write_text('unaccepted')
+            self.assertFalse(stage.chain_sources_current({}, value))
+            (folder / digest / 'mihomo.yaml').write_text('approved')
+            marker.unlink()
+            self.assertFalse(stage.chain_sources_current({}, value))
+
+    def test_explicit_identity_and_saved_single_exit_are_independent(self):
+        first = self.plan(**dict(self.request, identity=self.ids[2]))
+        current = dict(self.record, chain=first['chain'], egress_requested=self.ids[1])
+        self.assertEqual(self.plan('proxy-only', current, action='keep')['chain']['identity'], self.ids[2])
+        follow = self.plan(current=current, action='keep', identity='follow')
+        self.assertEqual(len(json.loads(follow['first'])['tunnels']), 1)
+        self.assertNotIn(b'secret-3', follow['second'])
+        with patch.object(routing, 'egress_catalog', return_value=(worker, self.nodes, 'version')):
+            with self.assertRaises(ValueError):
+                self.plan('proxy-only', current, action='off')
+            current['single_egress'] = self.ids[3]
+            self.assertEqual(self.plan('proxy-only', current, action='off')['fixed'], self.ids[3])
+
+    def test_chain_uses_the_same_remote_only_catchall_as_normal_rules(self):
+        self.source.renderer_settings.return_value = {'remote_only_catchall': True}
+        self.base['proxy-groups'][0]['proxies'].append('DIRECT')
+        normal = worker.load(worker.render(self.base, {}, {}, remote_only_catchall=True))
+        self.assertNotIn('DIRECT', normal['proxy-groups'][0]['proxies'])
+        chained = worker.load(self.plan()['second'])
+        self.assertEqual(chained['rules'][2:], [*self.base['rules'][:2],
+                         'IP-CIDR,9.9.9.0/24,lf-remote,no-resolve', 'MATCH,lf-remote'])
+        # A different mixed group remains ambiguous even when the catch-all is pruned.
+        self.base['proxy-groups'].append(dict(name='Other', type='select', proxies=['DIRECT', 'Remote']))
+        self.base['rules'].insert(0, 'DOMAIN,other.example,Other')
+        with self.assertRaisesRegex(ValueError, 'ambiguous chain rules'):
+            self.plan()
+
+    def test_stale_invalid_and_ambiguous_selection_fails_before_render(self):
+        for change in (dict(binding='0' * 64), dict(exit=self.ids[0]), dict(identity=self.ids[1]),
+                       dict(entry=''), dict(exit=None), dict(extra='option')):
+            with self.assertRaises(ValueError):
+                self.plan(**(self.request | change))
+        self.base['proxy-groups'][0].update(type='fallback')
+        self.base['proxy-groups'][0]['proxies'].append('DIRECT')
+        with self.assertRaisesRegex(ValueError, 'ambiguous'):
+            self.plan()
+        self.assertTrue(self.plan('proxy-only')['chain'])
+        self.nodes[1]['lf-node-alternates'] = self.nodes[0]['lf-node-alternates']
+        with self.assertRaisesRegex(ValueError, 'overlapping'):
+            self.plan(exit=worker.node_identity(self.nodes[1]), entry=self.ids[0], action='on')
+        for change in ({'type': 'hysteria2'}, {'dialer-proxy': 'other'}, {'network': 'kcp'}, {'ech-opts': {}}):
+            self.assertFalse(chain.eligible(worker, self.nodes[0] | change))
+
+    def test_automatic_candidates_stay_in_role_and_source(self):
+        selected = self.plan(**dict(self.request, identity=self.ids[2]))['chain']
+        catalog = (self.public, dict(zip(self.ids, self.nodes)))
+        for role in watch.ROLES:
+            self.assertEqual(list(watch.candidates(routing, catalog, selected, role, set())), self.ids[3:])
+            excluded = routing.node_endpoints([self.nodes[3]])
+            self.assertFalse(list(watch.candidates(routing, catalog, selected, role, excluded)))
+        self.public['nodes'][-1]['source'] = 'other'
+        self.assertFalse(list(watch.candidates(routing, catalog, selected, 'entry', set())))
+        self.public['nodes'][-1]['source'] = 'example'
+        self.nodes[3]['lf-node-alternates'] = self.nodes[0]['lf-node-alternates']
+        self.assertFalse(list(watch.candidates(routing, catalog, selected, 'exit', set())))
+
+    def test_city_requires_both_families_and_country_and_never_uses_a_label(self):
+        def record(country, region, city):
+            return dict(country={'iso_code': country}, subdivisions=[{'names': {'en': region}}],
+                        city={'names': {'en': city}})
+        self.assertEqual(chain.location(record('JP', 'Tokyo', 'Shibuya City')), self.tokyo)
+        self.assertEqual(chain.location(record('HK', 'Islands', 'Tung Chung')),
+                         chain.location({'country': {'iso_code': 'HK'}}))
+        for invalid in (None, {}, record('JP', 'Tokyo', ''), record('US', '', 'Portland'),
+                        record('ZZ', 'Unknown', 'Unknown')):
+            self.assertIsNone(chain.location(invalid))
+        for state_code in ('Maine', 'Oregon'):
+            city = chain.location(record('US', state_code, 'Portland'))
+            self.assertEqual(city['region'], state_code)
+        sample = ('13.112.0.11', '2406:da14::11', 'JP')
+        changed = ('13.112.0.16', '2406:da14::16', 'JP')
+        places = {ip: self.tokyo for ip in (*sample[:2], *changed[:2])}
+        self.assertEqual(watch.city_check(sample, places), (self.tokyo, 'initial'))
+        self.assertEqual(watch.city_check(changed, places, self.tokyo), (self.tokyo, 'match'))
+        self.assertEqual(watch.city_check(changed, places, self.osaka), (self.tokyo, 'different'))
+        self.assertEqual(watch.city_check((*sample[:2], 'US'), places), (None, 'country-mismatch'))
+        for different, reason in ((self.osaka, 'family-mismatch'), (None, 'missing-v6')):
+            self.assertEqual(watch.city_check(sample, places | {sample[1]: different}), (None, reason))
+        self.assertEqual(watch.city_check(sample, {}), (None, 'missing-both'))
+        selected = self.plan()['chain']
+        for location in (self.osaka, None):
+            self.public['nodes'][2].update(name='Tokyo', location=location)
+            pool = watch.candidates(routing, (self.public, dict(zip(self.ids, self.nodes))), selected, 'exit', set())
+            self.assertEqual(list(pool), [self.ids[3]])
+            self.places[self.nodes[2]['server']] = location
+            with self.assertRaisesRegex(ValueError, 'invalid chain backup'):
+                self.plan(**self.request, exit_backup=[self.ids[2]])
+
+    def test_reserves_run_last_and_cannot_be_borrowed_or_relabelled(self):
+        entry, exit_id, reserve, auto = self.ids
+        selected = self.plan(**self.request, entry_backup=[reserve])['chain']
+        self.assertEqual(selected['backups'], {'entry': [reserve]})
+        catalog = (self.public, dict(zip(self.ids, self.nodes)))
+        self.assertEqual(list(watch.candidates(routing, catalog, selected, 'entry', set())), [auto, reserve])
+        self.assertEqual(list(watch.candidates(routing, catalog, selected, 'exit', set())), [auto])
+        for choices in ([entry], [exit_id], [auto, auto], ['f' * 64], 'secret'):
+            with self.assertRaises(ValueError):
+                self.plan(**self.request, entry_backup=choices)
+        with self.assertRaises(ValueError):
+            self.plan(**self.request, entry_backup=[reserve], exit_backup=[reserve])
+        current = self.record | {'chain': selected}
+        cleared = self.plan(current=current, action='keep', entry_backup=[])['chain']
+        self.assertNotIn('backups', cleared)
+        self.assertEqual(self.plan('proxy-only', current, action='keep')['chain']['backups'], selected['backups'])
+        self.nodes[3].update(server=self.nodes[2]['server'])
+        self.assertEqual(list(watch.candidates(routing, catalog, selected, 'entry', set())), [reserve])
+        self.assertFalse(list(watch.candidates(routing, catalog, selected, 'exit', set())))
+
+    def test_same_logical_server_cannot_fill_two_roles_after_repinning(self):
+        self.nodes[0]['lf-source-server'] = 'node.example.'
+        self.nodes[1]['lf-source-server'] = 'NODE.example'
+        ids = [worker.node_identity(node) for node in self.nodes]
+        with self.assertRaisesRegex(ValueError, 'overlapping chain endpoints'):
+            self.plan(action='on', entry=ids[0], exit=ids[1])
+        selected = self.plan(action='on', entry=ids[0], exit=ids[2])['chain']
+        catalog = chain.catalog(routing, self.settings, {'root': self.root}, self.record)
+        self.assertEqual(list(watch.candidates(routing, catalog, selected, 'exit', set())), [ids[3]])
+
+    def test_original_city_survives_two_promotions_and_watcher_restart(self):
+        entry, exit_id, reserve, auto = self.ids
+        selected = self.plan(**self.request, entry_backup=[reserve])['chain']
+        record = self.record | {'chain': selected}
+        with patch.object(routing, 'chain_tool', return_value=chain):
+            monitor = watch.Watch(dict(self.settings, authorization_tool='auth'), routing)
+        monitor.reset(record, ['entry', 'core'])
+        monitor.remember(dict(entry=self.tokyo, exit=self.osaka))
+        for next_id in (auto, reserve):
+            with patch.dict(os.environ, LF_CHAIN_CHECK_FD='32'):
+                plan = self.plan(current=record, action='on', entry=next_id, exit=exit_id)
+            record['chain'] = plan['chain']
+            self.assertEqual(record['chain']['anchors'], {'entry': entry})
+            self.assertEqual(record['chain']['backups'], {'entry': [reserve]})
+            monitor.reset(record, ['next', 'next'])
+            monitor.remember(dict(entry=self.osaka, exit=self.tokyo))
+            self.assertEqual(monitor.cities, dict(entry=self.tokyo, exit=self.osaka))
+        self.assertEqual((self.root / 'chain-cities.json').stat().st_mode & 0o777, 0o600)
+        manual = self.plan(current=record, action='on', entry=auto, exit=exit_id)['chain']
+        self.assertNotIn('anchors', manual)
+        self.assertNotIn('backups', manual)
+        self.assertEqual(chain.baselines(self.settings, manual), dict(exit=self.osaka))
+        chain.cleanup(dict(self.settings, runtime=self.root, chain={'runtime': self.root/'entry'}))
+        self.assertEqual(chain.baselines(self.settings, selected), {})
+
+    def test_working_entry_that_cannot_reach_the_exit_yields_to_a_verified_reserve(self):
+        entry, exit_id, reserve, auto = self.ids
+        selected = self.plan(**self.request, entry_backup=[reserve])['chain']
+        record = dict(self.record, chain=selected, routing_phase='ready', routing_requested='rules')
+        settings = dict(self.settings, authorization_tool='auth', source_settings=self.root / 'source')
+        settings['source_settings'].write_text(json.dumps({'root': str(self.root)}))
+        (self.root / 'intent').write_text('proxy')
+        (self.root / 'status').write_text('blocked')
+        routing.atomic(self.root / 'health.json', dict(ok=False, failure_streak=2, core_stamp='core', routing_epoch=2))
+        stamp = ['entry', 'core']
+        self.enterContext(patch.object(routing, 'chain_tool', return_value=chain))
+        self.enterContext(patch.object(routing, 'binding', return_value=record))
+        self.enterContext(patch.object(watch, 'current_stamp', return_value=stamp))
+        self.enterContext(patch.object(watch, 'trial', side_effect=lambda *_: nullcontext()))
+        self.enterContext(patch('builtins.print'))
+        monitor = watch.Watch(settings, routing)
+        monitor.reset(record, stamp)
+        def sample(index):
+            return (f'13.112.0.{index}', f'2406:da14::{index}', 'JP')
+        for index in range(1, 5):
+            self.places.update(dict.fromkeys(sample(index)[:2], self.tokyo))
+        monitor.cities = dict(entry=self.tokyo, exit=self.tokyo)
+        monitor.reference = dict(entry=sample(1), exit=sample(2))
+        monitor.until = watch.clock() + 900
+        calls = []
+        def measure(_settings, _chain, _policy, outer, inner):
+            index = self.nodes.index(outer) + 1
+            calls.append((index, bool(inner)))
+            if index == 1:
+                return watch.Probe(None, 'dial', 'dial')
+            if index == 4 and inner:
+                return watch.Probe(None, 'ok', 'ok', 'unavailable')
+            return watch.Probe(sample(2 if inner else index), 'ok', 'ok', 'ok' if inner else 'skip')
+        self.enterContext(patch.object(watch, 'observe', side_effect=measure))
+        self.assertIsNone(monitor.tick())
+        self.assertIsNone(monitor.tick())
+        self.assertIn((4, True), calls)
+        self.assertNotIn((3, False), calls)
+        self.assertEqual(routing.read(self.root/'chain-watch.json')['result'], 'unavailable')
+        mode, request, proof = monitor.tick()
+        self.assertEqual((mode, request['entry'], request['exit']), ('rules', reserve, exit_id))
+        self.assertIn((3, True), calls)
+        self.assertEqual(proof['reference']['entry'], sample(3))
+        self.assertEqual(proof['chain']['entry'], entry)
+        self.assertNotIn(str(sample(3)[0]), json.dumps(request))
+        self.assertNotIn(auto, json.dumps(request))
+
+    def test_probe_journal_explains_incomplete_and_rotating_paths_without_addresses(self):
+        addresses = ['8.8.8.8', '2001:4860:4860::8888', 'US']
+        valid = dict(ipv4='ok', ipv6='ok', sample=addresses)
+        report = watch.decode_probe(valid)
+        self.assertEqual(report.sample, tuple(addresses))
+        for dns in (None, 'unavailable', 'not-a-status'):
+            self.assertIsNone(watch.decode_probe(dict(valid, dns=dns), require_dns=True).sample)
+        self.assertEqual(watch.decode_probe(dict(valid, dns='ok'), require_dns=True).sample, report.sample)
+        partial = watch.decode_probe(dict(valid, ipv6='timeout'))
+        self.assertIsNone(partial.sample)
+        for bad in (dict(valid, ipv6='private-node'), dict(valid, sample=addresses[:2]), {}):
+            with self.assertRaises(ValueError):
+                watch.decode_probe(bad)
+        with patch.object(routing, 'chain_tool', return_value=chain):
+            monitor = watch.Watch(dict(self.settings, state=self.root, authorization_tool='auth'), routing)
+        monitor.reset(dict(self.record, chain=self.plan()['chain']), ['service/42', '56'])
+        monitor.reference = {'entry': tuple(addresses)}
+        with patch('builtins.print') as output:
+            for _ in range(2):
+                monitor.probe_status('baseline', 'entry', partial, {})
+            monitor.probe_status('candidate', 'entry', watch.decode_probe(
+                dict(valid, sample=[addresses[0], '2001:4860:4860::8844', 'DE'])), {addresses[0]: self.tokyo})
+        self.assertEqual(output.call_count, 2)
+        lines = str(output.call_args_list)
+        self.assertIn('role=entry ipv4=ok ipv6=timeout comparison=incomplete', lines)
+        self.assertIn('comparison=ipv6+country', lines)
+        self.assertIn('city=missing-v6', lines)
+        for private in (*addresses, '8844', 'DE', 'Tokyo', 'Shibuya'):
+            self.assertNotIn(private, lines)
+
+    def test_chain_trial_permits_one_short_entry_comparison_only_in_c(self):
+        boundary = self.plan()['boundary']
+        for blocked in (False, True):
+            guard, post = chain.host_filter(self.settings, boundary, True, blocked=blocked)
+            self.assertEqual(guard.count('timeout 7s; size 1;'), 2 if blocked else 0)
+            self.assertEqual(any('@trial4' in line for line in post), blocked)
+            self.assertEqual(any('@trial6' in line for line in post), blocked)
+            self.assertEqual(guard.count('timeout 24s; size 1;'), 0 if blocked else 2)
+            self.assertEqual(any('@preview4' in line for line in post), not blocked)
+            self.assertEqual(any('@preview6' in line for line in post), not blocked)
+            self.assertNotIn('1.1.1.2 tcp dport 8443 accept', guard)
+
+    def test_off_revokes_entry_and_probes_before_files_disappear(self):
+        plan = self.plan()
+        record = dict(self.record, routing_requested='rules', routing_phase='ready', chain=plan['chain'])
+        boundary = self.root / 'chain-boundary.json'
+        boundary.write_bytes(chain.encode(plan['boundary']))
+        with patch.object(routing, 'binding', return_value=record), patch.object(routing, 'chain_tool', return_value=chain):
+            self.assertIn('@trial4', routing.firewall(self.settings, 'blocked'))
+            (self.root / 'chain-stopping').touch()
+            stopping = routing.firewall(self.settings, 'blocked')
+            self.assertNotIn('@trial', stopping)
+            self.assertNotIn('8443 accept', stopping)
+            self.assertIn('iifname "lf-entry-wan" counter drop', stopping)
+            self.assertIn('iifname "Mihomo" ct direction original counter drop', stopping)
+            boundary.unlink()
+            self.assertEqual(routing.firewall(self.settings, 'blocked'), stopping)
+
+    def test_preview_protects_running_exits_their_reserves_and_aliases(self):
+        first, second, third, reserve = self.ids
+        selected = self.plan(**self.request, identity=third, exit_backup=[reserve])['chain']
+        record = dict(self.record, chain=selected)
+        catalog = self.public, dict(zip(self.ids, self.nodes))
+        self.assertEqual(probe.preview_nodes(routing, record, catalog, self.request),
+                         (self.nodes[0], self.nodes[1]))
+        for denied in (second, third, reserve):
+            with self.assertRaisesRegex(ValueError, 'overlapping'):
+                probe.preview_nodes(routing, record, catalog, dict(self.request, entry=denied, exit=first))
+        with self.assertRaisesRegex(ValueError, 'overlapping'):
+            probe.preview_nodes(routing, self.record, catalog, dict(self.request, exit=first))
+        with self.assertRaisesRegex(ValueError, 'catalog-changed'):
+            probe.preview_nodes(routing, record, catalog, dict(self.request, binding='0' * 64))
+        self.nodes[0]['lf-node-alternates'].append(self.nodes[2]['server'])
+        with self.assertRaisesRegex(ValueError, 'overlapping'):
+            probe.preview_nodes(routing, record, catalog, self.request)
+
+    def test_live_diagnosis_does_not_blame_an_exit_behind_a_failed_entry(self):
+        timeout = watch.Probe(None, 'timeout', 'dial')
+        ok = watch.Probe(('8.8.8.8', '2606:4700:4700::1111', 'US'), 'ok', 'ok')
+        failed = dict(entry=timeout, exit=timeout, identity=timeout)
+        self.assertEqual(watch.path_checks(failed), dict(entry='unreachable', exit='upstream', identity='upstream'))
+        self.assertEqual(watch.path_checks(dict(failed, entry=ok, identity=ok)),
+                         dict(entry='ok', exit='unreachable', identity='ok'))
+        self.assertEqual(watch.path_checks(dict(entry=ok, exit=watch.Probe(None, 'timeout', 'ok'),
+                                                identity=watch.Probe(None, 'ok', 'timeout'))),
+                         dict(entry='ok', exit='ipv4-timeout', identity='ipv6-timeout'))
+        self.assertEqual(watch.path_checks(dict(entry=ok, exit=watch.Probe(None, 'ok', 'ok', 'unavailable'),
+                                                identity=watch.Probe(None, 'ok', 'invalid-country'))),
+                         dict(entry='ok', exit='dns', identity='ipv6'))
+        with patch.object(routing, 'chain_tool', return_value=chain):
+            monitor = watch.Watch(dict(self.settings, authorization_tool='auth'), routing)
+        record = dict(self.record, chain=self.plan()['chain'])
+        with patch('builtins.print') as log:
+            monitor.diagnose(record, 'baseline', watch.path_checks(failed))
+            self.assertFalse((self.root / 'chain-fault.json').exists())
+            monitor.diagnose(record, 'live', watch.path_checks(failed))
+        self.assertIn('role=entry', str(log.call_args))
+        self.assertNotIn(self.ids[0], str(log.call_args))
+        self.assertEqual(routing.read(self.root / 'chain-fault.json')['node'], self.ids[0])
+
+    def test_stale_comparison_cannot_reverse_manual_routing_or_off(self):
+        settings = dict(self.settings, state=self.root, authorization_tool='auth')
+        live = dict(self.record, chain=self.plan()['chain'], routing_phase='ready')
+        stamp = ['service/42', '56']
+        proof = dict(chain=live['chain'], epoch=live['routing_epoch'], stamp=stamp, at=99, mode='blocked')
+        self.enterContext(patch.object(watch, 'clock', return_value=100))
+        self.enterContext(patch.object(watch, 'current_stamp', return_value=stamp))
+        self.enterContext(patch.object(watch, 'confirmation', return_value=proof))
+        (self.root / 'status').write_text('blocked')
+        (self.root / 'intent').write_text('proxy')
+        watch.validate_request(settings, routing, live)
+        for changed in (dict(routing_epoch=3), dict(chain=self.plan(**dict(self.request, exit=self.ids[2]))['chain']),
+                        dict(routing_phase='verifying')):
+            with self.assertRaisesRegex(ValueError, 'obsolete'):
+                watch.validate_request(settings, routing, live | changed)
+        for changed in (dict(at=95), dict(at=101), dict(stamp=['service/41', '56']),
+                        dict(stamp=['service/42', '57']), dict(mode='proxy')):
+            with patch.dict(proof, changed), self.assertRaisesRegex(ValueError, 'obsolete'):
+                watch.validate_request(settings, routing, live)
+        (self.root / 'intent').write_text('direct')
+        with self.assertRaisesRegex(ValueError, 'obsolete'):
+            watch.validate_request(settings, routing, live)
+
+    def test_chain_second_comparison_keeps_both_families_and_country_mandatory(self):
+        first = ['8.8.8.8', '2001:4860:4860::8888', 'US']
+        second = ['9.9.9.9', '2606:4700:4700::1111', 'CA']
+        self.assertIsNone(watch.observation(first[:2]))
+        self.assertIsNone(watch.observation([*second[:2], 'XX']))
+        entry, output = self.root / 'entry', self.root / 'chain'
+        entry.mkdir()
+        output.mkdir()
+        (entry / 'mihomo.yaml').write_text('{"proxies":[{"name":"a"}]}')
+        (output / 'mihomo.yaml').write_text('{"proxies":[{"name":"b"}],"lf-private-targets":{}}')
+        (self.root / 'intent').write_text('proxy')
+        (self.root / 'status').write_text('blocked')
+        settings = dict(state=self.root, runtime=self.root, chain={'runtime':entry})
+        trial = dict(pending_comparison=True, routing_epoch=4, routing_phase='verifying')
+        proof = dict(epoch=3, reference=dict(entry=first, exit=second), until=watch.clock() + 60)
+        self.enterContext(patch.object(routing, 'chain_tool', return_value=chain))
+        self.enterContext(patch.object(watch, 'confirmation', return_value=proof))
+        def verify(value):
+            def observe(_settings, _chain, _policy, _entry, node):
+                return watch.Probe(tuple(first) if node is None else value, 'ok', 'ok')
+            with patch.object(watch, 'observe', side_effect=observe):
+                watch.confirm(settings, routing, trial.copy())
+        for change in (None, (*second[:2], 'US'), (first[0], *second[1:]),
+                       (second[0], first[1], second[2])):
+            with self.assertRaisesRegex(ValueError, 'did not match'):
+                verify(change)
+            self.assertFalse((self.root / 'authorize-window').exists())
+        (self.root / 'intent').write_text('direct')
+        with self.assertRaisesRegex(ValueError, 'invalid chain trial'):
+            verify(tuple(second))
+        (self.root / 'intent').write_text('proxy')
+        verify(tuple(second))
+        self.assertTrue((self.root / 'authorize-window').exists())
+        self.assertNotIn('pending_comparison', routing.read(self.root / 'routing.json'))
+
+    def test_service_instance_and_both_configurations_bind_the_proof(self):
+        record = dict(self.record, chain=self.plan()['chain'], chain_snapshot='digest')
+        proof = dict(chain=record['chain'], digest='digest', entry_stamp='service/42')
+        with patch.object(authorization, 'entry_stamp', return_value='service/42'):
+            self.assertTrue(authorization.chain_proof(record, proof))
+            for changed in (dict(chain={}), dict(entry_stamp='service/41'), dict(digest='other')):
+                self.assertFalse(authorization.chain_proof(record, proof | changed))
+
+    def test_identity_failure_does_not_change_the_system_lease(self):
+        directory = self.root / 'proxy-mode'
+        directory.mkdir()
+        selection = dict(self.record, chain=self.plan()['chain'], routing_phase='ready',
+                         routing_applied='rules', routing_requested='rules', routing_consistent=True)
+        policy = dict(selection, mode='proxy', policy_version=4, authorization_lease_seconds=60)
+        lease = dict(policy, until=150, entry_stamp='service/43', core_stamp='56',
+                     digest='a' * 64, authorization_epoch='0')
+        (directory / 'state.json').write_text(json.dumps(policy))
+        (directory / 'authorization.json').write_text(json.dumps(lease))
+        self.enterContext(patch.object(state, 'routing_view', side_effect=lambda *args: selection.copy()))
+        self.enterContext(patch.object(state, 'enforcement_reasons', return_value=[]))
+        self.enterContext(patch.object(state, 'current_entry', side_effect=lambda stamp: stamp == 'service/43'))
+        proof = self.root / 'mihomo-identity-health/status.json'
+        proof.parent.mkdir()
+        for override, ready in ((None, False), ({'until': 100}, False), ({'until': 122}, True),
+                                ({'until': 111, 'routing_epoch': 1}, False),
+                                ({'until': 110, 'core_stamp': '57'}, False),
+                                ({'until': 109, 'entry_stamp': 'service/41'}, False)):
+            if override is not None:
+                proof.write_text(json.dumps(lease | override))
+            current = state.readiness(self.root, now=100, path='strict', boot_id='boot')
+            self.assertEqual(current['identity_ready'], ready, current['reasons'])
+            self.assertTrue(current['ready'])
+            self.assertEqual(current['authorization_lease']['remaining'], 50)
+
+    def test_broker_only_reports_known_preflight_refusals(self):
+        cases = [(b'proxy routing: ambiguous-chain-rules\n', 'ambiguous-chain-rules'),
+                 (b'proxy routing: overlapping-chain-endpoints\n', 'overlapping-chain-endpoints'),
+                 (b'proxy routing: chain-catalog-changed\n', 'chain-catalog-changed'),
+                 (b'proxy routing: secret-node\n', 'chain-preflight-failed'),
+                 (b'proxy routing: chain-node-unavailable\nsecret-node\n', 'chain-preflight-failed')]
+        for stderr, expect in cases:
+            refused = subprocess.CompletedProcess([], 65, stderr=stderr)
+            with patch.object(broker.subprocess, 'run', return_value=refused), patch.object(broker.syslog, 'syslog') as log:
+                with self.assertRaisesRegex(broker.Refused, f'^{expect}$'):
+                    broker.run_control({'control': 'proxy-control'}, 'desktop-chain', 'rules')
+                log.assert_called_once_with(broker.syslog.LOG_NOTICE, f'mihomo chain preflight mode=rules result={expect}')
+                with self.assertRaisesRegex(broker.Refused, '^egress-selection-changed$'):
+                    broker.run_control({'control': 'proxy-control'}, 'desktop-fixed', self.ids[0])
+
+    def test_broker_rejects_incomplete_or_unbound_requests(self):
+        args = dict(action='proxy.routing', mode='rules', chain='on', entry=self.ids[0], exit=self.ids[1],
+                    identity=self.ids[2], binding=self.public['binding'])
+        approve = Mock(return_value=Mock(return_value={}))
+        with patch.object(broker, 'run_control') as control:
+            for key in ('entry', 'exit', 'binding'):
+                with self.assertRaises(broker.Refused):
+                    broker.dispatch({}, {k: v for k, v in args.items() if k != key}, approve)
+            control.assert_not_called()
+            broker.dispatch({}, args, approve)
+            approve.assert_called_once_with('allow-rules')
+            self.assertEqual(control.call_args.args, ({}, 'desktop-chain', 'rules'))
+            self.assertEqual(json.loads(control.call_args.kwargs['environment']['LF_CHAIN_REQUEST']),
+                             dict(self.request, identity=self.ids[2]))
+            for invalid in (None, 'secret', [self.ids[3], self.ids[3]], ['secret']):
+                with self.assertRaises(broker.Refused):
+                    broker.dispatch({}, dict(args, entry_backup=invalid), approve)
+            broker.dispatch({}, dict(args, entry_backup=[self.ids[3]]), approve)
+            self.assertEqual(json.loads(control.call_args.kwargs['environment']['LF_CHAIN_REQUEST']),
+                             dict(self.request, identity=self.ids[2], entry_backup=[self.ids[3]]))
+
+
 class SpeedTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -47,6 +587,42 @@ class SpeedTests(unittest.TestCase):
         self.request = dict(generation='a' * 64, name='node / +', direction='download', sample='batch')
         a, b = socket.socketpair()
         self.peer, self.client = self.enterContext(a), self.enterContext(b)
+
+    def test_chain_measurement_flushes_before_exit_and_tolerates_broker_disconnect(self):
+        self.client.settimeout(1)
+        routing.measurement_reply(self.peer.fileno(), {'delay': 23})
+        self.assertEqual(self.client.recv(64), b'{"delay": 23}\n')
+        self.client.close()
+        routing.measurement_reply(self.peer.fileno(), {'error': 'controller-denied'})
+
+    def test_chain_speed_broker_only_forwards_one_paired_path_and_observes_disconnect(self):
+        settings = {'routing': 'tool'}
+        request = dict(action='speed.measure', ticket='2' * 64, generation='a' * 64,
+                       entry='b' * 64, exit='c' * 64, binding='d' * 64, direction='delay', sample='batch')
+        props = dict(User='1', Active='yes', Seat='seat0', Type='wayland', Remote='no', LockedHint='no')
+        self.enterContext(patch.object(broker, 'session_properties', return_value=props))
+        sockets = self.enterContext(patch.object(socket, 'socket'))
+        sock = sockets.return_value.__enter__.return_value
+        sock.getsockopt.return_value = broker.struct.pack('3i', 42, 1, 1)
+        sock.recv.return_value = b'ok\n'
+        ready = self.enterContext(patch.object(broker.select, 'select', return_value=([sock], [], [])))
+        def submit(data):
+            return broker.speed_request(settings, self.peer, 42, 1, 's1', data)
+        for bad in (dict(name='arbitrary'), dict(id='e' * 64), dict(url='invalid'), dict(sample='single'),
+                    dict(direction='resolve-speed'), dict(entry='invalid'), dict(exit='invalid')):
+            with self.assertRaises(broker.Refused):
+                submit(request | bad)
+        with self.assertRaises(broker.Refused):
+            submit({k: v for k, v in request.items() if k != 'entry'})
+        sockets.assert_not_called()
+        sock.makefile.return_value.__enter__.return_value.readline.return_value = b'{"delay":42}\n'
+        self.assertEqual(submit(request), {'delay': 42})
+        self.assertEqual(sock.connect.call_args.args, ('/run/mihomo-chain-measure.sock',))
+        self.assertEqual(json.loads(sock.sendall.call_args.args[0]),
+                         {k: v for k, v in request.items() if k not in ('ticket', 'action')})
+        ready.return_value = ([sock, self.peer], [], [])
+        with self.assertRaisesRegex(broker.Refused, 'speed-cancelled'):
+            submit(request)
 
     def test_speed_broker_rejects_unpaired_or_locked_requests_and_wrong_peer(self):
         settings = {'routing': 'tool'}
@@ -117,7 +693,7 @@ class SpeedTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 probe.speed(self.cfg, data, self.peer, self.route)
             self.route.node_endpoints.assert_called_once_with([selected])
-            self.assertEqual(json.loads(transfer.call_args.args[2])['nodes'], [selected])
+            self.assertEqual(transfer.call_args.args[2]['nodes'], [selected])
             self.assertEqual(apply.call_count, 2)
             self.assertIn('192.0.2.1', apply.call_args_list[0].args[1])
             self.assertEqual(apply.call_args.args[1], probe.FLUSH)
@@ -127,14 +703,13 @@ class SpeedTests(unittest.TestCase):
             apply.assert_not_called()
 
     def test_fixed_child_stops_on_revocation(self):
-        with patch.object(subprocess, 'Popen') as start:
-            child = start.return_value.__enter__.return_value
-            child.communicate.side_effect = subprocess.TimeoutExpired('core', .15)
-            child.poll.return_value = None
-            result = probe.fixed_speed(['core'], {}, '{}', Mock(side_effect=[True, True, False]))
-            self.assertEqual(result['error'], 'controller-denied')
-            child.kill.assert_called_once()
-            child.wait.assert_called_once()
+        script = (
+            'import json, os, sys; fd = json.load(sys.stdin)["cancel_fd"]; '
+            'assert os.read(fd, 1) == b""; open("closed", "w").close()')
+        result = probe.fixed_speed([sys.executable, '-c', script], dict(cwd=self.root, text=True),
+                                   {}, Mock(side_effect=[True, True, False]))
+        self.assertEqual(result['error'], 'controller-denied')
+        self.assertTrue((self.root / 'closed').exists())
 
 
 class RoutingTests(unittest.TestCase):
@@ -492,6 +1067,24 @@ class RoutingTests(unittest.TestCase):
                 host.assert_not_called()
                 dns.query(settings, packet, infrastructure=True)
                 self.assertEqual(host.call_args.args, (('127.0.0.1', 1061),))
+
+    def test_entry_lease_counts_can_change_but_bounds_and_definitions_cannot(self):
+        table = {'table': {'family': 'inet', 'name': 'lf_routing'}}
+        for prefix, timeout in (('trial', 7000), ('preview', 24000)):
+            for family, address in ((4, '1.1.1.1'), (6, '2606:4700:4700::1111')):
+                declaration = dict(family='inet', table='lf_routing', name=prefix + str(family),
+                                   timeout=timeout, size=1, count=0)
+                def view(**fields):
+                    return routing.table_view(self.settings, {'nftables': [table, {'set': declaration | fields}]})
+                item = {'elem': dict(val={'concat': [address, 443]}, expires=timeout - 1)}
+                self.assertEqual(view(), view(count=1, elem=[item]))
+                self.assertNotEqual(view(), view(size=2))
+                self.assertNotEqual(view(), view(timeout=timeout + 1))
+                for bad in (dict(count=2), dict(elem=[item, item]),
+                            dict(elem=[{'elem': item['elem'] | dict(timeout=timeout + 1)}]),
+                            dict(elem=[{'elem': item['elem'] | dict(val={'concat': [address, 0]})}])):
+                    with self.assertRaises(ValueError):
+                        view(**bad)
 
     def test_nft_echo_and_listing_preserve_exact_node_tuples(self):
         table = {'table': {'family': 'inet', 'name': 'lf_routing'}}

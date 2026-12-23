@@ -161,6 +161,23 @@ def reconcile_tun(settings, check=False, run=subprocess.run):
         command(settings["ip"], "link", "show", "dev", settings["tun"])
     except subprocess.CalledProcessError:
         return
+    try:
+        apply_tun_dns(settings, check, command)
+    except subprocess.CalledProcessError:
+        # A routing transition removes the veth while resolved is reconciling
+        # the old link. Only tolerate a confirmed removal during an update.
+        if check:
+            raise
+        try:
+            command(settings["ip"], "link", "show", "dev", settings["tun"])
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 1:
+                return
+            raise
+        raise
+
+
+def apply_tun_dns(settings, check, command):
     dns = command(settings["resolvectl"], "dns", settings["tun"])
     suffixes = command(settings["resolvectl"], "domain", settings["tun"])
     # Both commands print "Link N (name):" even when the value is empty.

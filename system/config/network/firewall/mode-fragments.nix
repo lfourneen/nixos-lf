@@ -154,7 +154,7 @@ in {
     add rule inet lf_filter lf_tailnet_guard ${actorConnmark} ${appConnmark} ct direction reply iifname != "lo" counter drop
     add rule inet lf_filter lf_tailnet_guard ${actorConnmark} ${appConnmark} ct direction reply ct original ip daddr != 127.0.0.0/8 counter drop
     add rule inet lf_filter lf_tailnet_guard ${actorConnmark} ${appConnmark} ct direction reply ct original ip6 daddr != ::1 counter drop
-    add rule inet lf_filter lf_tailnet_guard ${actorConnmark} ${appConnmark} ct direction reply meta l4proto { tcp, udp } ct original proto-dst { ${toString port.mihomoMixed}, ${toString port.mihomoStrict}, ${toString port.mihomoTproxy}, ${toString port.gostHttp}, ${toString port.gostRedirect} } counter drop
+    add rule inet lf_filter lf_tailnet_guard ${actorConnmark} ${appConnmark} ct direction reply meta l4proto { tcp, udp } ct original proto-dst { ${toString port.mihomoMixed}, ${toString port.mihomoStrict}, ${toString port.mihomoIdentity}, ${toString port.mihomoTproxy}, ${toString port.gostHttp}, ${toString port.gostRedirect} } counter drop
     ${lib.optionalString tunnelEnabled ''
     add rule inet lf_filter lf_tailnet_guard iifname ${tunnelDevice} ct mark != ${tunnel.probeMark} counter drop
     ''}
@@ -170,8 +170,8 @@ in {
     add rule inet lf_filter lf_blocked_guard ${outer} accept
     ''}
     # Refuse non-root access to local proxy inlets while recovery probes run.
-    add rule inet lf_filter lf_blocked_guard meta skuid != 0 ip daddr 127.0.0.0/8 meta l4proto { tcp, udp } th dport { ${toString port.mihomoMixed}, ${toString port.mihomoStrict}, ${toString port.mihomoDns}, ${toString port.mihomoTproxy}, ${toString port.gostHttp}, ${toString port.gostRedirect} } counter drop
-    add rule inet lf_filter lf_blocked_guard meta skuid != 0 ip6 daddr ::1 meta l4proto { tcp, udp } th dport { ${toString port.mihomoMixed}, ${toString port.mihomoStrict}, ${toString port.mihomoDns}, ${toString port.mihomoTproxy}, ${toString port.gostHttp}, ${toString port.gostRedirect} } counter drop
+    add rule inet lf_filter lf_blocked_guard meta skuid != 0 ip daddr 127.0.0.0/8 meta l4proto { tcp, udp } th dport { ${toString port.mihomoMixed}, ${toString port.mihomoStrict}, ${toString port.mihomoIdentity}, ${toString port.mihomoDns}, ${toString port.mihomoTproxy}, ${toString port.gostHttp}, ${toString port.gostRedirect} } counter drop
+    add rule inet lf_filter lf_blocked_guard meta skuid != 0 ip6 daddr ::1 meta l4proto { tcp, udp } th dport { ${toString port.mihomoMixed}, ${toString port.mihomoStrict}, ${toString port.mihomoIdentity}, ${toString port.mihomoDns}, ${toString port.mihomoTproxy}, ${toString port.gostHttp}, ${toString port.gostRedirect} } counter drop
     # Local IPC (and the local resolver) keeps working.
     add rule inet lf_filter lf_blocked_guard ip daddr 127.0.0.0/8 accept
     add rule inet lf_filter lf_blocked_guard ip6 daddr ::1 accept

@@ -67,7 +67,7 @@ let
   tunMode = config.my.proxy.tunMode;
   transparentApplications = config.my.proxy.transparentApplications;
   privateProxyPorts = join (map toString [
-    port.gostHttp port.gostRedirect port.mihomoMixed port.mihomoStrict port.mihomoTproxy
+    port.gostHttp port.gostRedirect port.mihomoMixed port.mihomoStrict port.mihomoIdentity port.mihomoTproxy
   ]);
 
   # The firewall and the managed profile share the TUN device name.
@@ -276,10 +276,13 @@ let
 
   # B empties this reply guard. C restores it in its atomic fragment so reply
   # revocation also holds when transitioning directly from B without a reload.
+  # nft echo duplicates anonymous set elements when the fragment flushes
+  # and recreates this chain. Keep each protected listener a scalar match.
   strictReplyRules = lib.optionals config.my.proxy.strictBrowser
-    ([ ''iifname "lo" tcp sport ${toString port.mihomoStrict} counter drop'' ]
-    ++ lib.optional config.my.proxy.coreNetns
-      ''iifname "${tunDev}" tcp sport ${toString port.mihomoStrict} counter drop'');
+    (lib.concatMap (number: [ ''iifname "lo" tcp sport ${toString number} counter drop'' ]
+      ++ lib.optional config.my.proxy.coreNetns
+        ''iifname "${tunDev}" tcp sport ${toString number} counter drop'')
+      ([ port.mihomoStrict ] ++ lib.optional config.my.proxy.runtimeRouting port.mihomoIdentity));
 
   # Fragment proxy-mode.service applies while Mihomo runs: LAN/multicast stay
   # link-local, and the tail also covers interfaces not pinned in network.links.
@@ -434,7 +437,7 @@ in
       transportPort = tailscalePort;
     };
     privateProxyPorts = lib.optionals transparentApplications [
-      port.gostHttp port.gostRedirect port.mihomoMixed port.mihomoStrict port.mihomoTproxy
+      port.gostHttp port.gostRedirect port.mihomoMixed port.mihomoStrict port.mihomoIdentity port.mihomoTproxy
     ];
   };
 
@@ -961,13 +964,13 @@ in
         chain lf_local_proxy_guard {
           type filter hook output priority -198; policy accept;
           oifname "lo" meta l4proto { tcp, udp } th sport { ${toString port.gostHttp}, ${toString port.gostRedirect} } meta skuid != { 0, ${toString m.uids.gost} } counter drop
-          oifname "lo" meta l4proto { tcp, udp } th sport { ${toString port.mihomoMixed}, ${toString port.mihomoStrict}, ${toString port.mihomoTproxy} } meta skuid != { 0, ${toString m.uids.mihomoCore} } counter drop
+          oifname "lo" meta l4proto { tcp, udp } th sport { ${toString port.mihomoMixed}, ${toString port.mihomoStrict}, ${toString port.mihomoIdentity}, ${toString port.mihomoTproxy} } meta skuid != { 0, ${toString m.uids.mihomoCore} } counter drop
         }
         ${lib.optionalString transparentApplications ''
         chain lf_proxy_inlet_guard {
           type filter hook output priority -199; policy accept;
           ct direction reply return
-          fib daddr type local tcp dport { ${toString port.mihomoMixed}, ${toString port.mihomoStrict} } meta skuid ${toString m.uids.gost} return
+          fib daddr type local tcp dport { ${toString port.mihomoMixed}, ${toString port.mihomoStrict}, ${toString port.mihomoIdentity} } meta skuid ${toString m.uids.gost} return
           fib daddr type local meta l4proto { tcp, udp } th dport { ${privateProxyPorts} } meta skuid != 0 counter drop
         }
         chain lf_proxy_inlet_ingress {
@@ -1014,6 +1017,7 @@ in
           ct state invalid drop
           ${import ./firewall/ndp-validation.nix}
           iif lo accept
+          ${lib.optionalString config.my.proxy.runtimeRouting ''iifname "lf-entry-wan" counter drop''}
           # Check the actual UDP socket before accepting established flows.
           ${lib.optionalString (tailscalePort != null) ''udp dport ${toString tailscalePort} jump lf_tailscale_ingress''}
           ct direction original meta l4proto { tcp, udp } iifname ${nftIfaces tailnetIfaces} jump lf_tailnet_services
@@ -1063,6 +1067,13 @@ in
           # Before the conntrack accept so an established guest flow cannot leak.
           jump proxymode_forward
 
+          ${lib.optionalString config.my.proxy.runtimeRouting ''
+          # Only lf_routing may restore the mark scrubbed at entry ingress.
+          iifname "lf-entry-wan" meta mark ${coreMark} oifname ${nftIfaces [ wired wireless ]} accept
+          iifname "lf-entry-wan" counter drop
+          oifname "lf-entry-wan" meta mark != ${coreMark} counter drop
+          ''}
+
           ${lib.optionalString config.my.proxy.coreNetns ''
           iifname "${tunDev}" ip saddr ${config.my.proxy.coreTopology.core4} accept
           iifname "${tunDev}" ip6 saddr ${config.my.proxy.coreTopology.core6} accept
@@ -1103,6 +1114,7 @@ in
           type filter hook output priority -195; policy accept;
           ${lib.optionalString config.my.proxy.strictBrowser ''
           oifname "lo" tcp dport ${toString port.mihomoStrict} counter drop
+          oifname "lo" tcp dport ${toString port.mihomoIdentity} counter drop
           ''}
         }
         chain lf_strict_reply_guard {

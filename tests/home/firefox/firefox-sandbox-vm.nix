@@ -53,7 +53,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("ip address add 1.0.0.1/32 dev lo")
         machine.succeed("ip address add 8.8.4.4/32 dev lo")
         machine.succeed("systemctl start firefox-mode-fixture")
-        machine.wait_until_succeeds("test -S ${runtime}/mihomo/controller.sock && test -S /run/mihomo-strict/proxy.sock")
+        machine.wait_until_succeeds("test -S ${runtime}/mihomo/controller.sock && test -S /run/mihomo-strict/proxy.sock && test -S /run/mihomo-identity/proxy.sock")
         machine.succeed("runuser -u ${desktop.name} -- env HOME=${pkgs.lib.escapeShellArg desktop.home} XDG_RUNTIME_DIR=${runtime} WAYLAND_DISPLAY=wayland-0 DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime}/bus ${python}/bin/python3 /etc/firefox-sandbox-test.py > /tmp/firefox-sandbox.log 2>&1", timeout=180)
     except Exception:
         print(machine.execute("tail -n 70 /tmp/firefox-sandbox.log; journalctl _UID=${toString desktop.uid} --no-pager -n 50"))

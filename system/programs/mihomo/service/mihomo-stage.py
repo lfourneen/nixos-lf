@@ -936,11 +936,34 @@ def matches_source_policy(settings, manifest):
             and manifest.get('policy') == validator_policy_digest(settings))
 
 
+def chain_sources_current(settings, chain):
+    # Check each role against a current registration and health-accepted
+    # snapshot. No URL, registry contents or full node list enters the core.
+    for origin in (chain or {}).get('origins', {}).values():
+        root = source_directory(settings, origin['source_id'])
+        identity = origin['accepted']
+        if (not re.fullmatch('[a-f0-9]{64}', identity) or not matches_registration(root, origin)):
+            return False
+        for folder in (root / 'approved', root / 'approved/rules', root / 'approved/proxy-only'):
+            if read_record(folder / 'settled.json').get('digest') != identity:
+                continue
+            directory = folder / identity
+            if directory.is_symlink() or snapshot_digest(directory) != identity:
+                return False
+            if not matches_registration(root, read_record(directory / 'source-manifest.json')):
+                return False
+            break
+        else:
+            return False
+    return True
+
+
 def source_snapshot_current(settings, directory, selected=False):
     try:
         manifest = json.loads(read_input(directory, 'source-manifest.json', os.geteuid()))
         root = source_directory(settings, None if selected else manifest.get('source_id'))
-        return matches_registration(root, manifest) and matches_source_policy(settings, manifest)
+        return (matches_registration(root, manifest) and matches_source_policy(settings, manifest)
+                and chain_sources_current(settings, manifest.get('chain')))
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
@@ -1088,6 +1111,33 @@ def stage(settings, config, validate):
         return stage_locked(settings, config, validate)
 
 
+def stage_chain(settings, record, validate):
+    runtime, state = Path(settings['runtime']), Path(settings['state'])
+    directory = runtime / 'chain'
+    if (record.get('routing_phase') not in ('verifying', 'ready') or directory.is_symlink()
+            or not source_snapshot_current(settings, directory, selected=True)):
+        raise RefreshError('snapshot mismatch')
+    routing_binding(settings)
+    expected = record.get('chain_snapshot')
+    manifest = read_record(directory / 'source-manifest.json')
+    if (manifest.get('chain') != record['chain'] or (directory / 'source-data.json').exists()
+            or snapshot_digest(directory, {'mihomo.yaml': record['chain']['exit_digest']}) != expected):
+        raise RefreshError('snapshot mismatch')
+    window = state / 'authorize-window'
+    if not (window.exists() and 0 <= time.time() - window.stat().st_mtime <= 300):
+        if verify(runtime / 'effective', state / 'config-digest', state / 'authorized-config') != expected:
+            raise RefreshError('snapshot mismatch')
+    window.unlink(missing_ok=True)
+    cache = directory / 'cache.db'
+    if not cache.is_symlink():
+        cache.symlink_to(Path(settings['data']) / 'cache.db')
+    validate(directory)
+    enforce_audit(settings, run_audit(settings, directory, None))
+    if (state / 'intent').read_text().strip() != 'proxy' or snapshot_digest(directory) != expected:
+        raise RefreshError('snapshot mismatch')
+    switch_snapshot(runtime, state, directory, expected)
+
+
 def stage_locked(settings, config, validate):
     runtime, state = Path(settings['runtime']), Path(settings['state'])
     gid = settings['core_gid']
@@ -1097,13 +1147,18 @@ def stage_locked(settings, config, validate):
     snapshots, effective = runtime / 'snapshots', runtime / 'effective'
     auth, digest = state / 'authorized-config', state / 'config-digest'
     pending_path = state / 'profile-refresh-verifying.json'
-    private_dir(snapshots, gid)
     with (state / 'authorization.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if (state / 'intent').read_text().strip() != 'proxy':
             raise ValueError('proxy intent is required')
         if source_revocation(settings).get('protect'):
             raise ValueError('source revocation is in progress')
+        record = read_record(settings['routing_state']) if settings.get('routing_state') else {}
+        if record.get('chain'):
+            return stage_chain(settings, record, validate)
+        if settings.get('routing_state') and not record:
+            raise RefreshError('snapshot mismatch')
+        private_dir(snapshots, gid)
         complete_commit(runtime, state, settings)
         window = state / 'authorize-window'
         authorized = False

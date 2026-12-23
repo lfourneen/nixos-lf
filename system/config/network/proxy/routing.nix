@@ -3,7 +3,7 @@
 let
   p = config.my.proxy;
   m = config.my.machine;
-  python = pkgs.python3.withPackages (packages: [ packages.pyyaml ]);
+  python = pkgs.python3.withPackages (packages: [ packages.pyyaml packages.maxminddb ]);
   remoteDns = map (url: url + "#lf-remote") p.proxyOnlyDnsUpstreams;
 
   strictPolicy = p.managedProfile // {
@@ -31,10 +31,39 @@ let
     "dns.nameserver-policy" = { };
   } // lib.optionalAttrs (p.ipTunnel != null) { lf-ip-tunnel = p.ipTunnelPolicy; };
 
-  policies = {
-    rules = pkgs.writeText "routing-rules-policy.json" (builtins.toJSON p.managedProfile);
-    proxy-only = pkgs.writeText "routing-proxy-only-policy.json" (builtins.toJSON strictPolicy);
+  chainPolicy = strict: let
+    base = if strict then strictPolicy else p.managedProfile;
+    transport = strictPolicy.lf-dns-transport;
+  in builtins.removeAttrs base [ "lf-ip-tunnel" ] // {
+    lf-private-targets = strictPolicy.lf-private-targets // {
+      chain = true;
+      proxy-only = strict;
+      single-egress = false;
+      wireguard-relay = null;
+      strict-inlets = [ "lf-strict" "lf-identity" ];
+      identity-dnssec = "127.0.0.1:${toString m.ports.identityValidator}";
+      validator-ports = base.lf-private-targets.validator-ports ++ [ m.ports.identityValidator m.ports.identityTransport ];
+    };
+    listeners = base.listeners ++ lib.optional p.strictBrowser {
+      name = "lf-identity"; type = "mixed"; listen = "127.0.0.1";
+      port = m.ports.mihomoIdentity; udp = false;
+    };
+    lf-dns-transport = transport // {
+      identity-listen = "127.0.0.1:${toString m.ports.identityTransport}";
+      dns = transport.dns // lib.optionalAttrs (!strict) {
+        inherit (p.managedDnsTransport.dns) nameserver-policy;
+      };
+    };
+    "profile.store-selected" = false;
   };
+  policyValues = {
+    rules = p.managedProfile;
+    proxy-only = strictPolicy;
+    chain-rules = chainPolicy false;
+    chain-proxy-only = chainPolicy true;
+  };
+  policies = lib.mapAttrs (name: value:
+    pkgs.writeText "routing-${name}-policy.json" (builtins.toJSON value)) policyValues;
 
   auditSettings = mode: pkgs.writeText "routing-${mode}-audit.json" (builtins.toJSON {
     strict_semantics = true;
@@ -47,10 +76,10 @@ let
       else p.subscriptionAuditProtectedRoutes;
   });
 
-  artifacts = lib.genAttrs [ "rules" "proxy-only" ] (mode: pkgs.linkFarm "routing-${mode}" [
+  artifacts = lib.genAttrs (lib.attrNames policies) (mode: pkgs.linkFarm "routing-${mode}" [
     { name = "policy.json"; path = policies.${mode}; }
     { name = "health.json"; path = p.routingHealthSettings.${mode}; }
-    { name = "audit.json"; path = auditSettings mode; }
+    { name = "audit.json"; path = auditSettings (lib.removePrefix "chain-" mode); }
   ]);
 
   # Require LKL at load time so the reference compiler always uses its own kernel.
@@ -76,6 +105,19 @@ let
     topology = p.coreTopology;
     source_recovery_connmark = p.firewallMarks.sourceRecoveryConnmark;
     exit_probe_connmark = p.firewallMarks.exitProbeConnmark;
+    chain = {
+      tool = ./chain.py;
+      watch = ./chain_watch.py;
+      city_db = pkgs.dbip-city-lite.mmdb;
+      resolvers = p.proxyOnlyDnsUpstreams;
+      nsenter = "${pkgs.util-linux}/bin/nsenter";
+      unshare = "${pkgs.util-linux}/bin/unshare";
+      runtime = "/run/proxy-mode/chain-entry";
+      uid = m.uids.mihomoEntry;
+      core_uid = m.uids.mihomoCore;
+      mark = m.mihomoMark;
+      ip = "${pkgs.iproute2}/bin/ip";
+    };
     exit_probe = {
       tool = ./exit_probe.py;
       core = lib.getExe p.managedCore;
@@ -137,6 +179,115 @@ in
   };
 
   config = {
+    users.groups.mihomo-entry = lib.mkIf p.runtimeRouting { gid = m.uids.mihomoEntry; };
+    users.users.mihomo-entry = lib.mkIf p.runtimeRouting {
+      uid = m.uids.mihomoEntry;
+      isSystemUser = true;
+      group = "mihomo-entry";
+    };
+
+    # Only the authenticated broker can ask this worker to enter a namespace.
+    # No namespace capability is added to the desktop-facing service.
+    systemd.sockets.mihomo-chain-measure = lib.mkIf p.runtimeRouting {
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenStream = "/run/mihomo-chain-measure.sock";
+        SocketMode = "0600";
+        Accept = true;
+        RemoveOnStop = true;
+        MaxConnections = 2;
+      };
+    };
+    systemd.services."mihomo-chain-measure@" = lib.mkIf p.runtimeRouting {
+      description = "Measure one reviewed Mihomo path";
+      serviceConfig = {
+        ExecStart = "${command} probe-chain";
+        StandardInput = "socket";
+        StandardOutput = "socket";
+        StandardError = "journal";
+        UMask = "0077";
+        RuntimeMaxSec = "38s";
+        LimitCORE = 0;
+        TasksMax = 96;
+        MemoryMax = "512M";
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        ReadWritePaths = [ p.sourceRoot "/run/proxy-mode" ];
+        RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
+        CapabilityBoundingSet = [
+          "CAP_SYS_ADMIN" "CAP_NET_ADMIN" "CAP_DAC_OVERRIDE" "CAP_SETUID" "CAP_SETGID"
+        ];
+      };
+    };
+    systemd.services.mihomo-chain-watch = lib.mkIf p.runtimeRouting {
+      description = "Compare approved chain hops before automatic recovery";
+      after = [ "proxy-mode.service" ];
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig = {
+        ExecStart = "${command} chain-watch ${p.controlCommand}";
+        StandardOutput = "journal";
+        SyslogIdentifier = "mihomo-chain-watch";
+        Restart = "on-failure";
+        RestartSec = 5;
+        LimitCORE = 0;
+        UMask = "0077";
+        NoNewPrivileges = true;
+        ProtectHome = true;
+        PrivateTmp = true;
+        TimeoutStopSec = 8;
+      };
+    };
+
+    systemd.services.mihomo-entry-network = lib.mkIf p.runtimeRouting {
+      description = "Private TCP link and dedicated physical uplink for the chain entry";
+      after = [ "mihomo-core-network.service" ];
+      bindsTo = [ "mihomo-core-network.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${command} entry-up";
+        ExecStopPost = "${command} entry-down";
+      };
+    };
+    systemd.services.mihomo-entry = lib.mkIf p.runtimeRouting {
+      description = "Mihomo fixed-target TCP entry";
+      after = [ "mihomo-entry-network.service" ];
+      bindsTo = [ "mihomo-entry-network.service" ];
+      before = [ "mihomo.service" ];
+      environment.SKIP_SYSTEM_IPV6_CHECK = "1";
+      serviceConfig = {
+        Type = "exec";
+        NetworkNamespacePath = "/run/netns/lf-mihomo-entry";
+        User = "mihomo-entry";
+        Slice = "untrusted.slice";
+        Group = "mihomo-entry";
+        RuntimeDirectory = "mihomo-entry-cache";
+        RuntimeDirectoryMode = "0700";
+        UMask = "0077";
+        ExecStart = "${lib.getExe p.managedCore} -d /run/mihomo-entry-cache -f /run/proxy-mode/chain-entry/mihomo.yaml";
+        ExecStartPost = "${command} entry-ready";
+        TimeoutStartSec = "12s";
+        TimeoutStopSec = "5s";
+        StandardOutput = "null";
+        StandardError = "null";
+        NoNewPrivileges = true;
+        CapabilityBoundingSet = "";
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        ProtectProc = "invisible";
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
+        MemoryMax = "256M";
+        TasksMax = 64;
+      };
+    };
     users.groups.mihomo-exit-probe = lib.mkIf p.runtimeRouting { gid = m.uids.mihomoExitProbe; };
     users.users.mihomo-exit-probe = lib.mkIf p.runtimeRouting {
       uid = m.uids.mihomoExitProbe;
@@ -149,7 +300,7 @@ in
     my.proxy.routingCommand = command;
     my.proxy.routingSettings = settings;
     my.proxy.routingPolicies = policies;
-    my.proxy.routingPolicyValues = { rules = p.managedProfile; proxy-only = strictPolicy; };
+    my.proxy.routingPolicyValues = policyValues;
 
     assertions = lib.optionals p.runtimeRouting [
       {

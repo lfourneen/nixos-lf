@@ -76,6 +76,12 @@ def source():
         data['proxies'].append(dict(data['proxies'][0], name='Other', port=18081))
         data['proxies'].append(dict(data['proxies'][0], name='NoUDP', port=18081, udp=False))
         data['proxy-groups'][0]['proxies'].extend(['Other', 'NoUDP'])
+        if SETTINGS.get('chain'):
+            # The host removes DIRECT from this selector before applying Rules.
+            data['proxy-groups'][0]['proxies'].append('DIRECT')
+            for port, name in enumerate(('Identity', 'BackupEntry', 'BackupExit', 'BackupIdentity'), 18082):
+                data['proxies'].append(dict(data['proxies'][0], name=name, port=port))
+                data['proxy-groups'][0]['proxies'].append(name)
     elif SETTINGS.get('ipTunnel'):
         data['proxies'].append({'name': 'TunnelRelay', 'type': 'socks5', 'server': 'source-node.fixture.example',
                                 'port': 18081, 'udp': True})

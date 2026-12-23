@@ -265,26 +265,28 @@ let
   routingExpected = mode: healthConfig.expected // {
     managed-policy = builtins.hashString "sha256" (builtins.toJSON config.my.proxy.routingPolicyValues.${mode});
   };
-  routingHealthSettings = lib.genAttrs [ "rules" "proxy-only" ] (mode:
-    pkgs.writeText "routing-${mode}-health.json" (builtins.toJSON (healthConfig // {
+  routingKeys = [ "rules" "proxy-only" "chain-rules" "chain-proxy-only" ];
+  routingHealthSettings = lib.genAttrs routingKeys (key: let
+    mode = lib.removePrefix "chain-" key;
+  in pkgs.writeText "routing-${key}-health.json" (builtins.toJSON (healthConfig // {
       routing_state = "/run/proxy-mode/routing.json";
       routing_mode = mode;
-      dns_leaf_group = mode == "rules" && healthConfig.dns_leaf_group;
-      session_urls = lib.optionals (mode == "rules") healthConfig.session_urls;
-      recover_strict_exit = mode == "rules" && healthConfig.dns_leaf_group && config.my.proxy.recoverStrictExit;
-      survey_dns = mode == "rules" && healthConfig.dns_leaf_group && config.my.proxy.profileRefreshPolicy == "auto";
+      dns_leaf_group = key == "rules" && healthConfig.dns_leaf_group;
+      session_urls = lib.optionals (key == "rules") healthConfig.session_urls;
+      recover_strict_exit = key == "rules" && healthConfig.dns_leaf_group && config.my.proxy.recoverStrictExit;
+      survey_dns = key == "rules" && healthConfig.dns_leaf_group && config.my.proxy.profileRefreshPolicy == "auto";
       real_dns_port = if mode == "proxy-only" then port.coreRealDns else null;
       ip_tunnel = if mode == "proxy-only" then config.my.proxy.ipTunnelSettings else null;
       tun_route_classes = if mode == "proxy-only"
         then lib.mapAttrs (_: _: "proxy") healthConfig.tun_route_classes else healthConfig.tun_route_classes;
-      expected = routingExpected mode;
+      expected = routingExpected key;
     })));
 
   # Desktop consumers require the root supervisor's fresh readiness verdict,
   # then check live API invariants through their own forwarder. Snapshot files
   # and the internal controller remain private; only the supervisor verifies them.
   desktopHealthSettings = lib.genAttrs
-    (if config.my.proxy.runtimeRouting then [ "rules" "proxy-only" ] else [ "default" ]) (mode:
+    (if config.my.proxy.runtimeRouting then routingKeys else [ "default" ]) (mode:
       pkgs.writeText "proxy-desktop-${mode}-health.json" (builtins.toJSON {
         inherit (healthConfig) budget_seconds;
         listener_check = config.my.proxy.listenerCheck;
@@ -545,7 +547,7 @@ let
       return 0
     }
     safety_mode() {
-      if $IS_MIHOMO_ON || [ "$(read_intent)" = proxy ] \
+      if $IS_MIHOMO_ON || [ -e /run/proxy-mode/chain-stopping ] || [ "$(read_intent)" = proxy ] \
          || { [ "$(read_intent)" != direct ] && [ -f "$MARKER" ]; }; then
         echo blocked
       else
@@ -610,7 +612,7 @@ let
     }
     routing_stamp() {
       if [ -n "''${ROUTING:-}" ]; then
-        $JQ -ec '[.boot_id, .routing_requested, .routing_epoch, .routing_policy_digest, .egress_requested, .egress_epoch]' \
+        $JQ -ec '[.boot_id, .routing_requested, .routing_epoch, .routing_policy_digest, .egress_requested, .egress_epoch, .chain]' \
           /run/proxy-mode/routing.json 2>/dev/null
       fi
     }
@@ -913,7 +915,7 @@ let
         decision_version=$(read_version)
         # Only an explicit off request clears boot-scoped proxy intent. Losing
         # the whole helper/core cgroup must never be mistaken for that request.
-        if [ "$intent" = proxy ] || { [ "$intent" != direct ] && [ -f "$MARKER" ]; }; then
+        if [ "$intent" = proxy ] || [ -e /run/proxy-mode/chain-stopping ] || { [ "$intent" != direct ] && [ -f "$MARKER" ]; }; then
           want=blocked; want_reason="core-gone"
         else
           want=direct; want_reason=""
@@ -1126,6 +1128,10 @@ let
       --request-proxy|--request-direct|--activate-proxy|--revoke-source)
         lock_state
         if [ "$1" = --request-direct ]; then
+          if [ -e /run/proxy-mode/entry-network-owner ] || [ -d /run/mihomo-core/chain ] \
+              || [ -d /run/proxy-mode/chain-entry ]; then
+            atomic_write /run/proxy-mode/chain-stopping 1 || exit 1
+          fi
           intent=direct
           atomic_write "$INTENT" "$intent" || exit 1
         elif [ "$1" = --activate-proxy ]; then
@@ -1137,7 +1143,7 @@ let
           intent=proxy
           atomic_write "$INTENT" "$intent" || exit 1
         fi
-        if [ "$intent" = direct ] && [ "$($CAT "$STATUS" 2>/dev/null)" = direct ] \
+        if [ "$intent" = direct ] && [ ! -e /run/proxy-mode/chain-stopping ] && [ "$($CAT "$STATUS" 2>/dev/null)" = direct ] \
            && ! $IS_MIHOMO_ON && matches direct; then
           unlock_state
           exit 0
@@ -1166,6 +1172,11 @@ let
       --finish-direct)
         lock_state
         if [ "$(read_intent)" != direct ] || $IS_MIHOMO_ON; then unlock_state; exit 1; fi
+        if [ -e /run/proxy-mode/chain-stopping ]; then
+          if [ -e /run/proxy-mode/entry-network-owner ] || [ -d /run/mihomo-core/chain ] \
+              || [ -d /run/proxy-mode/chain-entry ]; then unlock_state; exit 1; fi
+          rm -f /run/proxy-mode/chain-stopping || exit 1
+        fi
         if [ "$($CAT "$STATUS" 2>/dev/null)" != direct ] || ! matches direct; then
           if ! load_complete direct; then unlock_state; exit 1; fi
           mode=direct; reason=""
@@ -1298,7 +1309,11 @@ let
           [[ "$2" =~ ^[a-f0-9]{64}$ ]] || { echo 'Invalid egress ID' >&2; exit 2; }
           exec "$0" routing proxy-only "$2"
           ;;
-        routing|recover|on|desktop-on|desktop-fixed|desktop-egress)
+        chain-list)
+          [ "$EUID" = 0 ] && [ "$#" = 1 ] || exit 2
+          exec ${config.my.proxy.routingCommand} chain-catalog
+          ;;
+        routing|recover|on|desktop-on|desktop-fixed|desktop-egress|desktop-chain)
           [ "$EUID" = 0 ] || { echo "Use sudo proxy-control $*" >&2; exit 1; }
           recovery=0
           recovery_source=recover
@@ -1333,7 +1348,7 @@ let
           flock -x -w 30 8 || { echo 'Routing switch failed: another operation holds the control lock'; exit 1; }
           desktop_session_valid || exit 1
           initial_mode=$(cat /run/proxy-mode/status 2>/dev/null || true)
-          if [ "$original_action" = desktop-fixed ] || [ "$original_action" = desktop-egress ]; then
+          if [ "$original_action" = desktop-fixed ] || [ "$original_action" = desktop-egress ] || [ "$original_action" = desktop-chain ]; then
             if { [ "$initial_mode" != proxy ] && [ "$initial_mode" != blocked ]; } \
               || [ "$(cat /run/proxy-mode/intent 2>/dev/null)" != proxy ]; then
               echo 'Use mihomo-on to authorize proxying before selecting fixed egress.' >&2
@@ -1341,6 +1356,11 @@ let
             fi
           fi
           ${config.my.proxy.routingCommand} initialize
+          chained=$(jq -r '.chain != null' /run/proxy-mode/routing.json)
+          if [ "$chained" = true ] && { [ "$recovery" = 1 ] || [ -n "''${LF_SOURCE_GENERATION:-}" ]; }; then
+            echo 'A fixed chain accepts only its approved local snapshots.' >&2
+            exit 65
+          fi
           if [ "$original_action" = desktop-egress ] \
             && [ "$(${config.my.proxy.routingCommand} requested)" != proxy-only ]; then
             exit 65
@@ -1358,7 +1378,7 @@ let
             ${config.my.proxy.routingCommand} recover
             requested=$(${config.my.proxy.routingCommand} requested)
             set -- routing "$requested"
-            if [ "$original_action" = desktop-on ] && [ "$requested" = proxy-only ]; then
+            if [ "$original_action" = desktop-on ] && [ "$requested" = proxy-only ] && [ "$chained" = false ]; then
               pinned=$(${config.my.proxy.routingCommand} view | jq -er '.egress_requested // empty') \
                 || { echo 'Select a fixed exit before starting proxy-only.' >&2; exit 1; }
               set -- routing "$requested" "$pinned"
@@ -1386,12 +1406,16 @@ let
           egress_args=()
           if [ "$#" = 3 ]; then egress_args=("$3"); fi
           source_lock_fd=""
-          if [ "$#" = 3 ]; then
+          if [ "$#" = 3 ] || [ "$chained" = true ] || [ -n "''${LF_CHAIN_REQUEST:-}" ]; then
             # Hold the source selection through preflight and routing commit.
             exec 6>>${lib.escapeShellArg config.my.proxy.sourceRoot}/source.lock
             flock -x -w 5 6 || { echo 'Source selection is busy. Retry in a moment.' >&2; exit 1; }
             source_lock_fd=6
-            LF_ROUTING_SOURCE_FD=6 ${config.my.proxy.routingCommand} check-egress "$3" "''${egress_binding[@]}"
+            if [ "$chained" = true ] || [ -n "''${LF_CHAIN_REQUEST:-}" ]; then
+              LF_ROUTING_SOURCE_FD=6 ${config.my.proxy.routingCommand} check-chain "$2" "''${egress_args[@]}" || exit 65
+            else
+              LF_ROUTING_SOURCE_FD=6 ${config.my.proxy.routingCommand} check-egress "$3" "''${egress_binding[@]}"
+            fi
           fi
           health_diagnostic() {
             ${pkgs.python3}/bin/python3 ${./state.py} proxy --routing "$transaction_target" --routing-epoch "$transaction_epoch" \
@@ -1405,6 +1429,10 @@ let
                   end' || true
           }
           recovery_hint() {
+            if jq -e '.chain != null' /run/proxy-mode/routing.json >/dev/null; then
+              echo 'Retry the selected chain or choose another accepted pair with mihomo-routing --chain on ENTRY_ID EXIT_ID.'
+              return
+            fi
             local cache
             cache=$(jq -r --slurpfile routing /run/proxy-mode/routing.json '
               select(.boot_id == $routing[0].boot_id and .routing_epoch == $routing[0].routing_epoch
@@ -1482,6 +1510,7 @@ let
             if [ "$recovery" = 1 ]; then flock -u 7; fi
             transaction_step=stop
             systemctl stop mihomo.service
+            systemctl stop mihomo-entry.service mihomo-entry-network.service
             systemctl restart --no-block gost-relay.service || echo 'Could not queue the Gost relay restart' >&2
             transaction_step=prepare
             LF_AUTOMATIC_RECOVERY="''${failed_startup_digest:-}" LF_ROUTING_SOURCE_FD="$source_lock_fd" \
@@ -1494,6 +1523,15 @@ let
             timeout 4 ${pkgs.systemd}/bin/resolvectl flush-caches || echo 'Could not flush the system DNS cache' >&2
             transaction_step=namespace
             systemctl restart mihomo-core-network.service
+            chained=$(jq -r '.chain != null' /run/proxy-mode/routing.json)
+            if [ "$chained" = true ]; then
+              transaction_step=entry
+              systemctl start mihomo-entry.service
+              if [ -n "''${LF_CHAIN_CHECK_FD:-}" ]; then
+                transaction_step=compare
+                ${config.my.proxy.routingCommand} confirm-chain
+              fi
+            fi
             transaction_step=core
             systemctl start mihomo.service
             if [ "$recovery" = 1 ] && [ "$(cat /run/proxy-mode/config-digest)" != "$LF_SOURCE_GENERATION" ]; then
@@ -1511,7 +1549,7 @@ let
             if [ "$startup_deadline" = 0 ]; then startup_deadline=$((SECONDS + 210)); fi
             if (( deadline > startup_deadline )); then deadline=$startup_deadline; fi
             ${lib.optionalString config.my.proxy.controlledSources ''
-            if [ "$explicit_start" = 1 ] && [ "$recovery" = 0 ]; then watch_startup_recovery=1; fi
+            if [ "$explicit_start" = 1 ] && [ "$recovery" = 0 ] && [ "$chained" = false ]; then watch_startup_recovery=1; fi
             ''}
             if wait_policy proxy "$deadline" core "$2" "$transaction_epoch" 2>/dev/null; then break; else wait_result=$?; fi
             if [ "$wait_result" != 75 ]; then
@@ -1615,6 +1653,9 @@ let
               exit 1
             fi
             ${lib.optionalString config.my.proxy.runtimeRouting ''
+            systemctl stop mihomo-entry.service mihomo-entry-network.service mihomo-dns-identity.service
+            ${lib.optionalString config.my.proxy.strictBrowser "systemctl stop mihomo-identity-health.service"}
+            ${config.my.proxy.routingCommand} chain-cleanup
             ${config.my.proxy.routingCommand} stop-ip-tunnel
             ''}
             exec 9>/run/proxy-mode/authorization.lock

@@ -41,7 +41,7 @@ if manifest["observerCommand"] is not None:
     assert root_health["listener_check"] != manifest["listenerCheck"]
 else:
     assert root_health["listener_check"] == manifest["listenerCheck"]
-assert set(settings["healthSettings"]) == {"rules", "proxy-only"}
+assert set(settings["healthSettings"]) == {"rules", "proxy-only", "chain-rules", "chain-proxy-only"}
 for mode, path in settings["healthSettings"].items():
     desktop_health = json.loads(Path(path).read_text())
     mode_health = json.loads(Path(manifest["routingHealthSettings"][mode]).read_text())

@@ -194,7 +194,8 @@ def observe(settings):
         return {}
 
     def strict_snapshot(deadline):
-        endpoint = f'0100007F:{settings["ports"]["mihomoStrict"]:04X}'
+        endpoints = {f'0100007F:{port:04X}' for port in (
+            settings['ports']['mihomoStrict'], settings['ports'].get('mihomoIdentity', 7899))}
         selected, size = [], 0
         with Path('/proc/net/tcp').open() as table:
             header = table.readline()
@@ -205,7 +206,7 @@ def observe(settings):
                 fields = line.split()
                 if len(fields) < 10:
                     raise ObservationUnavailable('incomplete kernel TCP observation')
-                if fields[1] == endpoint and fields[3] == '01':
+                if fields[1] in endpoints and fields[3] == '01':
                     size += len(line)
                     if size > MAX_OBSERVATION_SIZE:
                         raise ObservationUnavailable('oversized kernel TCP observation')
@@ -301,11 +302,11 @@ def render(settings, destination):
     core_link_bit = s['coreLinkConnmarkBit']
     device = json.dumps(s['interface'])
     c4, c6, h4, h6 = (s[key] for key in ('core4', 'core6', 'host4', 'host6'))
-    reserved = ', '.join(map(str, [53, p['mihomoMixed'], p['mihomoStrict'], p['mihomoDns'],
+    reserved = ', '.join(map(str, [53, p['mihomoMixed'], p['mihomoStrict'], p.get('mihomoIdentity', 7899), p['mihomoDns'],
         p['mihomoTproxy'], p['gostHttp'], p['gostRedirect'], p['dnsmasq'], p['unbound'],
-        p['socketGuestDns'], p['coreDnsTransport'], p['coreDnsBootstrapTransport'], p['coreLoopback'],
+        p['socketGuestDns'], p.get('identityValidator', 1064), p.get('identityTransport', 1065), p['coreDnsTransport'], p['coreDnsBootstrapTransport'], p['coreLoopback'],
         *(p[name] for name in ('coreRealDns', 'unboundInfrastructure', 'coreInfrastructureDns') if name in p)]))
-    inlets = ', '.join(map(str, [p['mihomoMixed'], p['mihomoStrict'], p['mihomoDns']]))
+    inlets = ', '.join(map(str, [p['mihomoMixed'], p['mihomoStrict'], p.get('mihomoIdentity', 7899), p['mihomoDns']]))
     unsafe4 = ['0.0.0.0/8', '127.0.0.0/8', '169.254.169.254/32', '169.254.170.2/32',
                '100.100.100.200/32', '192.0.0.0/24', '198.18.0.0/15', '224.0.0.0/4', '240.0.0.0/4', s['fake']]
     unsafe6 = ['::/96', '::ffff:0:0/96', '::1/128', 'fd00:ec2::254/128', 'fec0::/10', 'ff00::/8', '64:ff9b:1::/48',
@@ -341,6 +342,7 @@ def render(settings, destination):
 chain lf_core_scrub {{
  type filter hook prerouting priority -310; policy accept;
  iifname {device} meta mark set 0
+ iifname "lf-entry-wan" meta mark set 0
 }}
 chain lf_core_path {{
  type filter hook postrouting priority -5; policy accept;
@@ -391,6 +393,7 @@ chain lf_core_snat {{
  type nat hook postrouting priority 99; policy accept;
  oifname {device} ip daddr {c4} ip saddr 127.0.0.0/8 snat to {h4}
  iifname {device} ip saddr {c4} oifname != {device} masquerade
+ iifname "lf-entry-wan" ip saddr 10.255.252.6 masquerade
 }}
 ''',
         'nat6.nft': f'''
@@ -402,6 +405,7 @@ chain lf_core_snat {{
  type nat hook postrouting priority 99; policy accept;
  oifname {device} ip6 daddr {c6} ip6 saddr ::1 snat to {h6}
  iifname {device} ip6 saddr {c6} oifname != {device} masquerade
+ iifname "lf-entry-wan" ip6 saddr fd46:6c66:656e:1::2 masquerade
 }}
 ''',
     }
@@ -419,11 +423,11 @@ chain lf_core_snat {{
     if s.get('localDnssec'):
         uid = s['validatorUid']
         rule = (f'meta skuid {uid} ip daddr 127.0.0.1 tcp dport '
-                f'{{ {p["coreDnsTransport"]}, {p["coreDnsBootstrapTransport"]} }}')
+                f'{{ {p["coreDnsTransport"]}, {p["coreDnsBootstrapTransport"]}, {p.get("identityTransport", 1065)} }}')
         validator_rules.append(rule + ' accept')
         validator_local[4] = rule + ' return'
         validator_rules += [f'meta skuid {uid} oifname lo ct direction reply '
-                            f'meta l4proto {{ tcp, udp }} th sport {{ {p["unbound"]}, {p["socketGuestDns"]} }} accept',
+                            f'meta l4proto {{ tcp, udp }} th sport {{ {p["unbound"]}, {p["socketGuestDns"]}, {p.get("identityValidator", 1064)} }} accept',
                             f'meta skuid {uid} counter drop']
     validator_policy = ('table inet lf_core_dns { chain output { '
         'type filter hook output priority -199; policy accept;\n' + '\n'.join(validator_rules) + '\n}\n}\n') if validator_rules else ''

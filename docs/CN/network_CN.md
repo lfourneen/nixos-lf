@@ -64,12 +64,12 @@ DNS 传输由另一个独立选项控制：`my.proxy.dnsEncryption="strict"` 会
 
 `data_plane_ok`、`route_ok`、`dns_ok` 和 `tun_ok` 分别给出各层诊断，`null` 代表未证明或不在本次检查范围内，只有完整的 `ok=true` 结论才能授权 **B** 或续租。`health.json.scope` 会说明本次检查覆盖了什么：`scope.requests` 列出本轮请求路径（`--fast` 时为空），配了 WireGuard 出口还会把真实地址 DNS 和原生 IPv4/IPv6 echo 纳入完整证明。`scope.udp_data_plane="not-probed"` 则把 UDP 边界说清楚：系统核对监听身份，但不会持续探测 UDP 可达性和 association 回程，所以单独的 UDP 故障仍可能让 **B** 和 TCP 健康结果保持正常。在运行时 `proxy-only` 下，如果所选适配器不支持 UDP 会报告 `unsupported`，IPv6 目标能力仍取决于节点。
 
-**B** 下有 `rules` 和 `proxy-only` 两种路由选择：
+在「路由与节点」页选择 **B** 的[路由策略](proxy_CN.md#路由策略)。`mihomo-on` 启动代理，沿用当前选择。
 
-- `rules`：按订阅自带的分流规则运行。规则允许 DIRECT 的流量直连，其余按规则组走代理；可以在“节点”页切换规则组节点或测速。日常分流使用这个。
-- `proxy-only`：所有受管应用和 DNS 都只通过一个已审核固定出口，不使用 DIRECT，规则组不再影响应用出口。固定出口只列当前选中订阅中已通过审核、可从 catch-all 到达的节点；其他订阅要先在“订阅”页切换并完成验证。切换模式或更换出口都会先进入 **C**，完整健康证明通过后才回 **B**，失败会停在 **C**。退出固定出口用 `mihomo-routing rules`。
+- 选 `rules` 时按订阅规则分流，命中 `DIRECT` 的流量直连。单跳时可在下方切换规则组节点和测速。
+- 选 `proxy-only` 时受管应用和 DNS 都走代理，忽略 `DIRECT`。单跳的固定出口来自当前订阅中已审核、可从兜底组到达的节点。用 `mihomo-routing rules` 可恢复分流。
 
-两条命令都会经 **C** 切换目标并等 **B** 验证通过，`proxy-status` 会显示 **B** 和 **C** 里的路由选择及事务状态。同一轮开机内执行 `mihomo-off`/`mihomo-on` 会保留选择，重启后恢复 `rules`（见[路由策略](proxy_CN.md#路由策略)）。`mihomo-on` 只负责进入 **B**，不会替你选择 `rules` 或 `proxy-only`。
+两种模式都可以勾选[链式代理](proxy_CN.md#订阅双跳)。切换经 **C**，完整验证通过才回 **B**。用 `proxy-status` 核对生效状态。单跳时 `mihomo-off` 会记住本次开机的选择，双跳时会清除链路并恢复 `rules`。重启也会恢复 `rules`。
 
 ### B 授权时效
 

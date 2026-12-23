@@ -76,6 +76,7 @@ READ_ACTIONS = {
     "/api/sources": "source.list",
     "/api/nodes": "nodes.list",
     "/api/egress": "egress.list",
+    "/api/chain": "chain.list",
     "/api/rule-egress": "routing.summary",
 }
 
@@ -377,6 +378,34 @@ def node_action(settings, action, args):
     return {"delay": delay_ms(value.get("delay"))}
 
 
+CHAIN_ROLES = ("entry", "exit", "identity")
+BACKUP_FIELDS = {role + "_backup" for role in CHAIN_ROLES}
+
+
+def backup_ids(value):
+    return isinstance(value, list) and all(map(valid_digest, value)) and len(value) == len(set(value))
+
+
+def public_location(value):
+    if (isinstance(value, dict) and isinstance(value.get("country"), str)
+            and re.fullmatch("[A-Z]{2}", value["country"]) and node_name(value.get("city"))
+            and (value.get("region") == "" or node_name(value.get("region")))):
+        return {key: value[key] for key in ("country", "region", "city")}
+    return None
+
+
+def public_chain(value):
+    if (isinstance(value, dict) and valid_digest(value.get("entry")) and valid_digest(value.get("exit"))
+            and (value.get("identity") is None or valid_digest(value["identity"]))):
+        result = {key: value.get(key) for key in CHAIN_ROLES}
+        for field, validate in (("anchors", valid_digest), ("backups", backup_ids)):
+            choices = value.get(field)
+            if isinstance(choices, dict):
+                result[field] = {k: v for k, v in choices.items() if k in CHAIN_ROLES and validate(v)}
+        return result
+    return None
+
+
 def public_status(settings):
     try:
         process = subprocess.run([settings["status"], "--json"], stdout=subprocess.PIPE,
@@ -392,6 +421,29 @@ def public_status(settings):
         "dns_mode", "dns_validation", "source_recovery_cache",
     )
     public = {}
+    if public_chain(state.get("chain")):
+        public["chain"] = public_chain(state["chain"])
+        public["identity_ready"] = state.get("identity_ready") is True
+        comparison = state.get("chain_recovery")
+        if (isinstance(comparison, dict) and comparison.get("role") in (None, "entry", "exit", "identity")
+                and comparison.get("result") in ("ready", "unobserved", "unavailable", "different",
+                                                 "no-candidate", "unknown-city", "matched", "responsive")):
+            public["chain_recovery"] = {key: comparison.get(key) for key in ("role", "result")}
+        issues = ("ok", "ipv4", "ipv6", "ipv4-timeout", "ipv6-timeout", "dns", "unreachable",
+                  "incomplete", "upstream", "entry-service", "core-service")
+        checks = state.get("chain_checks")
+        if (isinstance(checks, dict) and type(checks.get("at")) is int
+                and checks.get("phase") in ("baseline", "live", "local") and isinstance(checks.get("checks"), dict)):
+            public["chain_checks"] = dict(at=checks["at"], phase=checks["phase"], checks={
+                k: v for k, v in checks["checks"].items() if k in CHAIN_ROLES and v in issues})
+            city_issues = ("missing-v4", "missing-v6", "missing-both", "country-mismatch", "family-mismatch", "different")
+            if isinstance(checks.get("city_issues"), dict):
+                public["chain_checks"]["city_issues"] = {k: v for k, v in checks["city_issues"].items()
+                                                         if k in CHAIN_ROLES and v in city_issues}
+        fault = state.get("chain_fault")
+        if (isinstance(fault, dict) and type(fault.get("at")) is int and fault.get("role") in CHAIN_ROLES
+                and fault.get("issue") in issues and valid_digest(fault.get("node"))):
+            public["chain_fault"] = {k: fault[k] for k in ("at", "role", "node", "issue")}
     for key in fields:
         if key not in state:
             continue
@@ -513,7 +565,7 @@ def https_url(value):
 
 def validate_action(action, args):
     if action in ("source.refresh", "proxy.on", "proxy.off", "source.list", "egress.list",
-                  "status", "nodes.list", "routing.summary"):
+                  "status", "nodes.list", "routing.summary", "chain.list"):
         required, optional = {}, {}
     elif action in ("source.use", "source.revoke"):
         required, optional = {"id": valid_identifier}, {}
@@ -522,7 +574,10 @@ def validate_action(action, args):
         optional = {"url": https_url, "definition": lambda value: isinstance(value, dict), "revision": valid_digest}
     elif action == "proxy.routing":
         required, optional = {"mode": lambda value: value in ("rules", "proxy-only")}, {
-            "egress": valid_digest, "binding": valid_digest}
+            "egress": valid_digest, "binding": valid_digest,
+            "chain": lambda value: value in ("on", "off", "keep"), "entry": valid_digest, "exit": valid_digest,
+            "identity": lambda value: value == "follow" or valid_digest(value),
+            **dict.fromkeys(BACKUP_FIELDS, backup_ids)}
     elif action == "proxy.recover":
         required, optional = {"cached": lambda value: type(value) is bool}, {}
     elif action == "egress.use":
@@ -536,10 +591,15 @@ def validate_action(action, args):
     elif action == "nodes.delay-group":
         required, optional = {"group": node_name}, {"recovery": lambda value: type(value) is bool}
     elif action == "speed.measure":
-        required = {"generation": valid_digest, "sample": lambda s: s in ("single", "batch"),
-                    "direction": lambda d: d in ("download", "upload")}
-        required.update({"id": valid_digest, "binding": valid_digest} if "id" in args else {"name": node_name})
-        optional = {}
+        if "entry" in args:
+            required = {"generation": valid_digest, "binding": valid_digest, "entry": valid_digest,
+                        "sample": lambda s: s == "batch", "direction": lambda d: d in ("download", "upload", "delay")}
+            optional = {"exit": valid_digest}
+        else:
+            required = {"generation": valid_digest, "sample": lambda s: s in ("single", "batch"),
+                        "direction": lambda d: d in ("download", "upload")}
+            required.update({"id": valid_digest, "binding": valid_digest} if "id" in args else {"name": node_name})
+            optional = {}
     else:
         raise RequestError("unknown-action", 404)
 
@@ -548,7 +608,14 @@ def validate_action(action, args):
         raise RequestError("invalid-request")
     if action == "source.import" and ("url" in args) == ("definition" in args):
         raise RequestError("invalid-request")
-    if action == "proxy.routing" and ("egress" in args) != (args["mode"] == "proxy-only"):
+    if action == "proxy.routing" and "chain" in args:
+        if ("binding" not in args or ("entry" in args) != (args["chain"] == "on")
+                or ("exit" in args) != (args["chain"] == "on")
+                or ({"identity"} | BACKUP_FIELDS) & args.keys() and args["chain"] == "off"
+                or "egress" in args and (args["chain"] != "off" or args["mode"] != "proxy-only")):
+            raise RequestError("invalid-request")
+    elif action == "proxy.routing" and (set(CHAIN_ROLES) & args.keys() or BACKUP_FIELDS & args.keys()
+                                        or ("egress" in args) != (args["mode"] == "proxy-only")):
         raise RequestError("egress-required", 409)
 
 
@@ -579,15 +646,29 @@ def sanitized_result(action, value):
             and valid_identifier(item.get("id")) and valid_digest(item.get("revision"))
         ]
         return public
-    if action == "egress.list":
+    if action in ("egress.list", "chain.list"):
         if (not isinstance(value, dict) or not valid_digest(value.get("binding"))
                 or not isinstance(value.get("nodes"), list)):
             raise RequestError("invalid-backend-response", 502)
         nodes = [{"id": item["id"],
                   "name": item["name"] if node_name(item.get("name")) else None,
-                  "protocol": item["protocol"] if node_name(item.get("protocol")) else None}
+                  "protocol": item["protocol"] if node_name(item.get("protocol")) else None,
+                  **({"source": item["source"], "location": public_location(item.get("location"))}
+                     if action == "chain.list" and valid_identifier(item.get("source")) else {})}
                  for item in value["nodes"] if isinstance(item, dict) and valid_digest(item.get("id"))]
-        return {"binding": value["binding"], "nodes": nodes}
+        result = {"binding": value["binding"], "nodes": nodes}
+        if action == "chain.list":
+            if value.get("mode") not in ("rules", "proxy-only") or not valid_identifier(value.get("source")):
+                raise RequestError("invalid-backend-response", 502)
+            result.update(mode=value["mode"], source=value["source"], chain=public_chain(value.get("chain")))
+            if isinstance(value.get("observed"), dict):
+                result["observed"] = {role: public_location(city) for role, city in value["observed"].items()
+                                      if role in CHAIN_ROLES}
+            result["geolocation"] = "IP Geolocation by DB-IP (https://db-ip.com)"
+            for field in ("single_egress", "identity_preference"):
+                if valid_digest(value.get(field)):
+                    result[field] = value[field]
+        return result
     if action == "egress.delay":
         if (not isinstance(value, dict) or not valid_digest(value.get("binding"))
                 or not isinstance(value.get("delays"), dict)):
@@ -836,11 +917,12 @@ class Handler(BaseHTTPRequestHandler):
         validate_action("speed.measure", args)
         settings = self.server.settings
         status = public_status(settings)
-        mode = "proxy-only" if "id" in args else "rules"
-        if (status.get("mode") != "proxy" or status.get("ready") is not True or status.get("routing_applied") != mode
+        mode = status.get("routing_applied")
+        if (status.get("mode") != "proxy" or status.get("ready") is not True or mode not in ("proxy-only", "rules")
+                or ("entry" not in args and (status.get("chain") or ("id" in args) != (mode == "proxy-only")))
                 or status.get("speed_binding") != args["generation"]):
             raise RequestError("controller-denied", 409)
-        if mode == "rules" and not speed_leaf(node_catalog(settings).get(args["name"])):
+        if "name" in args and not speed_leaf(node_catalog(settings).get(args["name"])):
             raise RequestError("node-not-found", 409)
         with self.server.sessions.transfer(token) as ticket:
             def active():
@@ -849,6 +931,8 @@ class Handler(BaseHTTPRequestHandler):
             value = broker("speed.measure", {**args, "ticket": ticket}, self.server.session, active=active)
             if not active() or speed_binding(settings) != args["generation"]:
                 raise RequestError("speed-cancelled", 409)
+            if args["direction"] == "delay":
+                return {"delay": delay_ms(value.get("delay"))}
             return speed_result(value, args)
 
     def post_data(self):
@@ -1522,8 +1606,15 @@ def cli_args(name):
         delay.add_argument("name")
         delay.add_argument("--recovery", action="store_true", help="Test a managed HTTPS session in blocked Rules mode")
     elif name == "routing":
-        parser.add_argument("mode", choices=("rules", "proxy-only"))
+        parser.add_argument("mode", choices=("rules", "proxy-only"), nargs="?")
         parser.add_argument("egress", nargs="?")
+        parser.add_argument("--chain", nargs="+", metavar="ARG",
+                            help="list, on ENTRY_ID EXIT_ID, or off. Return to single-hop routing with "
+                                 "rules --chain off or proxy-only [EGRESS_ID] --chain off")
+        parser.add_argument("--identity-exit", metavar="ID|follow")
+        for role in CHAIN_ROLES:
+            parser.add_argument("--" + role + "-backup", action="append", metavar="ID|none",
+                                help="Repeat to set ordered reserves after automatic candidates, or none to clear")
     elif name == "recover":
         parser.add_argument("--cached", action="store_true")
     elif name == "on":
@@ -1565,7 +1656,31 @@ def cli_operation(name, parsed):
             return "egress.use", {"id": parsed.group}
         return "nodes.use", {"group": parsed.group, "name": parsed.name}
     if name == "routing":
-        return "proxy.routing", {"mode": parsed.mode} | ({"egress": parsed.egress} if parsed.egress else {})
+        backups = {key: getattr(parsed, key) for key in BACKUP_FIELDS if getattr(parsed, key)}
+        if parsed.chain == ["list"] and not (parsed.mode or parsed.identity_exit or backups):
+            return "chain.list", {}
+        if not (parsed.mode or parsed.chain or parsed.identity_exit or backups):
+            raise RequestError("invalid-request")
+        args = {"mode": parsed.mode} | ({"egress": parsed.egress} if parsed.egress else {})
+        if parsed.chain or parsed.identity_exit or backups or (parsed.mode == "proxy-only" and not parsed.egress):
+            action, *pair = parsed.chain or ["keep"]
+            if (action not in ("on", "off", "keep") or len(pair) != (2 if action == "on" else 0)
+                    or action == "off" and (parsed.identity_exit or backups)):
+                raise RequestError("invalid-request")
+            catalog = sanitized_result("chain.list", broker("chain.list", {}))
+            args.update(mode=parsed.mode or catalog["mode"], binding=catalog["binding"], chain=action)
+            args.update({key: [] if value == ["none"] else value for key, value in backups.items()})
+            if pair:
+                args.update(entry=pair[0], exit=pair[1])
+            if parsed.identity_exit:
+                args.update(identity=parsed.identity_exit)
+            if action == "off":
+                fixed = args.get("egress", catalog.get("single_egress"))
+                if args["mode"] == "proxy-only" and not fixed:
+                    raise RequestError("egress-required", 409)
+                print("Disable chain and restore Firefox Identity to the strict inlet. " +
+                      ("Fixed exit " + fixed if args["mode"] == "proxy-only" else "Rules may allow DIRECT."), file=sys.stderr)
+        return "proxy.routing", args
     if name == "recover":
         return "proxy.recover", {"cached": parsed.cached}
     return f"proxy.{name}", {}
@@ -1595,6 +1710,8 @@ def main():
         result = perform(settings, action, args)
     if action == "egress.list":
         result = result["nodes"]
+    elif action == "chain.list":
+        result = sanitized_result(action, result)
     if result is not None:
         print(json.dumps(result, ensure_ascii=True, indent=2))
     if name == "on" and not parsed.no_ui:

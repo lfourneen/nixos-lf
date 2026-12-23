@@ -18,6 +18,7 @@ type LFDNSTransport struct {
 	// proxy paths fail. A fixed exit has no DIRECT fallback.
 	Validation      []dns.NameServer
 	BootstrapListen string
+	IdentityListen  string
 }
 
 func lfParseDNSTransport(raw *RawConfig, providers map[string]P.RuleProvider) (*LFDNSTransport, error) {
@@ -45,7 +46,8 @@ func lfParseDNSTransport(raw *RawConfig, providers map[string]P.RuleProvider) (*
 	if err != nil {
 		return nil, err
 	}
-	return &LFDNSTransport{DNS: parsed, Validation: validation, BootstrapListen: bootstrap}, nil
+	identity, _ := raw.LFDNSTransport["identity-listen"].(string)
+	return &LFDNSTransport{DNS: parsed, IdentityListen: identity, Validation: validation, BootstrapListen: bootstrap}, nil
 }
 
 func lfParseValidationNameservers(value any) ([]dns.NameServer, error) {
