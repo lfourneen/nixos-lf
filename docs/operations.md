@@ -206,7 +206,7 @@ Restart/reload reinstalls the owned static policy plus the safety mode atomicall
 
 ## Core namespace recovery
 
-The host `Mihomo` interface is a managed `veth`. Check the active [isolation backend](proxy.md#isolation-backend) with `proxy-status --json` and full readiness with `proxy-control status proxy --check`. On MicroVM, `sudo ip -n lf-mihomo-core link` shows the TAPs. The TUN and `auto-redirect` table live inside the exit guest. Only on netns can you inspect them directly with that command and `sudo ip netns exec lf-mihomo-core nft list table inet mihomo`.
+The host `Mihomo` interface is a managed `veth`. Check the [MicroVM deployment](proxy.md#isolation-backend) with `proxy-status --json` and full readiness with `proxy-control status proxy --check`. Use `sudo ip -n lf-mihomo-core link` to inspect the host TAPs. The TUN and `auto-redirect` table live inside the exit guest.
 
 `mihomo-on` restarts the managed core and rebuilds its private namespace when a new runtime is required. The restart preserves source authorization and drops existing core connections. The supervisor repairs missing managed host rules and routes in either address family. A conflicting external entry produces a diagnostic in the journal and keeps the affected proxy policy blocked until the conflict clears. An effective uplink change or resume can also trigger automatic restart and reauthorization. [Core network namespace](network.md#core-network-namespace)
 

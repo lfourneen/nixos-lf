@@ -52,6 +52,10 @@ def failure_stage(detail):
         ('remote path unavailable during an active Rules lease', 'remote-outage'),
         ('no exact-source-port route log', 'mixed-route-log'),
         ('mixed route proof unavailable', 'mixed-route-proof'),
+        ('fake-IP TCP probe failed: timeout', 'tun-request-timeout'),
+        ('fake-IP TCP probe failed: transport', 'tun-request-transport'),
+        ('fake-IP TCP probe failed: unavailable', 'tun-request-unavailable'),
+        ('fake-IP TCP probe failed: response', 'tun-request-response'),
         ('fake-IP TCP probe failed', 'tun-request'),
         ('fake-IP TCP probe for', 'tun-route-log'),
         ('TUN route proof unavailable', 'tun-route-proof'),
@@ -506,10 +510,10 @@ class Probe:
                                     timeout=duration, check=False)
             if result.returncode == 0:
                 return result.stdout
-            self.last_error = (result.stderr or result.stdout or "").strip()[:160]
+            self.last_error = 'timeout' if result.returncode == 28 else 'transport'
             return ""
         except (OSError, subprocess.TimeoutExpired) as error:
-            self.last_error = f"{type(error).__name__}: {error}"[:160]
+            self.last_error = 'timeout' if isinstance(error, subprocess.TimeoutExpired) else 'unavailable'
             return ""
 
     def api(self, path, maximum=1.0, *, body=None, cleanup=False):
@@ -811,8 +815,8 @@ class Probe:
         fields = output.split()
         if len(fields) != 3 or fields[0] not in {"200", "204", "301", "302", "307", "308"} \
                 or not fields[1].isdigit():
-            detail = getattr(self, "last_error", "") or output.strip()[:120] or "empty reply"
-            raise ProbeFailure("obs", f"fake-IP TCP probe failed for {fake_ip}: {detail}")
+            cause = getattr(self, 'last_error', '') or 'response'
+            raise ProbeFailure('obs', f'fake-IP TCP probe failed: {cause}')
         self.timed('domestic_route' if diagnostic else 'tun_route',
                    lambda: self.prove_route(log_path, name, fields[1], fields[2], records,
                           'domestic' if diagnostic else 'TUN',
@@ -862,15 +866,14 @@ class Probe:
         if not self.settings.get('routing_state'):
             return {}
         value = json.loads(Path(self.settings['routing_state']).read_text())
-        if value.get('routing_requested') != self.settings['routing_mode'] \
+        if value.get('isolation_backend') != 'microvm' \
+                or value.get('routing_requested') != self.settings['routing_mode'] \
                 or value.get('routing_phase') not in ('verifying', 'ready') \
                 or value.get('routing_policy_digest') != self.settings['expected']['managed-policy'] \
                 or type(value.get('routing_epoch')) is not int or value['routing_epoch'] < 1 \
                 or value.get('boot_id') != (Path(self.settings['runtime']) / 'boot-id').read_text().strip():
             raise ProbeFailure('config', 'routing policy or transaction differs')
-        keys = ['routing_requested', 'routing_epoch', 'routing_policy_digest']
-        if 'isolation_backend' in value:
-            keys.append('isolation_backend')
+        keys = ['isolation_backend', 'routing_requested', 'routing_epoch', 'routing_policy_digest']
         if (value['routing_requested'] == 'proxy-only' or value.get('chain')) and 'egress_epoch' in value:
             manifest = json.loads((Path(self.settings['effective_directory']) / 'source-manifest.json').read_text())
             if not re.fullmatch('[a-f0-9]{64}', str(value.get('egress_requested'))) \

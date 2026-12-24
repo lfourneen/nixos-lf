@@ -35,7 +35,7 @@ def splice(s, peer, name):
     """Only the VM owns the peer IP. The host still filters the opposite veth."""
     tap(s, name)
     net(s, s['sysctl'], '-qw', f'net.ipv6.conf.{peer}.disable_ipv6=1')
-    net(s, s['ip'], 'addr', 'flush', 'dev', peer)
+    net(s, s['ip'], 'link', 'set', peer, 'mtu', s['mtu'], 'arp', 'off', 'up')
     for src, dst in ((peer, name), (name, peer)):
         net(s, s['tc'], 'qdisc', 'add', 'dev', src, 'clsact')
         net(s, s['tc'], 'filter', 'add', 'dev', src, 'ingress', 'matchall',
@@ -138,7 +138,9 @@ def validated(operation, record):
         return {'table': table}
     if operation == 'listeners':
         rows = record['sockets']
-        if not isinstance(rows, list) or len(rows) > 1024 or not all(
+        if isinstance(rows, list) and len(rows) > 1024:
+            raise Mismatch('too many listener observations')
+        if not isinstance(rows, list) or not all(
                 isinstance(row, dict) and row.get('namespace') is True
                 and row.get('protocol') in ('tcp', 'udp') and type(row.get('port')) is int
                 and type(row.get('uid')) is int and isinstance(row.get('address'), str)

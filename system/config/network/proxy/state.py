@@ -424,6 +424,7 @@ def routing_view(root=Path('/run'), policy=None, boot_id=None):
         value = read(path)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 \
                 or value.get('schema') != 1 or value.get('boot_id') != (boot_id or boot_identity(root)) \
+                or value.get('isolation_backend') != 'microvm' \
                 or value.get('routing_requested') not in ('rules', 'proxy-only') \
                 or value.get('routing_applied') not in ('rules', 'proxy-only', None) \
                 or value.get('routing_phase') not in ('preparing', 'verifying', 'ready', 'failed', 'inactive') \
@@ -437,11 +438,8 @@ def routing_view(root=Path('/run'), policy=None, boot_id=None):
         tunnel = bool(json.loads(managed).get('lf-ip-tunnel'))
     except (OSError, ValueError, AttributeError):
         return result
-    keys = ('routing_requested', 'routing_applied', 'routing_epoch', 'routing_policy_digest', 'routing_phase')
-    if 'isolation_backend' in value:
-        if value['isolation_backend'] not in ('microvm', 'netns'):
-            return result
-        keys += ('isolation_backend',)
+    keys = ('isolation_backend', 'routing_requested', 'routing_applied', 'routing_epoch',
+            'routing_policy_digest', 'routing_phase')
     if 'egress_epoch' in value:
         if (type(value['egress_epoch']) is not int or value['egress_epoch'] < 0
                 or value.get('egress_requested') is not None and not re.fullmatch('[a-f0-9]{64}', str(value['egress_requested']))):
@@ -597,9 +595,8 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
             epoch = None
         lease_active = authorization['authorization_epoch'] == epoch
     if routing and target == 'proxy':
-        lease_active = lease_active and all(authorization.get(key) == routing[key]
-            for key in ('routing_epoch', 'routing_policy_digest'))
-        lease_active = lease_active and authorization.get('isolation_backend') == routing.get('isolation_backend')
+        lease_active = lease_active and routing['routing_consistent'] and all(authorization.get(key) == routing[key]
+            for key in ('isolation_backend', 'routing_epoch', 'routing_policy_digest'))
         if routing.get('chain'):
             lease_active = (lease_active and authorization.get('chain') == routing['chain']
                             and current_entry(authorization.get('entry_stamp')))
@@ -688,9 +685,8 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
     if source.get('boot_id') == boot_id and source.get('provenance') == 'controlled-fetch':
         health_current = health_current and health.get('digest') == source.get('snapshot')
     if routing:
-        health_current = health_current and health.get('isolation_backend') == routing.get('isolation_backend')
         health_current = health_current and routing['routing_consistent'] and all(health.get(key) == routing[key]
-            for key in ('routing_epoch', 'routing_policy_digest'))
+            for key in ('isolation_backend', 'routing_epoch', 'routing_policy_digest'))
         if routing.get('routing_requested') == 'proxy-only' and 'egress_epoch' in routing:
             health_current = health_current and all(health.get(key) == routing[key]
                 for key in ('egress_requested', 'egress_epoch'))

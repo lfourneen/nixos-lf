@@ -421,7 +421,7 @@ def public_status(settings):
         "dns_mode", "dns_validation", "source_recovery_cache",
     )
     public = {}
-    if state.get("isolation_backend") in ("microvm", "netns"):
+    if state.get("isolation_backend") == "microvm":
         public["isolation_backend"] = state["isolation_backend"]
     if public_chain(state.get("chain")):
         public["chain"] = public_chain(state["chain"])
@@ -934,7 +934,13 @@ class Handler(BaseHTTPRequestHandler):
             if not active() or speed_binding(settings) != args["generation"]:
                 raise RequestError("speed-cancelled", 409)
             if args["direction"] == "delay":
-                return {"delay": delay_ms(value.get("delay"))}
+                result = {"delay": delay_ms(value.get("delay"))}
+                if value.get("attempts") == 2:
+                    result["fallback"] = True
+                if not result["delay"] and value.get("reason") in ("timeout", "transport", "tls-certificate",
+                                                                  "policy", "failed"):
+                    result["reason"] = value["reason"]
+                return result
             return speed_result(value, args)
 
     def post_data(self):

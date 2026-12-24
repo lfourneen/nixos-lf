@@ -75,13 +75,13 @@ Source downloads and node-address pinning use the filtered real-address gateway 
 
 Status reports `controlled-fetch`, `legacy-unverified`, or unknown provenance separately from mode, routing, and availability, and shows the latest refresh result, audit categories/counts, and the last automatic approval (unique node count and timestamp). HTTPS certificate checks authenticate the download connection, though publisher content signatures aren't checked because no publisher verifier is configured: automatic checks catch identifiable risks, not who initiated a rotation or whether a publisher is authentic (domain diffs can't tell an operator rotation from a malicious swap). TLS protects authenticated content, while ECH and separate profiles do not hide accounts, destination IPs, or timing—an operator can still log or collude.
 
-For startup and failover diagnostics, check the journal for `mihomo`, `mihomo-entry`, `proxy-mode` and `mihomo-chain-watch`. The MicroVM deployment keeps guest process output out of the host journal. On netns, core logs can include destinations and proxy chains. The WebUI exposes sanitized health and routing summaries.
+For startup and failover diagnostics, check the journal for `mihomo`, `mihomo-entry`, `proxy-mode` and `mihomo-chain-watch`. Guest process output stays out of the host journal. The WebUI exposes sanitized health and routing summaries.
 
 ## Components and identities
 
 | Component | Identity and permissions |
 |---|---|
-| `mihomo.service` | Stages the snapshot in the private network namespace. The core UID gets `CAP_NET_ADMIN` and `CAP_NET_RAW` inside the exit guest or, on netns, inside the host namespace |
+| `mihomo.service` | Stages the snapshot in the private network namespace. The host launcher and VMM run without capabilities. The core UID gets `CAP_NET_ADMIN` and `CAP_NET_RAW` inside the exit guest |
 | `mihomo-validate` | Parses candidate snapshots without network capabilities |
 | Desktop controller forwarder | Runs as the desktop UID and forwards the protected Unix socket |
 | Source broker and fetch worker | The system broker verifies the caller and the constrained worker validates and downloads sources |
@@ -182,21 +182,15 @@ With chaining disabled, `mihomo-off` returns to **A** and remembers the routing 
 
 ### Isolation backend
 
-Managed runtime routing uses KVM MicroVMs by default. The machine needs an x86-64 host with working KVM and TUN. Mode **A** stops both guests. A single hop starts the exit guest with 2 vCPUs and 768 MiB of RAM. A chain adds an entry guest with 1 vCPU and 512 MiB. These are guest allocations. Host processes, probes and caches also consume memory.
+Both Rule routing and Proxy-only use KVM MicroVMs. The machine needs an x86-64 host with working KVM and TUN. Mode **A** stops both guests. A single hop starts the exit guest with 2 vCPUs and 768 MiB of RAM. A chain adds an entry guest with 1 vCPU and 512 MiB. These are guest allocations. Host processes, probes and caches also consume memory.
 
-The host keeps the routing policy, firewall, external health checks and authorization leases. Each guest has its own kernel and network namespace. The exit runs Mihomo, TUN and the local DNSSEC validators. The entry only serves the configured TCP tunnels. Each receives a sealed configuration for its role, with no host directory mount. Only the single-hop exit uses a private 64 MiB cache disk. The netns cache stays separate, so check your group selections after changing deployments. Short-lived candidate and speed probes still run in restricted host namespaces. Both browser paths share the exit guest.
+The host keeps the routing policy, firewall, external health checks and authorization leases. Each guest has its own kernel and network namespace. The exit runs Mihomo, TUN and the local DNSSEC validators. The entry only serves the configured TCP tunnels. Each receives a sealed configuration for its role, with no host directory mount. Only the single-hop exit uses a private 64 MiB cache disk. Short-lived candidate and speed probes still run in restricted host namespaces. Both browser paths share the exit guest.
 
 Chains accept only nodes with protected transports. With AnyTLS, the exit VM establishes a TLS session with the remote exit node. The entry forwards that byte stream. There is no additional encrypted tunnel between the VMs. The entry can observe the remote exit address, traffic volume and timing. The exit guest accepts only replies to established connections from the entry. Host management uses a separate private link. The host and its administrators are trusted and privileged host processes can observe or interrupt transport. Use HTTPS to protect traffic beyond the remote exit. Traffic matching `DIRECT` follows the direct route.
 
-Use `proxy-status --json` (field `isolation_backend`) or **Routes & nodes** to check the deployment. The WebUI and routing commands keep the same single-hop, chain and failover controls. A failed guest cannot trigger a switch to netns. Use `mihomo-off` in **B** or **C** to restore direct mode and the network portal.
+Check `isolation_backend` in `proxy-status --json` or open **Routes & nodes**. A guest failure leaves traffic blocked until the path is healthy again. Use `mihomo-off` in **B** or **C** to restore direct mode and the network portal.
 
-To choose the compatibility deployment, set this single option in the host configuration.
-
-```nix
-my.proxy.isolationBackend = "netns";
-```
-
-Remove the override or choose `"microvm"` to return. In either direction run `mihomo-off`, verify **A**, then run `sudo nixos-rebuild boot --flake .#lfour` from the repository and reboot. Keep a known working generation. Boot starts in **A** with the routing choice reset to `rules`. Reapply the desired route and wait for fresh checks before relying on it.
+Before upgrading, run `mihomo-off` and verify **A**. Keep a known working NixOS generation for rollback. Run `sudo nixos-rebuild boot --flake .#lfour` from the repository and reboot. Boot starts in **A** with the routing choice reset to `rules`. Reapply the desired route and wait for fresh checks.
 
 ### Two subscription hops
 
@@ -229,7 +223,9 @@ Firefox Identity follows the chain unless you pick a separate exit. Both paths u
 
 **Test all latencies** and **Test all speeds** run in sequence on eligible nodes in the list. Filter by name, source, protocol or city first to narrow the test. The confirmation shows the count and, for speed tests, the payload limit. **Cancel test** keeps completed results. You can also test a primary or a reserve beside its selector.
 
-Latency measures an HTTPS session to a configured DoH service. Speed tests contact `speed.cloudflare.com` and transfer up to 1 MiB down and 0.5 MiB up, plus protocol overhead. Results belong to the tested path and clear when the core or subscription changes. Testing leaves the active route in place. Automatic recovery still requires fresh dual-stack and DNS checks.
+Latency measures the time to establish an HTTPS session over the selected path and receive a response from a managed DoH service. If the first target fails and a second is configured, the test retries once over the same path. Each attempt has four seconds. Results marked **Backup DNS target** show only the second attempt. A timeout or certificate error alone cannot identify which hop failed.
+
+Speed tests contact `speed.cloudflare.com` and transfer up to 1 MiB down and 0.5 MiB up, plus protocol overhead. Results belong to the tested path and clear when the core or subscription changes. Testing leaves the active route in place. Automatic recovery still requires fresh dual-stack and DNS checks.
 
 **Find a failing hop.** The top of the panel shows the most recent checks and their time. A failed entry can make downstream checks inconclusive. When the entry responds, the panel distinguishes IPv4, IPv6 and DNS failures on each exit. After a replacement, **Last issue** identifies the affected node when the evidence points to one hop.
 

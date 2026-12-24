@@ -105,7 +105,7 @@ def selection(settings):
     # record still carries the epoch for explicit recovery if an old artifact
     # was garbage collected or the symlink update was interrupted.
     target = policy_key(record)
-    stale = (record.get('isolation_backend') != settings.get('isolation_backend')
+    stale = (record.get('isolation_backend') != 'microvm'
              or not active.is_symlink() or active.readlink() != Path(settings['artifacts'][target])
              or record['routing_policy_digest'] != sha(Path(settings['policies'][target]).read_bytes()))
     return record, stale
@@ -124,10 +124,6 @@ def activate(settings, target):
     temporary.unlink(missing_ok=True)
     temporary.symlink_to(settings['artifacts'][target])
     temporary.replace(state / 'routing-active')
-
-
-def deployment(settings):
-    return {key: settings[key] for key in ('isolation_backend',) if key in settings}
 
 
 def initialize(settings, mode=None):
@@ -154,7 +150,7 @@ def initialize(settings, mode=None):
     activate(settings, 'rules')
     atomic(state / 'routing.json', dict(schema=1, boot_id=(state / 'boot-id').read_text().strip(),
         routing_requested='rules', routing_applied=None, routing_epoch=epoch,
-        **deployment(settings),
+        isolation_backend='microvm',
         routing_policy_digest=sha(Path(settings['policies']['rules']).read_bytes()),
         routing_phase='inactive' if mode == 'direct' else 'verifying',
         egress_requested=None, egress_epoch=egress_epoch))
@@ -254,7 +250,7 @@ def begin(settings, target, egress_id=None, prepared=None):
         if (state / 'intent').read_text().strip() != 'proxy':
             raise ValueError('proxy intent required')
         stage.clear_refresh(state, settings['runtime'], keep_health_pin=True, discard_commit=True)
-        record = dict(current, **deployment(settings), routing_requested=target, routing_epoch=current['routing_epoch'] + 1,
+        record = dict(current, isolation_backend='microvm', routing_requested=target, routing_epoch=current['routing_epoch'] + 1,
             egress_requested=None if stale else egress_id or current['egress_requested'],
             egress_epoch=current['egress_epoch'] + int(stale or target == 'proxy-only'),
             routing_policy_digest=sha(Path(settings['policies'][key]).read_bytes()), routing_phase='preparing')
@@ -323,7 +319,7 @@ def recover(settings):
         record, stale = selection(settings)
         target = policy_key(record)
         if stale:
-            if (record.get('isolation_backend') != settings.get('isolation_backend')
+            if (record.get('isolation_backend') != 'microvm'
                     or record['routing_policy_digest'] != sha(Path(settings['policies'][target]).read_bytes())):
                 raise StalePolicy('routing policy changed; run mihomo-routing rules to recover')
             activate(settings, target)
@@ -344,7 +340,7 @@ def applied(settings):
             or record.get('chain') and not authorization.chain_proof(record, proof)
             or not authorization.full_routing_proof(proof, record['routing_requested'], settings.get('ip_tunnel'))
             or proof.get('boot_id') != record['boot_id']
-            or proof.get('isolation_backend') != record.get('isolation_backend')
+            or proof.get('isolation_backend') != record['isolation_backend']
             or any(proof.get(key) != record[key] for key in ('routing_epoch', 'routing_policy_digest'))
             or record['routing_requested'] == 'proxy-only' and any(proof.get(key) != record.get(key)
                 for key in ('egress_requested', 'egress_epoch'))
@@ -767,9 +763,9 @@ def main():
                     watch = module(settings['chain']['watch'], 'chain_watch')
                     watch.validate_request(settings, sys.modules[__name__], record)
     elif command == 'entry-up':
-        chain_tool(settings).network(settings, binding(settings), True)
+        chain_tool(settings).network(settings, binding(settings), True, module)
     elif command == 'entry-down':
-        chain_tool(settings).network(settings, {}, False)
+        chain_tool(settings).network(settings, {}, False, module)
     elif command == 'chain-cleanup':
         chain_tool(settings).cleanup(settings)
     elif command == 'begin' and len(sys.argv) in (4, 5):

@@ -163,11 +163,15 @@ def node(number, association_override=None):
             if number == 6 and target_port == 18081:
                 # This candidate can reach trace but cannot carry the system exit.
                 return
+            if 3 in EXITS and number == 2 and host == '203.0.113.53' and target_port == 443 and Path('/run/chain-fallback').exists():
+                return
             family = socket.AF_INET if kind == 1 else socket.AF_INET6
             remote = socket.socket(family, socket.SOCK_STREAM)
             remote.settimeout(5)
             remote.bind((EXITS[number][0 if kind == 1 else 1], 0))
-            remote.connect((host, target_port))
+            # The backup fixture reaches the same local authenticated service.
+            backup = 3 in EXITS and host == '203.0.113.53' and target_port == 444
+            remote.connect((host, 443 if backup else target_port))
             if 3 in EXITS:
                 with Path('/run/chain-hops').open('a') as log:
                     print(number, host, target_port, file=log)
@@ -651,8 +655,7 @@ def check():
 
 
 def check_chain():
-    vm = Path('/etc/netsec-microvm').exists()
-    assert status()['isolation_backend'] == ('microvm' if vm else 'netns')
+    assert status()['isolation_backend'] == 'microvm'
     def group(unit):
         parent = 'untrusted.slice' if unit == 'mihomo-entry' else 'system.slice'
         return Path('/sys/fs/cgroup', parent, unit + '.service')
@@ -681,7 +684,7 @@ def check_chain():
     cli = ['setpriv', '--reuid=1000', '--regid=users', '--clear-groups', 'mihomo-routing']
     def catalog():
         return json.loads(run(*cli, '--chain', 'list').stdout)
-    def preview(first, last=None, *, expected=None, reject=None):
+    def preview(first, last=None, *, expected=None, reject=None, attempts=1):
         # Use the root-only worker socket. The web session and generation
         # ticket are checked separately in the desktop tests.
         tools = json.loads(Path('/etc/netsec-egress.json').read_text())
@@ -702,6 +705,7 @@ def check_chain():
             assert result.get('error') == reject, result
             return
         assert result.get('delay') and 0 < result['delay'] <= 4500, (expected, result)
+        assert result['attempts'] == attempts and result['reason'] == 'ok', result
         if expected:
             previous = SPEED_PEERS.read_text().splitlines() if SPEED_PEERS.exists() else []
             for direction, size in (('download', 1 << 20), ('upload', 1 << 19)):
@@ -739,13 +743,12 @@ def check_chain():
         started = time.monotonic()
         run(*desktop, 'mihomo-off')
         assert status()['mode'] == 'direct'
-        if vm:
-            for unit in ('mihomo', 'mihomo-entry'):
-                procs = group(unit) / 'cgroup.procs'
-                assert not procs.exists() or not procs.read_text().strip(), unit
-            devices = json.loads(run('ip', '-n', 'lf-mihomo-core', '-j', 'link').stdout)
-            assert not any(d['ifname'] == 'lf-chain' or
-                           (d['ifname'] == 'lf-data' and 'LOWER_UP' in d['flags']) for d in devices)
+        for unit in ('mihomo', 'mihomo-entry'):
+            procs = group(unit) / 'cgroup.procs'
+            assert not procs.exists() or not procs.read_text().strip(), unit
+        devices = json.loads(run('ip', '-n', 'lf-mihomo-core', '-j', 'link').stdout)
+        assert not any(d['ifname'] == 'lf-chain' or
+                       (d['ifname'] == 'lf-data' and 'LOWER_UP' in d['flags']) for d in devices)
         assert not Path('/run/netns/lf-mihomo-entry').exists()
         assert not Path('/run/mihomo-core/chain').exists()
         assert not Path('/run/proxy-mode/chain-entry').exists()
@@ -818,6 +821,13 @@ chain peer { type filter hook input priority -10; policy accept;
         cancelled.connect('/run/mihomo-chain-measure.sock')
         cancelled.sendall(b'{}\n')
     preview(entry, second, expected=2)
+    fallback = Path('/run/chain-fallback')
+    fallback.touch()
+    try:
+        preview(entry, second, attempts=2)
+        assert '2 203.0.113.53 444' in Path('/run/chain-hops').read_text()
+    finally:
+        fallback.unlink()
     assert not run('systemctl', '--failed', '--no-legend', 'list-units', 'mihomo-chain-measure@*').stdout.strip()
     assert target() == EXITS[1][0] and status()['routing_epoch'] == baseline
     incomplete = Path('/run/chain-incomplete')
@@ -859,9 +869,8 @@ chain peer { type filter hook input priority -10; policy accept;
     entry_pid = run('systemctl', 'show', 'mihomo-entry', '-p', 'MainPID', '--value').stdout.strip()
     assert 'CapEff:\t0000000000000000' in Path(f'/proc/{entry_pid}/status').read_text()
     assert os.stat(f'/proc/{entry_pid}/ns/net').st_ino == os.stat('/run/netns/lf-mihomo-entry').st_ino
-    if vm:
-        assert vmm('mihomo') != vmm('mihomo-entry') == int(entry_pid)
-        assert Path('/var/lib/mihomo-core/microvm.raw').stat().st_mode & 0o777 == 0o600
+    assert vmm('mihomo') != vmm('mihomo-entry') == int(entry_pid)
+    assert Path('/var/lib/mihomo-core/microvm.raw').stat().st_mode & 0o777 == 0o600
     for unit in ('mihomo', 'mihomo-entry', 'mihomo-chain-watch'):
         usage = group(unit) / 'memory.current'
         if usage.exists():
@@ -874,9 +883,8 @@ chain peer { type filter hook input priority -10; policy accept;
                    for expr in item['rule']['expr'] if 'counter' in expr)
     def denied_endpoint(port):
         before = drops()
-        if vm:
-            # Inject the same prohibited SYN on the unnumbered exit veth.
-            run('ip', 'netns', 'exec', 'lf-mihomo-core', sys.executable, '-c', """
+        # Inject a prohibited SYN on the unnumbered exit veth.
+        run('ip', 'netns', 'exec', 'lf-mihomo-core', sys.executable, '-c', """
 import socket, struct, sys
 def checksum(buf):
     n = sum(struct.unpack('!' + str(len(buf)//2) + 'H', buf))
@@ -889,17 +897,7 @@ with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as sock:
     sock.bind(('lf-host', 0))
     sock.send(bytes.fromhex('024c46000001024c460000020800') + ip + tcp)
 """, port)
-            wait(lambda: drops() > before)
-            return
-        run('ip', 'netns', 'exec', 'lf-mihomo-core', sys.executable, '-c', """
-import socket, sys
-with socket.socket() as sock:
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 8228)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'lf-host')
-    sock.settimeout(.6)
-    assert sock.connect_ex(('1.1.1.1', int(sys.argv[1]))) != 0
-""", port)
-        assert drops() > before, port
+        wait(lambda: drops() > before)
     for port in (18080, 18081, 18082):
         denied_endpoint(port)
     assert '1 1.1.1.1 18081' in Path('/run/chain-hops').read_text()
@@ -1011,11 +1009,10 @@ with socket.socket() as sock:
     assert target() == EXITS[2][0]
     assert '4 1.1.1.1 18084' in Path('/run/chain-hops').read_text()
     assert status()['chain_fault']['role'] == 'exit' and status()['chain_fault']['node'] == second
-    if vm:
-        # Freeze both nested VMMs inside this test OS. Off must not require
-        # a guest acknowledgement or a responsive virtual controller.
-        os.kill(vmm('mihomo-entry'), signal.SIGSTOP)
-        os.kill(vmm('mihomo'), signal.SIGSTOP)
+    # Freeze both nested VMMs inside this test OS. Off must not require
+    # a guest acknowledgement or a responsive virtual controller.
+    os.kill(vmm('mihomo-entry'), signal.SIGSTOP)
+    os.kill(vmm('mihomo'), signal.SIGSTOP)
     off()
     Path('/run/chain-split-city').touch()
     change('proxy-only', action='on', entry=backup, exit=items['BackupExit'])

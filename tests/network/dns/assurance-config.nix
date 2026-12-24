@@ -29,6 +29,8 @@ let
       domain-insecure: tun.fixture.example.
       ''}
       ${lib.optionalString config.my.proxy.runtimeRouting ''
+      # Stall one request inside the guest without a management channel.
+      local-zone: "stalled.dns-path.fixture.example." always_deny
       domain-insecure: source.fixture.example.
       domain-insecure: source-node.fixture.example.
       domain-insecure: source-node-updated.fixture.example.
@@ -71,14 +73,13 @@ in
 
   # The fixture trust anchor is local to the test machine. Embed just the
   # DNSKEY record so the isolated guest never needs its Nix store directory.
-  my.proxy.microvmValidators = lib.mkIf config.my.proxy.microvmEnabled
+  my.proxy.microvmValidators = lib.mkIf config.my.proxy.runtimeRouting
     (lib.mapAttrs (role: _: pkgs.runCommand "vm-${role}-validator.conf" { } ''
       grep -v 'trust-anchor-file: ${signed}/trust.key' ${testConfig role} > "$out"
       printf '  trust-anchor: "%s"\n' "$(cut -d';' -f1 ${signed}/trust.key)" >> "$out"
     '') config.my.proxy.coreValidatorConfigs);
 
-  systemd.services = lib.optionalAttrs (!config.my.proxy.microvmEnabled) (lib.genAttrs ([ "mihomo-dns-application" "mihomo-dns-infrastructure" ]
-    ++ lib.optional config.my.proxy.runtimeRouting "mihomo-dns-identity") (name:
+  systemd.services = lib.optionalAttrs (!config.my.proxy.runtimeRouting) (lib.genAttrs [ "mihomo-dns-application" "mihomo-dns-infrastructure" ] (name:
     let role = lib.removePrefix "mihomo-dns-" name;
     in {
       serviceConfig.ExecStart = lib.mkForce "${config.services.unbound.package}/bin/unbound -d -c ${testConfig role}";

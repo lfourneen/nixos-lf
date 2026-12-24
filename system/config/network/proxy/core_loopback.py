@@ -296,6 +296,6 @@ def serve_vm(s):
 if __name__ == '__main__':
     settings = json.loads(Path(sys.argv[1]).read_text())
     if len(sys.argv) == 3 and sys.argv[2] == 'namespace':
-        (serve_vm if settings.get('microvmEnabled') else serve_namespace)(settings)
+        (serve_vm if 'microvmNetworkModule' in settings else serve_namespace)(settings)
     else:
         serve_host(settings)

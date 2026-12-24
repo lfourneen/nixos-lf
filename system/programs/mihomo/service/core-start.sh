@@ -4,7 +4,6 @@ umask 077
 runtime=/run/mihomo-core
 state=/run/proxy-mode
 core_dir="$runtime/core"
-core_sock="$core_dir/mihomo.sock"
 data_dir=/var/lib/mihomo-core
 
 # The coordinator grants a snapshot through its boot-scoped proxy intent. The
@@ -28,14 +27,3 @@ setpriv --reuid=mihomo-core --regid=mihomo-core --clear-groups \
 @python@ @stageTool@ stage @stageSettings@
 LF_CONTROLLER_SNAPSHOT=$(cat "$state/authorized-config")
 export LF_CONTROLLER_SNAPSHOT
-
-if [ -n @microvm@ ]; then
-  exec setpriv --reuid=mihomo-core --regid=mihomo-core --groups=kvm \
-    --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
-    @microvm@ exit
-fi
-
-exec setpriv --reuid=mihomo-core --regid=mihomo-core --clear-groups \
-  --inh-caps=+net_admin,+net_raw --ambient-caps=+net_admin,+net_raw \
-  --bounding-set=-all,+net_admin,+net_raw --no-new-privs \
-  @core@ -d "$runtime/effective" -f "$runtime/effective/mihomo.yaml" -ext-ctl-unix "$core_sock"

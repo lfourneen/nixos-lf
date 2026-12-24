@@ -20,13 +20,22 @@ let
   coreStart = pkgs.writeShellScript "managed-mihomo-start" ''
     export PATH=${lib.makeBinPath [ pkgs.bash pkgs.coreutils pkgs.util-linux ]}:$PATH
     ${builtins.replaceStrings
-      [ "@python@" "@namespacePath@" "@stageTool@" "@stageSettings@" "@core@" "@microvm@" ]
+      [ "@python@" "@namespacePath@" "@stageTool@" "@stageSettings@" ]
       (map lib.escapeShellArg [
         "${pkgs.python3}/bin/python3" p.coreTopology.namespacePath
-        stageTool (toString p.stageSettings) (toString p.coreLauncher)
-        (if p.microvmEnabled then toString p.microvmLauncher else "")
+        stageTool (toString p.stageSettings)
       ])
       (builtins.readFile ./core-start.sh)}
+
+    exec setpriv --reuid=mihomo-core --regid=mihomo-core --no-new-privs \
+      ${if p.runtimeRouting then ''
+        --groups=kvm --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+        ${p.microvmLauncher} exit
+      '' else ''
+        --clear-groups --inh-caps=+net_admin,+net_raw --ambient-caps=+net_admin,+net_raw \
+        --bounding-set=-all,+net_admin,+net_raw \
+        ${p.coreExecutable} -d "$runtime/effective" -f "$runtime/effective/mihomo.yaml" -ext-ctl-unix "$core_dir/mihomo.sock"
+      ''}
   '';
 
 in
@@ -61,10 +70,10 @@ in
       RestartPreventExitStatus = [ 78 ];
       RestartSec = "1s";
       TimeoutStartSec = "35s";
-      DevicePolicy = lib.mkIf p.microvmEnabled "closed";
-      DeviceAllow = lib.mkIf p.microvmEnabled [ "/dev/kvm rw" "/dev/net/tun rw" ];
-      LimitCORE = lib.mkIf p.microvmEnabled 0;
-      MemoryMax = lib.mkIf p.microvmEnabled "1280M";
+      DevicePolicy = lib.mkIf p.runtimeRouting "closed";
+      DeviceAllow = lib.mkIf p.runtimeRouting [ "/dev/kvm rw" "/dev/net/tun rw" ];
+      LimitCORE = lib.mkIf p.runtimeRouting 0;
+      MemoryMax = lib.mkIf p.runtimeRouting "1280M";
       TimeoutStopSec = "10s";
       NetworkNamespacePath = p.coreTopology.namespacePath;
       UMask = "0077";
@@ -95,10 +104,10 @@ in
       # main process drops that entire set before it can open a network socket.
       CapabilityBoundingSet = [
         "CAP_SETUID" "CAP_SETGID" "CAP_SETPCAP" "CAP_CHOWN" "CAP_FOWNER"
-        "CAP_KILL" "CAP_DAC_OVERRIDE" "CAP_NET_ADMIN" "CAP_NET_RAW"
-      ];
+        "CAP_KILL" "CAP_DAC_OVERRIDE"
+      ] ++ lib.optionals (!p.runtimeRouting) [ "CAP_NET_ADMIN" "CAP_NET_RAW" ];
       SystemCallFilter = [
-        "~@aio${lib.optionalString p.microvmEnabled ":EPERM"} @clock @cpu-emulation @debug @keyring @memlock @module @mount @obsolete @pkey @raw-io @reboot ${lib.optionalString (!p.microvmEnabled) "@sandbox"} @swap ${lib.optionalString (!p.microvmEnabled) "@timer"}"
+        "~@aio${lib.optionalString p.runtimeRouting ":EPERM"} @clock @cpu-emulation @debug @keyring @memlock @module @mount @obsolete @pkey @raw-io @reboot ${lib.optionalString (!p.runtimeRouting) "@sandbox"} @swap ${lib.optionalString (!p.runtimeRouting) "@timer"}"
       ];
     };
   };

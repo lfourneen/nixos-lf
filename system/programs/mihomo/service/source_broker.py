@@ -674,7 +674,7 @@ def file_stamp(path):
 
 def prepare_manual(settings, root, lock, identity, revision, *, protect_network=False):
     manual, stage, stage_settings = refresh_context(settings)
-    stage_settings.update(launcher=settings['launcher'], guard_service='mihomo-source-guard.service')
+    stage_settings['guard_service'] = 'mihomo-source-guard.service'
     state = Path(stage_settings['state'])
     network = manual.network_mode(stage_settings, stage)
     mode, intent, _ = network
@@ -886,8 +886,7 @@ def revoke_locked(settings, root, manual, stage, stage_settings, authority, iden
         fcntl.flock(authority, fcntl.LOCK_UN)
         subprocess.run([settings['systemctl'], 'stop', stage_settings['core_unit']], check=True, timeout=45)
         if chain:
-            subprocess.run([settings['systemctl'], 'stop', 'mihomo-entry.service', 'mihomo-entry-network.service',
-                            *([] if settings.get('microvmEnabled') else ['mihomo-dns-identity.service'])],
+            subprocess.run([settings['systemctl'], 'stop', 'mihomo-entry.service', 'mihomo-entry-network.service'],
                            check=True, timeout=30)
             for directory in (state / 'chain-entry', Path(stage_settings['runtime']) / 'chain'):
                 if directory.is_dir() and not directory.is_symlink():

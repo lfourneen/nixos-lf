@@ -10,7 +10,6 @@ let
     broker = ../../../system/programs/mihomo/service/source_broker.py;
     manualRefresh = ../../../system/programs/mihomo/service/source_refresh.py;
     # The fixture drives staging and verification itself.
-    launcher = "${pkgs.coreutils}/bin/false";
     audit = ../../../system/programs/mihomo/service/subscription_audit.py;
     stage = ../../../system/programs/mihomo/service/mihomo-stage.py;
     network = ../../../home/programs/firefox/network.py;

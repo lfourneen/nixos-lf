@@ -510,7 +510,7 @@ let
       };
 
       proxy-routing = pkgs.runCommand "proxy-routing-transactions" {
-        nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.pyyaml ])) ];
+        nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.pyyaml ])) pkgs.iproute2 ];
       } ''
         export PYTHONDONTWRITEBYTECODE=1
         python3 ${./network/proxy/test_routing.py} ${repoSource}
@@ -566,16 +566,6 @@ let
       };
 
       proxy-microvm-vm = import ./network/proxy/control-vm.nix {
-        inherit pkgs;
-        runtime = managedRuntimeFor true;
-        managedSources = true;
-        assurance = true;
-        routing = true;
-        chain = true;
-        microvm = true;
-      };
-
-      proxy-chain-vm = import ./network/proxy/control-vm.nix {
         inherit pkgs;
         runtime = managedRuntimeFor true;
         managedSources = true;
@@ -676,8 +666,12 @@ let
       assert small.users.users.mihomo-core.uid == uid;
       assert small.my.proxy.managedCore == strictRuntime.managedCore;
       assert c.my.proxy.managedCore.src == strictRuntime.managedCore.src;
+      # Static fixtures run the TUN in the namespace. In managed routing
+      # only the guest needs those network capabilities.
       assert small.systemd.services.mihomo.serviceConfig.CapabilityBoundingSet
-        == c.systemd.services.mihomo.serviceConfig.CapabilityBoundingSet;
+        == c.systemd.services.mihomo.serviceConfig.CapabilityBoundingSet ++ [ "CAP_NET_ADMIN" "CAP_NET_RAW" ];
+      assert !(c.systemd.services ? mihomo-dns-application || c.systemd.services ? mihomo-dns-infrastructure);
+      assert c.systemd.services.mihomo-entry.serviceConfig.ExecStart == "${c.my.proxy.microvmLauncher} entry";
       assert c.systemd.services.mihomo.serviceConfig.NetworkNamespacePath == "/run/netns/lf-mihomo-core";
       assert small.systemd.services.mihomo.serviceConfig.NetworkNamespacePath
         == c.systemd.services.mihomo.serviceConfig.NetworkNamespacePath;
@@ -690,10 +684,12 @@ let
         == c.systemd.services.mihomo.serviceConfig.NetworkNamespacePath;
 
       pkgs.runCommand "proxy-control-config" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-        python3 - ${c.my.proxy.listenerSettings} ${toString uid} <<'PY'
+        python3 - ${c.my.proxy.listenerSettings} ${toString uid} ${c.my.proxy.coreNetworkSettings} <<'PY'
         import json
         import sys
         settings = json.load(open(sys.argv[1]))
+        ports = {item['port'] for group in settings['groups'].values() for item in group if item['namespace']}
+        assert ports and set(json.load(open(sys.argv[3]))['coreListenerPorts']) == ports
         for name in ('core', 'core-dns', 'core-mixed'):
             for listener in settings['groups'][name]:
                 if listener['cgroup'] in ('/system.slice/mihomo-dns-application.service', '/system.slice/mihomo-dns-infrastructure.service'):

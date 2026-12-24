@@ -66,8 +66,16 @@ def check():
     pid = service_pid('mihomo.service')
     members = Path('/sys/fs/cgroup/system.slice/mihomo.service/cgroup.procs').read_text().split()
     assert str(pid) in members, members
-    vm = Path('/etc/netsec-microvm').exists()
-    if vm:
+    managed = Path('/etc/netsec-managed.json')
+    routing = managed.is_file() and json.loads(managed.read_text())['routing']
+    if routing:
+        assert json.loads(Path('/run/proxy-mode/routing.json').read_text())['isolation_backend'] == 'microvm'
+        assert not Path('/run/netns/lf-mihomo-entry').exists()
+        ip = ['ip', '-n', 'lf-mihomo-core', '-j']
+        links = json.loads(subprocess.check_output([*ip, 'addr', 'show']))
+        assert {link['ifname'] for link in links if link['addr_info']} == {'lo', 'lf-control'}
+        for family in ('-4', '-6'):
+            assert not json.loads(subprocess.check_output([*ip, family, 'route', 'show', 'default']))
         vmm, = [other for other in members if other != str(pid)]
         assert 'qemu-system-x86_64' in Path(f'/proc/{vmm}/exe').resolve().name
         assert b'microvm,accel=kvm' in Path(f'/proc/{vmm}/cmdline').read_bytes()
@@ -82,7 +90,7 @@ def check():
     status = dict(line.split(':', 1) for line in Path(f'/proc/{pid}/status').read_text().splitlines() if ':' in line)
     assert set(status['Uid'].split()) == {str(core_uid)}, status['Uid']
     for cap in ('CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb'):
-        assert status[cap].strip() == ('0000000000000000' if vm else '0000000000003000'), (cap, status[cap])
+        assert status[cap].strip() == ('0000000000000000' if routing else '0000000000003000'), (cap, status[cap])
     for option in ('+tcp', '+notcp'):
         result = subprocess.check_output(['dig', '+short', '+time=2', '+tries=1', option,
                                           '@127.0.0.1', '-p', '1053', 'tun.fixture.example', 'A'], text=True)

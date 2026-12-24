@@ -172,7 +172,10 @@ async function checkChainList(page, calls, status, pause) {
   assert(measured.every(item => item.action === "speed.measure" && item.direction === "delay"
     && item.entry === ids[0] && item.generation === status.speed_binding && item.binding === ids[0]));
   assert.match(await rows.last().innerText(), /64 ms/);
-  assert.match(await rows.nth(4).innerText(), /未响应|No response/);
+  assert.match(await rows.nth(4).innerText(), /HTTPS 会话超时|HTTPS session timed out/);
+  assert.match(await rows.nth(5).innerText(), /备用 DNS 目标|Backup DNS target/);
+  assert.doesNotMatch(await rows.nth(2).innerText(), /备用 DNS 目标|Backup DNS target/);
+  assert(await list.evaluate(el => el.scrollWidth <= el.clientWidth));
   assert.match(await page.locator("#chain-exit-test").innerText(), /64 ms/);
   await speed.click();
   const transfers = await run();
@@ -541,7 +544,8 @@ async function check(browser, {fixed, language, width}) {
           return route.fulfill({status: 409, json: {ok: false, error: "overlapping-chain-endpoints"}});
         }
         return route.fulfill({json: {ok: true, result: body.direction === "delay"
-          ? {delay: body.exit === chainNodes[4].id ? null : 64}
+          ? (body.exit === chainNodes[4].id ? {delay: null, reason: "timeout", fallback: true}
+            : {delay: 64, fallback: body.exit === chainNodes[5].id})
           : {status: "ok", mbps: 24.25, setup_ms: 43}}}).catch(() => {});
       }
       if (body.action === "nodes.delay-group") {

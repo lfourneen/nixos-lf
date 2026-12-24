@@ -56,7 +56,6 @@ let
     root = p.sourceRoot;
     inherit stageSettings;
     policy = p.activeManagedPolicy;
-    inherit (p) microvmEnabled;
     routing_state = if p.runtimeRouting then "/run/proxy-mode/routing.json" else null;
     insecure_sources = "/run/secrets/insecure_sources";
     python = "${python}/bin/python3";
@@ -64,7 +63,6 @@ let
     broker = ./source_broker.py;
     review = ./source_review.py;
     manual_refresh = ./source_refresh.py;
-    launcher = p.coreLauncher;
     setpriv = "${pkgs.util-linux}/bin/setpriv";
     systemctl = "${pkgs.systemd}/bin/systemctl";
     desktop_uid = config.users.users.${config.my.machine.desktopUser}.uid;
@@ -265,7 +263,7 @@ in
       requires = [ "proxy-mode.service" ];
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = "${refreshCommand} apply ${stageSettings} ${p.coreLauncher} mihomo-source-guard.service /run/mihomo-source-check";
+        ExecStart = "${refreshCommand} apply ${stageSettings} mihomo-source-guard.service /run/mihomo-source-check";
         UMask = "0077";
         RuntimeDirectory = "mihomo-source-check";
         RuntimeDirectoryMode = "0755";

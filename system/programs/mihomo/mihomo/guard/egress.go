@@ -64,6 +64,41 @@ func traceFailure(ctx context.Context, err error) string {
 	}
 }
 
+type HopSession struct {
+	Delay    int64  `json:"delay,omitempty"`
+	Attempts int    `json:"attempts"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// Both the watcher and an explicit preview require a session through the
+// selected adapter. Measure only the successful attempt, never the time
+// spent waiting for a previous resolver to fail.
+func MeasureHopSession(ctx context.Context, leaf C.Proxy, resolvers []string, timeout time.Duration) HopSession {
+	result := HopSession{Reason: "policy"}
+	for _, resolver := range resolvers {
+		check, ok := WithSessionCheck(ctx, resolver)
+		if !ok {
+			continue
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		result.Attempts++
+		attempt, cancel := context.WithTimeout(check, timeout)
+		start := time.Now()
+		_, err := leaf.URLTest(attempt, resolver, nil)
+		if err == nil && attempt.Err() == nil {
+			result.Delay = (time.Since(start) + time.Millisecond - 1).Milliseconds()
+			result.Reason = ""
+			cancel()
+			break
+		}
+		result.Reason = traceFailure(attempt, err)
+		cancel()
+	}
+	return result
+}
+
 // Force the destination family *inside* the approved remote adapter. Never
 // dial the observer from the host, follow redirects or accept caller URLs.
 func traceBody(ctx context.Context, leaf C.Proxy, target netip.Addr) ([]byte, string) {

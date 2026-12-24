@@ -153,7 +153,7 @@ in
             2) defer_observation 'TUN observation' ;;
             *) live_fail 'TUN kernel path is not ready' ;;
           esac
-          ${lib.optionalString (!config.my.proxy.microvmEnabled) ''
+          ${lib.optionalString (!config.my.proxy.runtimeRouting) ''
           ${lib.optionalString config.my.proxy.coreNetns "${pkgs.iproute2}/bin/ip netns exec ${config.my.proxy.coreTopology.namespace} "}$NFT list table inet mihomo >/dev/null || live_fail 'mihomo auto-redirect table missing'
           ''}
           ''}
@@ -222,7 +222,7 @@ in
         direct)
           transparent=ready
           if $IS_MIHOMO_ON; then live_fail 'direct mode while a core is running'; fi
-          ${lib.optionalString config.my.proxy.microvmEnabled ''
+          ${lib.optionalString config.my.proxy.runtimeRouting ''
           # Guest devices vanish with the VMMs. A detached, persistent TAP
           # inside the host namespace is expected even in direct mode.
           for group in system.slice/mihomo.service untrusted.slice/mihomo-entry.service; do
@@ -232,7 +232,7 @@ in
             fi
           done
           ''}
-          ${lib.optionalString (config.my.proxy.tunMode && !config.my.proxy.microvmEnabled) ''
+          ${lib.optionalString (config.my.proxy.tunMode && !config.my.proxy.runtimeRouting) ''
           # With a required TUN, direct mode must have no TUN device: its
           # presence means a desktop profile's tun.enable is overriding my.proxy.tunMode.
           # Retry briefly so a core's own teardown is not judged mid-flight.

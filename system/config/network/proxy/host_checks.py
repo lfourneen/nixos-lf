@@ -33,7 +33,10 @@ def checks(settings):
             else:
                 groups = {b'L': ['core'], b'D': ['core', 'real-dns']}[operation]
                 listeners.check(endpoints, groups, deadline=time.monotonic() + 4)
-        except (tun.TunMismatch, listeners.ListenerMismatch):
+        except listeners.ListenerMismatch as error:
+            print(f'listener mismatch: {error.diagnosis}', file=sys.stderr)
+            return 1
+        except tun.TunMismatch:
             return 1
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
             return 2

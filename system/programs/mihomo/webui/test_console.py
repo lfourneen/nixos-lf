@@ -353,6 +353,14 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual((code, body["result"]), (200, {"delay": 17}))
             self.assertIn("ticket", sent.call_args.args[1])
             self.assertEqual(sent.call_args.args[1]["exit"], EGRESS_B)
+            for value, expected in [
+                (dict(delay=18, attempts=2), dict(delay=18, fallback=True)),
+                (dict(delay=None, attempts=2, reason="timeout"), dict(delay=None, fallback=True, reason="timeout")),
+                (dict(delay=None, attempts=SECRET_URL, reason=SECRET_URL), dict(delay=None)),
+            ]:
+                with patch.object(console, "broker", return_value=value):
+                    code, _, body = self.request("/api/action", request, headers=headers)
+                    self.assertEqual((code, body["result"]), (200, expected))
             with patch.object(console, "broker", return_value=dict(status="ok", bytes=1 << 20, setup_ms=25,
                                                                    elapsed_ms=500, secret=SECRET_URL)):
                 code, _, body = self.request("/api/action", request | dict(direction="download"), headers=headers)

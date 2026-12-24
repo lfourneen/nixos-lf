@@ -3,17 +3,22 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 
 root = Path(sys.argv.pop(1)) if len(sys.argv) > 1 else Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(root / 'system/config/network/proxy/microvm'))
+sys.path.insert(0, str(root / 'system/config/network/proxy'))
 
+import core_network
 import launch
+import listeners
 import network
 import transport
 
@@ -106,6 +111,30 @@ class MicroVMTests(unittest.TestCase):
         self.assertEqual(network.validated('tun', {'ok': True, 'cmd': 'untrusted'}), {})
         with self.assertRaises(ValueError):
             network.validated('write', {'ok': True})
+
+    def test_listener_budget_excludes_ephemeral_udp_but_preserves_duplicates(self):
+        def bind(port=0):
+            sock = self.enterContext(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+            if port:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(('127.0.0.1', port))
+            return sock
+        sockets = [bind() for _ in range(3)]
+        first, second, unrelated = (sock.getsockname()[1] for sock in sockets)
+        sockets[0].setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        bind(first)
+        cfg = dict(ss='ss', coreListenerPorts=[first, second])
+        capture, *_ = core_network.kernel_operations(cfg, listeners, None)
+        rows = network.validated('listeners', capture(time.monotonic() + 2))['sockets']
+        ports = [r['port'] for r in rows if r['protocol'] == 'udp' and r['address'] == '127.0.0.1']
+        self.assertNotIn(unrelated, ports)
+        self.assertCountEqual(ports, [first, first, second])
+        with self.assertRaisesRegex(network.Mismatch, 'too many'):
+            network.validated('listeners', {'sockets': rows[:1] * 1025})
+        item = dict(namespace=True, protocol='udp', address='127.0.0.1', port=first)
+        with self.assertRaises(listeners.ListenerMismatch) as caught:
+            listeners.verify([item], rows)
+        self.assertEqual(caught.exception.diagnosis, 'core duplicate')
 
 
 if __name__ == '__main__':

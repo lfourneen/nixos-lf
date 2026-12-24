@@ -1100,6 +1100,7 @@ html[lang="en"] .route-switch code { display: none; }
   padding-right: .4rem;
 }
 #node-list .data-row.testing { background: var(--button-hover); }
+#route-nodes:has(#chain-browser:not([hidden])) .data-latency { max-width: min(18em, 100%); white-space: normal; }
 .route-editor .hint a { color: inherit; }
 @media (max-width: 620px) {
   .route-switch label { flex-direction: column; gap: .25rem; font-size: .83rem; }

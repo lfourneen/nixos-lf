@@ -628,8 +628,8 @@ def main():
     elif action == 'cancel':
         cancel_automatic(settings)
     elif action == 'apply':
-        launcher, guard_service, check_directory = arguments
-        settings.update(launcher=launcher, guard_service=guard_service, check_directory=check_directory,
+        guard_service, check_directory = arguments
+        settings.update(guard_service=guard_service, check_directory=check_directory,
                         core_gid=grp.getgrnam('mihomo-core').gr_gid)
         apply_queued(settings, stage)
     else:

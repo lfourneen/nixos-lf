@@ -131,15 +131,22 @@ def dns_checks():
     queries = [json.loads(line) for line in Path('/run/netsec-doh.jsonl').read_text().splitlines()]
     assert any(item['name'] == 'unsigned.fixture.example.' and item['client'] != '100.67.0.2'
                for item in queries), queries
-    validator = int(run('systemctl', 'show', '-p', 'MainPID', '--value', 'mihomo-dns-application.service').stdout)
-    os.kill(validator, signal.SIGSTOP)
+    # The managed validator lives in the guest. Its test-only local zone
+    # drops this question, which would otherwise have a valid upstream answer.
+    managed = Path('/etc/netsec-routing.py').is_file()
+    name = 'stalled.dns-path.fixture.example' if managed else 'valid.signed.fixture.example'
+    if not managed:
+        run('systemctl', 'freeze', 'mihomo-dns-application.service')
     try:
-        failed = query('valid.signed.fixture.example', 1053)
-        assert failed.rcode() == dns.rcode.SERVFAIL, failed
+        failed = query(name, 1053)
+        assert failed.rcode() == dns.rcode.SERVFAIL and not failed.answer, failed
+        if managed:
+            assert not observed(name, 'dot') and not observed(name, 'doh')
         assert Path('/run/proxy-mode/intent').read_text().strip() == 'proxy'
         assert 'accept' not in run('nft', 'list', 'chain', 'inet', 'lf_filter', 'dns_plaintext_mode').stdout
     finally:
-        os.kill(validator, signal.SIGCONT)
+        if not managed:
+            run('systemctl', 'thaw', 'mihomo-dns-application.service')
     print('DNSSEC: valid, bogus/CD, signed denial, unsigned, HTTPS and validator outage passed', flush=True)
 
 
@@ -596,8 +603,7 @@ def lease():
     check_policy_loss(('flush', 'chain', 'inet', 'lf_filter', 'lf_lease_output'), environment, False)
     check_policy_loss(('delete', 'table', 'inet', 'lf_filter'), environment, True)
     print('Firewall continuity: fresh and established dual-stack TCP/UDP refused during rule loss', flush=True)
-    pid = int(run('systemctl', 'show', '-p', 'MainPID', '--value', 'proxy-mode.service').stdout)
-    os.kill(pid, signal.SIGSTOP)
+    run('systemctl', 'freeze', 'proxy-mode.service')
     try:
         wait(lambda: json.loads(Path('/run/proxy-mode/authorization.json').read_text())['until'] <
              time.clock_gettime(time.CLOCK_BOOTTIME), timeout=35)
@@ -616,7 +622,7 @@ def lease():
             '-x', 'http://127.0.0.1:33332', '-fsS', '--max-time', '2', 'http://node.fixture.example:8080/', required=False)
         assert refused.returncode != 0
     finally:
-        os.kill(pid, signal.SIGCONT)
+        run('systemctl', 'thaw', 'proxy-mode.service')
     wait(lambda: run('proxy-control', 'status', 'proxy', '--check', required=False).returncode == 0, timeout=45)
     wait(lambda: any(json.loads(Path('/tmp/assurance-client.json').read_text())[key] > after[0][key] for key in after[0]))
     run('systemctl', 'stop', 'assurance-client.service', 'assurance-peer.service')

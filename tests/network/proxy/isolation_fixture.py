@@ -59,8 +59,7 @@ threading.Thread(target=origin.serve_forever, daemon=True).start()
 renderer = dict(forced_domains=['cp.cloudflare.com', 'www.baidu.com'], probe_domains=[], remote_only_catchall=False)
 bs = dict(root='/var/lib/mihomo-source', policy='/run/fixture-policy.json', assets={}, **renderer,
           python=s['python'], worker=s['worker'], setpriv=s['setpriv'], ca=s['tls']+'/ca.pem', stageSettings='/run/stage-settings.json',
-          manual_refresh=s['manualRefresh'], launcher=s['launcher'],
-          desktop_uid=0)
+          manual_refresh=s['manualRefresh'], desktop_uid=0)
 Path('/run/broker-settings.json').write_text(json.dumps(bs))
 source_broker = module('fixture_broker', s['broker'])
 registry = Path('/run/source-definition.json')

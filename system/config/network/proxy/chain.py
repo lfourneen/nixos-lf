@@ -404,12 +404,11 @@ def host_filter(settings, limits, strict, *, blocked=False):
     return sets + result, after if strict else []
 
 
-def network(settings, record, up):
+def network(settings, record, up, module):
     """Only the host service holds CAP_NET_ADMIN. Both links disappear with the namespace."""
     import subprocess
     config = settings['chain']
     core = settings['topology']['namespace']
-    vm = json.loads(Path(config['network']).read_bytes()) if config.get('network') else None
     def ip(*args, **options):
         return subprocess.run([config['ip'], *args], capture_output=True, text=True, timeout=5, **options)
     def checked(*args, **options):
@@ -436,9 +435,8 @@ def network(settings, record, up):
                     checked('-n', NS, 'link', 'delete', 'dev', peer)
             checked('netns', 'delete', NS)
         if Path('/run/netns', core).exists():
-            if vm and ip('-n', core, 'link', 'show', 'dev', 'lf-chain').returncode == 0:
+            if ip('-n', core, 'link', 'show', 'dev', 'lf-chain').returncode == 0:
                 checked('-n', core, 'link', 'delete', 'dev', 'lf-chain')
-            ip('-n', core, 'rule', 'del', 'priority', '98', 'to', ENTRY + '/32', 'lookup', 'main')
             checked('netns', 'exec', core, settings['nft'], 'destroy', 'table', 'inet', 'lf_entry_link')
         owner.unlink()
         return
@@ -447,7 +445,7 @@ def network(settings, record, up):
     limits = boundary(settings, record)
     verify_entry(settings, record)
     if owner.exists():
-        network(settings, record, False)
+        network(settings, record, False, module)
     if (namespace.exists() or ip('-n', core, 'link', 'show', 'dev', LINK).returncode == 0
             or ip('link', 'show', 'dev', WAN).returncode == 0):
         raise ValueError('chain link already in use')
@@ -468,6 +466,12 @@ def network(settings, record, up):
         checked(*side, 'link', 'add', device, 'address', mac, 'type', 'veth', 'peer', 'name', peer,
                 'address', other, 'netns', NS)
         for prefix, dev, remote_mac, local in [(side, device, other, True), (['-n', NS], peer, mac, False)]:
+            if ns and local:
+                # Only the exit guest owns LOCAL and routes to ENTRY.
+                vm = json.loads(Path(config['network']).read_bytes())
+                link = module(vm['microvmNetworkModule'], 'vm_network')
+                link.splice(vm, dev, link.CHAIN)
+                continue
             checked(*prefix, 'link', 'set', dev, 'arp', 'off', 'up')
             for version in ([4] if ns or not settings['ipv6'] else [4, 6]):
                 src, dst = (LOCAL, ENTRY) if ns else (HOST[version], WAN_IP[version])
@@ -479,14 +483,6 @@ def network(settings, record, up):
                 checked(*args, 'neigh', 'replace', dst, 'lladdr', remote_mac, 'nud', 'permanent', 'dev', dev)
                 if not local and not ns:
                     checked(*args, 'route', 'add', 'default', 'via', dst, 'dev', dev)
-    if vm:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('vm_network', vm['microvmNetworkModule'])
-        link = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(link)
-        link.splice(vm, LINK, link.CHAIN)
-    else:
-        checked('-n', core, 'rule', 'add', 'priority', '98', 'to', ENTRY + '/32', 'lookup', 'main')
     ports = ', '.join(map(str, PORTS if record['chain']['identity'] else PORTS[:1]))
     probe = settings['exit_probe']['uid']
     rules = []
@@ -494,17 +490,16 @@ def network(settings, record, up):
         family = 'ip' if version == 4 else 'ip6'
         rules.append(f'oifname "lf-wan" meta skuid {{ {config["uid"]}, {probe} }} {family} daddr {address} tcp dport {port} accept')
     outbound = '\n '.join(rules)
-    ready = (f'meta skuid {config["uid"]} oifname "lo" tcp dport {READY_PORT} accept\n'
-             f'meta skuid {config["uid"]} oifname "lo" tcp sport {READY_PORT} accept') if vm else ''
     script = f'''table inet entry {{
 {TRIAL_SETS}{PREVIEW_SETS}
 chain input {{ type filter hook input priority 0; policy drop;
- {'iifname "lo" accept' if vm else ''}
+ iifname "lo" accept
  iifname "lf-peer" ip saddr {LOCAL} ip daddr {ENTRY} tcp dport {{ {ports} }} accept
  iifname "lf-wan" ct direction reply ct state established accept
 }}
 chain output {{ type filter hook output priority 0; policy drop;
- {ready}
+ meta skuid {config["uid"]} oifname "lo" tcp dport {READY_PORT} accept
+ meta skuid {config["uid"]} oifname "lo" tcp sport {READY_PORT} accept
  oifname "lf-peer" ip saddr {ENTRY} ip daddr {LOCAL} ct direction reply ct state established accept
  {outbound}
  oifname "lf-wan" meta skuid {probe} ip daddr . tcp dport @trial4 accept
@@ -521,11 +516,9 @@ chain forward {{ type filter hook forward priority 0; policy drop; }}
 chain output {{ type filter hook output priority -5; policy accept;
  oifname "lo" meta skuid {probe} ip daddr 127.0.0.1 tcp dport {settings["validator_port"]} accept
  meta skuid {probe} counter drop
- oifname "{LINK}" meta skuid {config["core_uid"]} ip daddr {ENTRY} tcp dport {{ {ports} }} accept
  oifname "{LINK}" counter drop
 }}
 chain input {{ type filter hook input priority -5; policy accept;
- iifname "{LINK}" ct direction reply ct state established accept
  iifname "{LINK}" counter drop
 }}
 chain forward {{ type filter hook forward priority -5; policy accept;
@@ -544,27 +537,22 @@ def verify_entry(settings, record):
 
 def entry_ready(settings, record):
     """Run as the entry UID in its namespace before reporting service startup."""
+    import socket
     import time
     verify_entry(settings, record)
     expected = {f'02FCFF0A:{port:04X}' for port in (PORTS if record['chain']['identity'] else PORTS[:1])}
-    if settings['chain'].get('network'):
-        import socket
-        expected.add(f'0100007F:{READY_PORT:04X}')
-        end = time.monotonic() + 10
-        while time.monotonic() < end:
+    expected.add(f'0100007F:{READY_PORT:04X}')
+    end = time.monotonic() + 10
+    actual = set()
+    while time.monotonic() < end:
+        actual = {row[1] for line in Path('/proc/net/tcp').read_text().splitlines()[1:]
+                  if (row := line.split())[3] == '0A' and int(row[7]) == settings['chain']['uid']}
+        if actual == expected:
             try:
                 with socket.create_connection(('127.0.0.1', READY_PORT), timeout=.3) as client:
                     if client.recv(1) == b'1':
-                        break
+                        return
             except OSError:
                 pass
-            time.sleep(.05)
-        else:
-            raise ValueError('entry guest unavailable')
-    for _ in range(80):
-        listeners = [line.split() for line in Path('/proc/net/tcp').read_text().splitlines()[1:]
-                     if line.split()[3] == '0A']
-        if {row[1] for row in listeners if int(row[7]) == settings['chain']['uid']} == expected:
-            return
         time.sleep(.05)
-    raise ValueError('entry listeners missing')
+    raise ValueError('entry guest unavailable' if actual == expected else 'entry listeners missing')

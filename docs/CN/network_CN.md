@@ -18,7 +18,7 @@
                rules 或固定出口
 ```
 
-Gost 监听在宿主命名空间。宿主回环到核心端口的流量经过私有 `veth` 进入 `lf-mihomo-core` 命名空间。默认的 [MicroVM 部署](proxy_CN.md#隔离后端)再通过 TAP 将这些包转给出口虚拟机。由于本机启用了 `my.proxy.transparentApplications`，Umbriel、Brush、GSettings、Flatpak、Zed、Nix daemon 和 Hermes 都直接走原生路径，不需要配置应用级代理环境变量。
+Gost 监听在宿主命名空间。宿主回环到核心端口的流量经过私有 `veth` 进入 `lf-mihomo-core` 命名空间。[MicroVM 部署](proxy_CN.md#隔离后端)再通过 TAP 将这些包转给出口虚拟机。由于本机启用了 `my.proxy.transparentApplications`，Umbriel、Brush、GSettings、Flatpak、Zed、Nix daemon 和 Hermes 都直接走原生路径，不需要配置应用级代理环境变量。
 
 开启透明代理后，Flatpak 安装服务首次运行时会清掉系统全局覆盖里那些仍与旧声明一致、且有 `nix-flatpak` 归属记录的 Gost 代理变量（手改过或归属不明的键会原样保留，并在服务日志里点名；用户级和按应用区分的覆盖不受影响）。切完代次记得注销重新登录，让会话进程拿到新环境。在 **A** 下原生 socket 直接出站，**C** 下则阻断普通外部流量；如果是采用兼容默认值 `my.proxy.transparentApplications = false` 的系统，客户端仍可指向 `127.0.0.1:33332` 的 Gost HTTP 代理。
 
@@ -38,7 +38,7 @@ DNS 与这条数据面并行工作，走的是 `resolved → dnsmasq → Mihomo 
 
 ## 核心网络命名空间
 
-[core-network.nix](../../system/config/network/proxy/core-network.nix) 建立私有命名空间和 `veth` 链路。宿主接口使用配置的 `tunDev` 名称。同名的 TUN 设备在出口虚拟机内，选择 netns 时位于 `lf-mihomo-core`。MicroVM 部署由宿主核验 TAP 归属和双向转发，再通过独立的私有链路读取客体的监听端口、TUN 和重定向表。无 capability 的 root 观察服务为桌面监听查询、系统监督和严格中继身份核验使用独立的 Unix socket 和有界处理池，宿主和命名空间的 TUN 检查共用两秒时限。
+[core-network.nix](../../system/config/network/proxy/core-network.nix) 建立私有命名空间和 `veth` 链路。宿主接口使用配置的 `tunDev` 名称。同名的 TUN 设备在出口虚拟机内。宿主连接数据 TAP 的一端不配置 IP 地址。MicroVM 部署由宿主核验 TAP 归属和双向转发，再通过独立的私有链路读取客体的监听端口、TUN 和重定向表。无 capability 的 root 观察服务为桌面监听查询、系统监督和严格中继身份核验使用独立的 Unix socket 和有界处理池，宿主和客体的 TUN 检查共用两秒时限。
 
 本机启用了 `my.proxy.residentChecks`。宿主上的 `proxy-host-checks.service` 常驻加载 TUN 和监听检查代码，每次请求都重新读取两侧的状态。它没有 Linux capability，只接受 root 通过私有套接字提交的固定检查。协调器负责放行和撤权。观察器无响应时，现有授权按原期限到期。要恢复每次启动独立检查进程的方式，把该选项设为 `false`（模块默认值）并重建系统。两种方式使用相同的核验和续租规则。
 

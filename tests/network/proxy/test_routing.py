@@ -513,7 +513,7 @@ class ChainTests(unittest.TestCase):
     def test_identity_failure_does_not_change_the_system_lease(self):
         directory = self.root / 'proxy-mode'
         directory.mkdir()
-        selection = dict(self.record, chain=self.plan()['chain'], routing_phase='ready',
+        selection = dict(self.record, chain=self.plan()['chain'], isolation_backend='microvm', routing_phase='ready',
                          routing_applied='rules', routing_requested='rules', routing_consistent=True)
         policy = dict(selection, mode='proxy', policy_version=4, authorization_lease_seconds=60)
         lease = dict(policy, until=150, entry_stamp='service/43', core_stamp='56',
@@ -595,6 +595,30 @@ class SpeedTests(unittest.TestCase):
         self.assertEqual(self.client.recv(64), b'{"delay": 23}\n')
         self.client.close()
         routing.measurement_reply(self.peer.fileno(), {'error': 'controller-denied'})
+
+    def test_chain_delay_only_reports_bounded_attempts_and_fixed_categories(self):
+        with patch('builtins.print') as journal:
+            for report, expected in [
+                (dict(delay=42, attempts=2), dict(delay=42, attempts=2, reason='ok')),
+                (dict(attempts=1, reason='tls-certificate'), dict(delay=None, attempts=1, reason='tls-certificate')),
+                (dict(attempts=2, reason='timeout'), dict(delay=None, attempts=2, reason='timeout')),
+                (dict(delay=True, attempts=999, reason='private'), dict(delay=None, attempts=0, reason='failed')),
+            ]:
+                self.assertEqual(probe.delay_report(dict(report, peer='private'), True), expected)
+            self.assertNotIn('private', str(journal.call_args_list))
+            self.assertIn('path=pair attempts=2 result=timeout', str(journal.call_args_list))
+
+    def test_entry_preview_only_tries_distinct_configured_dns_targets(self):
+        self.cfg['policies']['chain-proxy-only'] = 'policy'
+        self.cfg['chain'] = dict(resolvers=['a', 'a', 'b', 'c'], nsenter='nsenter')
+        self.route.read.return_value = {'lf-private-targets': {}}
+        with patch.object(probe, 'fixed_speed') as transfer:
+            probe.measure_path(self.cfg, self.route, chain, True, {'name': 'x'}, None, 'delay', lambda: True)
+            command, _, payload, _ = transfer.call_args.args
+            self.assertIn('--net=/run/netns/' + chain.NS, command)
+            self.assertEqual(payload['resolvers'], ['a', 'b'])
+            self.assertEqual(payload['nodes'], [{'name': 'lf-entry'}])
+            self.assertNotIn('streams', payload)
 
     def test_chain_speed_broker_only_forwards_one_paired_path_and_observes_disconnect(self):
         settings = {'routing': 'tool'}
@@ -931,11 +955,11 @@ class RoutingTests(unittest.TestCase):
     def test_partial_cross_epoch_and_cross_digest_proofs_cannot_apply_routing(self):
         record = routing.binding(self.settings)
         (self.state / 'config-digest').write_text('snapshot')
-        proof = dict(ok=True, boot_id='fixture-boot', digest='snapshot',
+        proof = dict(ok=True, boot_id='fixture-boot', digest='snapshot', isolation_backend='microvm',
                      routing_epoch=record['routing_epoch'], routing_policy_digest=record['routing_policy_digest'],
                      scope={'requests': ['mixed-tcp', 'fake-ip-tcp']},
                      **dict.fromkeys(('data_plane_ok', 'route_ok', 'dns_ok', 'tun_ok', 'config_ok', 'listener_ok'), True))
-        for change in (dict(ok=False, data_plane_ok=True), dict(routing_epoch=0), dict(isolation_backend='microvm'),
+        for change in (dict(ok=False, data_plane_ok=True), dict(routing_epoch=0), dict(isolation_backend='netns'),
                        dict(routing_policy_digest='b' * 64), dict(digest='another'), dict(boot_id='old'),
                        dict(scope={'requests': []}), dict(tun_ok=False), dict(dns_ok=False)):
             routing.atomic(self.state / 'health.json', proof | change)
@@ -1006,20 +1030,22 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(routing.binding(self.settings), dict(record, routing_phase='verifying'))
         self.assertEqual(authority.read_text(), 'validated')
 
-    def test_deployment_change_invalidates_the_old_authority_until_rebound_in_a(self):
-        previous = routing.binding(self.settings)
-        for backend in ('microvm', 'netns'):
-            self.settings['isolation_backend'] = backend
+    def test_legacy_authority_requires_a_fresh_microvm_epoch_in_a(self):
+        for backend in ('netns', None):
+            previous = routing.binding(self.settings)
+            legacy = dict(previous, isolation_backend=backend)
+            if backend is None:
+                del legacy['isolation_backend']
+            routing.atomic(self.state / 'routing.json', legacy)
             with self.assertRaises(routing.StalePolicy):
                 routing.binding(self.settings)
             with self.assertRaises(routing.StalePolicy):
                 routing.recover(self.settings)
             routing.initialize(self.settings, 'direct')
             record = routing.binding(self.settings)
-            self.assertEqual(record['isolation_backend'], backend)
+            self.assertEqual(record['isolation_backend'], 'microvm')
             self.assertEqual(record['routing_phase'], 'inactive')
             self.assertGreater(record['routing_epoch'], previous['routing_epoch'])
-            previous = record
 
     def test_recovery_never_adopts_a_changed_policy(self):
         record = dict(routing.binding(self.settings), routing_phase='failed')

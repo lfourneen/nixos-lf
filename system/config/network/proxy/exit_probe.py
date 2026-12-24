@@ -11,6 +11,7 @@ import re
 import select
 import socket
 import subprocess
+import sys
 import time
 from urllib.parse import quote, urlencode
 
@@ -109,7 +110,26 @@ def chain_measurement(settings, request, peer, routing):
                 cleanup.callback(apply, settings, FLUSH)
         # Do not hold any transition lock while waiting on the network.
         result = measure_path(settings, routing, chain, linked, entry, exit_node, request['direction'], active)
-        return result if active() else {'error': 'controller-denied'}
+        if not active():
+            return {'error': 'controller-denied'}
+        if request['direction'] == 'delay' and 'error' not in result:
+            return delay_report(result, bool(exit_node))
+        return result
+
+
+def delay_report(result, paired):
+    # Never forward raw adapter errors, peer addresses or URLs.
+    attempts = result.get('attempts')
+    attempts = attempts if type(attempts) is int and attempts in (1, 2) else 0
+    delay = result.get('delay')
+    if type(delay) is not int or not 0 < delay <= 60000 or not attempts:
+        delay = None
+    reason = 'ok' if delay else result.get('reason', result.get('status'))
+    if reason not in ('timeout', 'transport', 'tls-certificate', 'policy') and not delay:
+        reason = 'failed'
+    path = 'pair' if paired else 'entry'
+    print(f'chain delay path={path} attempts={attempts} result={reason}', file=sys.stderr)
+    return dict(delay=delay, attempts=attempts, reason=reason)
 
 
 def measure_path(settings, routing, chain, linked, entry, exit_node, direction, active):
@@ -125,7 +145,7 @@ def measure_path(settings, routing, chain, linked, entry, exit_node, direction, 
 
     payload = dict(hop=True, policy=policy, direction=direction)
     if direction == 'delay':
-        payload['resolvers'] = cfg['resolvers'][:1]
+        payload['resolvers'] = list(dict.fromkeys(cfg['resolvers']))[:2]
     else:
         # The host gateway is strict-mode only. Both policies have the
         # managed validator in the core namespace, independent of the draft.
@@ -144,14 +164,21 @@ def measure_path(settings, routing, chain, linked, entry, exit_node, direction, 
     # Even before activation, the second adapter has no physical interface.
     inner = (inside(settings['topology']['namespace']) if linked else
              [cfg['unshare'], '--net', *credentials, *command])
-    outside, inside_fd = socket.socketpair()
-    with outside, inside_fd:
-        first.update(target=chain.endpoint(exit_node), streams=[outside.fileno()])
+    # One single-use channel per possible TLS session. Only a consumed
+    # channel dials the pinned exit, including on a fallback attempt.
+    with ExitStack() as stack:
+        outside, inside_fds = [], []
+        for _ in range(len(payload['resolvers']) if direction == 'delay' else 1):
+            left, right = socket.socketpair()
+            outside.append(stack.enter_context(left))
+            inside_fds.append(stack.enter_context(right).fileno())
+        first.update(target=chain.endpoint(exit_node), streams=[item.fileno() for item in outside])
         with speed_child(outer, options, first, output=subprocess.DEVNULL) as (relay, data):
-            outside.close()
+            for item in outside:
+                item.close()
             relay.stdin.write(data)
             relay.stdin.close()
-            second = dict(payload, nodes=[chain.leaf(exit_node, 'lf-chain-observer')], streams=[inside_fd.fileno()])
+            second = dict(payload, nodes=[chain.leaf(exit_node, 'lf-chain-observer')], streams=inside_fds)
             return fixed_speed(inner, base, second, active)
 
 

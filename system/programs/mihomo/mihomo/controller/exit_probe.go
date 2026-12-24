@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -100,7 +101,11 @@ func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []s
 	case "download", "upload":
 		budget, count = 20*time.Second, 1
 	case "delay":
-		count = 1
+		if len(resolvers) < 1 || len(resolvers) > 2 {
+			return fmt.Errorf("invalid managed delay targets")
+		}
+		count = len(resolvers)
+		budget *= time.Duration(count)
 	case "":
 	default:
 		return fmt.Errorf("invalid measurement")
@@ -132,19 +137,7 @@ func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []s
 	}
 	if target == "" {
 		if direction == "delay" {
-			if len(resolvers) != 1 {
-				return fmt.Errorf("expected one managed delay target")
-			}
-			check, ok := lfguard.WithSessionCheck(ctx, resolvers[0])
-			if !ok {
-				return fmt.Errorf("invalid managed delay target")
-			}
-			start := time.Now()
-			if _, err := proxy.URLTest(check, resolvers[0], nil); err != nil {
-				return json.NewEncoder(os.Stdout).Encode(map[string]any{"delay": nil})
-			}
-			elapsed := (time.Since(start) + time.Millisecond - 1).Milliseconds()
-			return json.NewEncoder(os.Stdout).Encode(map[string]int64{"delay": elapsed})
+			return json.NewEncoder(os.Stdout).Encode(lfguard.MeasureHopSession(ctx, proxy, resolvers, 4*time.Second))
 		}
 		if direction != "" {
 			ip, err := netip.ParseAddr(peer)
@@ -157,21 +150,10 @@ func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []s
 		// A responding trace site alone cannot prove that the new chain
 		// can establish a TLS session to a managed DNS upstream.
 		if len(fds) > 0 && result.Sample != nil {
-			result.DNS = "unavailable"
-			for _, resolver := range resolvers {
-				check, ok := lfguard.WithSessionCheck(ctx, resolver)
-				if !ok {
-					continue
-				}
-				attempt, stop := context.WithTimeout(check, 1200*time.Millisecond)
-				_, err := proxy.URLTest(attempt, resolver, nil)
-				stop()
-				if err == nil {
-					result.DNS = "ok"
-					break
-				}
-			}
-			if result.DNS != "ok" {
+			if lfguard.MeasureHopSession(ctx, proxy, resolvers, 1200*time.Millisecond).Delay > 0 {
+				result.DNS = "ok"
+			} else {
+				result.DNS = "unavailable"
 				result.Sample = nil
 			}
 		}
@@ -187,18 +169,23 @@ func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []s
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			remote, err := proxy.DialContext(ctx, &C.Metadata{NetWork: C.TCP, Type: C.INNER,
-				DstIP: dst.Addr(), DstPort: dst.Port(), LFRuleDNS: true, LFDelay: true})
-			if err != nil {
-				local.Close()
-				return
-			}
-			defer remote.Close()
 			defer local.Close()
 			deadline, _ := ctx.Deadline()
 			local.SetDeadline(deadline)
+			// All approved TCP adapters speak first. Unused observation and
+			// fallback streams must never open a connection via the entry.
+			reader := bufio.NewReader(local)
+			if _, err := reader.Peek(1); err != nil {
+				return
+			}
+			remote, err := proxy.DialContext(ctx, &C.Metadata{NetWork: C.TCP, Type: C.INNER,
+				DstIP: dst.Addr(), DstPort: dst.Port(), LFRuleDNS: true, LFDelay: true})
+			if err != nil {
+				return
+			}
+			defer remote.Close()
 			remote.SetDeadline(deadline)
-			go func() { io.Copy(remote, local); remote.Close() }()
+			go func() { io.Copy(remote, reader); remote.Close() }()
 			io.Copy(local, remote)
 		}()
 	}

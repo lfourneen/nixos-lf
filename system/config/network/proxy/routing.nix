@@ -93,7 +93,6 @@ let
     runtime = "/run/mihomo-core";
     inherit policies artifacts;
     enabled = p.runtimeRouting;
-    isolation_backend = p.isolationBackend;
     stage_settings = config.my.proxy.stageSettings;
     source_settings = p.sourceSettings;
     stage_tool = ../../../programs/mihomo/service/mihomo-stage.py;
@@ -108,7 +107,7 @@ let
     exit_probe_connmark = p.firewallMarks.exitProbeConnmark;
     chain = {
       tool = ./chain.py;
-      network = if p.microvmEnabled then p.coreNetworkSettings else null;
+      network = p.coreNetworkSettings;
       watch = ./chain_watch.py;
       city_db = pkgs.dbip-city-lite.mmdb;
       resolvers = p.proxyOnlyDnsUpstreams;
@@ -116,7 +115,6 @@ let
       unshare = "${pkgs.util-linux}/bin/unshare";
       runtime = "/run/proxy-mode/chain-entry";
       uid = m.uids.mihomoEntry;
-      core_uid = m.uids.mihomoCore;
       mark = m.mihomoMark;
       ip = "${pkgs.iproute2}/bin/ip";
     };
@@ -258,22 +256,18 @@ in
       after = [ "mihomo-entry-network.service" ];
       bindsTo = [ "mihomo-entry-network.service" ];
       before = [ "mihomo.service" ];
-      environment.SKIP_SYSTEM_IPV6_CHECK = "1";
       serviceConfig = {
         Type = "exec";
         NetworkNamespacePath = "/run/netns/lf-mihomo-entry";
         User = "mihomo-entry";
         Slice = "untrusted.slice";
         Group = "mihomo-entry";
-        RuntimeDirectory = "mihomo-entry-cache";
-        RuntimeDirectoryMode = "0700";
         UMask = "0077";
-        SupplementaryGroups = lib.optional p.microvmEnabled "kvm";
-        DevicePolicy = lib.mkIf p.microvmEnabled "closed";
-        DeviceAllow = lib.mkIf p.microvmEnabled [ "/dev/kvm rw" ];
+        SupplementaryGroups = [ "kvm" ];
+        DevicePolicy = "closed";
+        DeviceAllow = [ "/dev/kvm rw" ];
         LimitCORE = 0;
-        ExecStart = if p.microvmEnabled then "${p.microvmLauncher} entry"
-          else "${lib.getExe p.managedCore} -d /run/mihomo-entry-cache -f /run/proxy-mode/chain-entry/mihomo.yaml";
+        ExecStart = "${p.microvmLauncher} entry";
         ExecStartPost = "${command} entry-ready";
         TimeoutStartSec = "12s";
         TimeoutStopSec = "5s";
@@ -285,13 +279,12 @@ in
         ProtectHome = true;
         ProtectProc = "invisible";
         PrivateTmp = true;
-        PrivateDevices = !p.microvmEnabled;
         ProtectKernelTunables = true;
         ProtectKernelModules = true;
         ProtectControlGroups = true;
         RestrictNamespaces = true;
         RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
-        MemoryMax = if p.microvmEnabled then "768M" else "256M";
+        MemoryMax = "768M";
         TasksMax = 64;
       };
     };

@@ -12,7 +12,7 @@ let
 
   infrastructure = [
     "mihomo-core-localhost" "mihomo-core-loopback" "mihomo-dns-application"
-    "mihomo-dns-infrastructure" "mihomo-dns-identity" "mihomo-source-recovery-dns" "mihomo-strict" "dhcpcd" "gost-relay"
+    "mihomo-dns-infrastructure" "mihomo-source-recovery-dns" "mihomo-strict" "dhcpcd" "gost-relay"
     "proxy-real-dns" "mihomo-real-dns"
     "socket-guest-dns" "dns-private-split" "unbound" "unbound-infrastructure" "nscd" "wpa_supplicant" "clamav-freshclam"
   ];

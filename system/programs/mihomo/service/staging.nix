@@ -54,11 +54,6 @@ in
       internal = true;
     };
 
-    coreLauncher = lib.mkOption {
-      type = lib.types.path;
-      internal = true;
-    };
-
     coreUnit = lib.mkOption {
       type = lib.types.str;
       default = "mihomo.service";
@@ -87,7 +82,6 @@ in
 
     my.proxy = {
       inherit stageSettings;
-      coreLauncher = lib.getExe config.my.proxy.managedCore;
       desktopIdentity = {
         name = desktopUser;
         uid = desktopUid;

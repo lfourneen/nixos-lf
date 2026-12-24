@@ -70,6 +70,6 @@ pkgs.runCommand "proxy-profile-tests" {
   python3 ${./test_profile.py} ${manifest} ${../../../system/programs/mihomo/service/source_worker.py} "$TMPDIR"
   ln -s ${pkgs.v2ray-domain-list-community}/share/v2ray/geosite.dat "$TMPDIR/GeoSite.dat"
   ln -s ${pkgs.v2ray-geoip}/share/v2ray/geoip.dat "$TMPDIR/GeoIP.dat"
-  LF_MANAGED_PROXY_POLICY="$TMPDIR/policy.json" ${config.my.proxy.coreLauncher} -t -d "$TMPDIR" -f "$TMPDIR/profile.yaml"
+  LF_MANAGED_PROXY_POLICY="$TMPDIR/policy.json" ${lib.getExe config.my.proxy.managedCore} -t -d "$TMPDIR" -f "$TMPDIR/profile.yaml"
   touch "$out"
 ''

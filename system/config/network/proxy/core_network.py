@@ -184,7 +184,8 @@ def uplink_peers(uid, deadline):
 def kernel_operations(settings, listeners, tun):
 
     def listener_snapshot(deadline):
-        sockets = listeners.snapshot(settings['ss'], {'tcp', 'udp'}, deadline=deadline)
+        sockets = listeners.snapshot(settings['ss'], {'tcp', 'udp'},
+                                     ports=settings['coreListenerPorts'], deadline=deadline)
         return {'sockets': [dict(item, namespace=True) for item in sockets]}
 
     def tun_snapshot(deadline):
@@ -220,7 +221,7 @@ def kernel_operations(settings, listeners, tun):
 
 def observe(settings):
     listeners, tun = module('listeners', settings), module('tun', settings)
-    if settings.get('microvmEnabled'):
+    if 'microvmNetworkModule' in settings:
         remote = module('microvmNetwork', settings)
         def relay(operation):
             def invoke(deadline):
@@ -540,26 +541,26 @@ def setup(s, policy):
     run(s, 'ip', 'link', 'add', device, 'address', s['hostMac'], 'type', 'veth',
         'peer', 'name', s['peer'], 'address', s['coreMac'])
     run(s, 'ip', 'link', 'set', s['peer'], 'netns', namespace)
-    for n, dev, four, six in [(None, device, s['host4'], s['host6']),
-                             (namespace, s['peer'], s['core4'], s['core6'])]:
-        prefix = ['-n', n] if n else []
-        run(s, 'ip', *prefix, 'addr', 'add', four + '/30', 'dev', dev)
-        if s['ipv6']:
-            run(s, 'ip', *prefix, '-6', 'addr', 'add', six + '/64', 'dev', dev, 'nodad')
-        run(s, 'ip', *prefix, 'link', 'set', dev, 'mtu', s['mtu'], 'up')
-    host_mac = json.loads(run(s, 'ip', '-j', 'link', 'show', device).stdout)[0]['address']
-    core_mac = json.loads(run(s, 'ip', '-n', namespace, '-j', 'link', 'show', s['peer']).stdout)[0]['address']
-    for n, dev, four, six, mac in [(None, device, s['core4'], s['core6'], core_mac),
-                                  (namespace, s['peer'], s['host4'], s['host6'], host_mac)]:
-        prefix = ['-n', n] if n else []
-        # Toggling NOARP flushes the neighbour table. Pin entries afterwards.
-        run(s, 'ip', *prefix, 'link', 'set', dev, 'arp', 'off')
-        for family, address in [(4, four)] + ([(6, six)] if s['ipv6'] else []):
-            run(s, 'ip', *prefix, f'-{family}', 'neigh', 'replace', address, 'lladdr', mac,
-                'nud', 'permanent', 'dev', dev)
+    # The VM owns its addresses, neighbours and routes. Its veth end is
+    # unnumbered from creation and carries only frames redirected to the TAP.
+    def configure(prefix, dev, local, remote):
+        run(s, 'ip', *prefix, 'link', 'set', dev, 'mtu', s['mtu'], 'arp', 'off', 'up')
+        for family, mask in [('4', '/30')] + ([('6', '/64')] if s['ipv6'] else []):
+            run(s, 'ip', *prefix, '-' + family, 'addr', 'add', s[local + family] + mask, 'dev', dev,
+                *(['nodad'] if family == '6' else []))
+            run(s, 'ip', *prefix, '-' + family, 'neigh', 'replace', s[remote + family],
+                'lladdr', s[remote + 'Mac'], 'nud', 'permanent', 'dev', dev)
+
+    configure([], device, 'host', 'core')
     # Only the fixed veth accepts loopback DNAT; no physical interface changes.
     run(s, 'sysctl', '-w', f'net.ipv4.conf.{device}.route_localnet=1',
         f'net.ipv4.conf.{device}.rp_filter=0', f'net.ipv6.conf.{device}.accept_ra=0')
+    run(s, 'ip', '-n', namespace, 'link', 'set', 'lo', 'up')
+    if 'microvmNetworkModule' in s:
+        module('microvmNetwork', s).setup(s)
+        routes(s, False)
+        return
+    configure(['-n', namespace], s['peer'], 'core', 'host')
     run(s, 'ip', 'netns', 'exec', namespace, s['sysctl'], '-w',
         f'net.ipv4.conf.{s["peer"]}.route_localnet=1', 'net.ipv4.ip_forward=1',
         'net.ipv4.ip_unprivileged_port_start=0',
@@ -569,13 +570,8 @@ def setup(s, policy):
         'net.ipv4.conf.all.src_valid_mark=0', 'net.ipv4.conf.default.src_valid_mark=0',
         f'net.ipv4.conf.{s["peer"]}.src_valid_mark=0',
         'net.ipv6.conf.all.forwarding=1')
-    run(s, 'ip', '-n', namespace, 'link', 'set', 'lo', 'up')
     for family, gateway in [(4, s['host4'])] + ([(6, s['host6'])] if s['ipv6'] else []):
         run(s, 'ip', '-n', namespace, f'-{family}', 'route', 'add', 'default', 'via', gateway)
-    if s.get('microvmEnabled'):
-        module('microvmNetwork', s).setup(s)
-        routes(s, False)
-        return
     run(s, 'ip', 'netns', 'exec', namespace, s['nft'], '-f', policy)
     if s['guests']:
         run(s, 'ip', '-n', namespace, 'rule', 'add', 'pref', '100', 'fwmark', '0x233', 'lookup', '100')

@@ -18,15 +18,28 @@ OBSERVATION_ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.Subpr
 class ListenerMismatch(ValueError):
     """An observed socket failed the expected endpoint or owner check."""
 
+    # Only this local classification is suitable for the host journal.
+    def __init__(self, message='', diagnosis='core observation'):
+        super().__init__(message)
+        self.diagnosis = diagnosis
 
-def snapshot(ss, protocols, run=subprocess.run, *, family=None, deadline=None):
+
+def snapshot(ss, protocols, run=subprocess.run, *, family=None, ports=None, deadline=None):
+    # ss -lu includes unconnected ephemeral UDP sockets. Filter at the kernel
+    # before the bounded VM snapshot, keeping every owner and bind address on
+    # the supervised ports. The independent posture audit requests all ports.
+    filters = []
+    if ports is not None:
+        if not ports or any(type(port) is not int or not 0 < port <= 65535 for port in ports):
+            raise ValueError('invalid listener ports')
+        filters = ['( ' + ' or '.join(f'sport = :{port}' for port in sorted(ports)) + ' )']
     sockets = []
     for protocol in sorted(protocols):
         timeout = 2 if deadline is None else deadline - time.monotonic()
         if timeout <= 0:
             raise TimeoutError('listener observation deadline exhausted')
         result = run([ss, *([f'-{family}'] if family else []),
-                      '-H', '-lne' + ('t' if protocol == 'tcp' else 'u')],
+                      '-H', '-lne' + ('t' if protocol == 'tcp' else 'u'), *filters],
                      text=True, capture_output=True, timeout=timeout, check=True)
         for line in result.stdout.splitlines():
             fields = line.split()
@@ -66,15 +79,19 @@ def verify(expected, sockets):
         extra = any(s.get('namespace', False) == item.get('namespace', False)
                     and s['protocol'] == item['protocol'] and s['port'] == item['port']
                     and s['address'] not in allowed for s in sockets)
-        if extra or len(found) != 1:
-            raise ListenerMismatch(f"{item['protocol']} {item['address']}:{item['port']}: missing or duplicate listener")
-        sock = found[0]
         endpoint = f"{item['protocol']} {item['address']}:{item['port']}"
+        scope = 'core' if item.get('namespace') else 'host'
+        if extra or len(found) != 1:
+            cause = 'unexpected-address' if extra else 'duplicate' if found else 'missing'
+            raise ListenerMismatch(f"{endpoint}: missing or duplicate listener", f'{scope} {cause}')
+        sock = found[0]
         if not sock['extended']:
             incomplete = f"{endpoint}: incomplete listener identity observation"
             continue
-        if sock['uid'] not in item['uids'] or (sock['cgroup'] is not None and sock['cgroup'] != item['cgroup']):
-            raise ListenerMismatch(f"{endpoint}: listener identity mismatch")
+        uid_ok = sock['uid'] in item['uids']
+        if not uid_ok or (sock['cgroup'] is not None and sock['cgroup'] != item['cgroup']):
+            cause = 'cgroup' if uid_ok else 'uid'
+            raise ListenerMismatch(f"{endpoint}: listener identity mismatch", f'{scope} {cause}')
         if sock['cgroup'] is None:
             incomplete = f"{endpoint}: missing listener cgroup observation"
     if incomplete is not None:
@@ -96,7 +113,10 @@ def namespace_snapshot(settings, deadline=None):
     try:
         sockets = observer.request(settings[endpoint], 'listeners', **limits)['sockets']
     except observer.ObservationMismatch as error:
-        raise ListenerMismatch(str(error)) from error
+        diagnosis = {'too many listener observations': 'core count-limit',
+                     'invalid listener observation': 'core malformed',
+                     'guest kernel check failed': 'core kernel-check'}.get(str(error), 'core observation')
+        raise ListenerMismatch(str(error), diagnosis) from error
     if not isinstance(sockets, list) or not all(isinstance(item, dict) for item in sockets):
         raise ValueError('invalid namespace listener observation')
     return sockets
@@ -109,7 +129,8 @@ def check(settings, groups, *, deadline=None):
     host_error = None
     if host:
         try:
-            verify(host, snapshot(settings['ss'], {entry['protocol'] for entry in host}, deadline=deadline))
+            verify(host, snapshot(settings['ss'], {entry['protocol'] for entry in host},
+                                  ports={entry['port'] for entry in host}, deadline=deadline))
         except ListenerMismatch:
             raise
         except OBSERVATION_ERRORS as error:

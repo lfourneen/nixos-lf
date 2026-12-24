@@ -182,7 +182,13 @@ const english = {
   "测试完成，{done}/{count} 个节点成功。": "Finished testing. {done}/{count} nodes passed.",
   "已停止测试，保留已完成的数据。": "Testing stopped. Completed results are retained.",
   "该入口会看到本机公网 IP。测试不会切换当前路由。": "The entry will see your public IP. Testing keeps your current route in place.",
-  "测试到受管 DNS 服务的 HTTPS 会话延迟。": "Measure HTTPS session latency to the managed DNS service.",
+  "测量到受管 DNS 服务的 HTTPS 会话延迟。首选目标失败时，在同一路径上尝试备用目标。": "Measure HTTPS latency to managed DNS. If the first target fails, try a backup on the same path.",
+  "备用 DNS 目标": "Backup DNS target",
+  "HTTPS 会话超时": "HTTPS session timed out",
+  "HTTPS 连接失败": "HTTPS connection failed",
+  "证书验证失败": "Certificate verification failed",
+  "测试目标未获授权": "Test target not authorized",
+  "测试进程失败": "Probe failed",
   "入口测单跳，出口经所选入口测双跳。测速结果只适用于本次组合。": "Entry tests use one hop. Exit tests go through the selected entry. Results apply to that path only.",
   "代理通过验证并进入 B 后才可测试节点。": "Node tests are available after the proxy passes verification in B.",
   "停止测试": "Cancel test",
@@ -1132,12 +1138,19 @@ function pathKey(role, id) {
   return role === "entry" ? id : entry + "/" + id;
 }
 
+function pathDelay(sample) {
+  const reasons = {timeout: "HTTPS 会话超时", transport: "HTTPS 连接失败", "tls-certificate": "证书验证失败",
+    policy: "测试目标未获授权", failed: "测试进程失败"};
+  const result = sample.delay ? sample.delay + " ms" : tr(reasons[sample.delayReason] || "未响应");
+  return sample.fallback ? result + " · " + tr("备用 DNS 目标") : result;
+}
+
 function pathSummary(role, id) {
   const sample = state.pathSamples.get(pathKey(role, id));
   if (!sample) return "";
   if (sample.issue) return tr(sample.issue);
   const values = [];
-  if (Object.hasOwn(sample, "delay")) values.push(sample.delay ? sample.delay + " ms" : tr("未响应"));
+  if (Object.hasOwn(sample, "delay")) values.push(pathDelay(sample));
   for (const key of directions) {
     const value = sample[key];
     if (value) values.push((key === "download" ? "↓ " : "↑ ") + (value.status === "ok"
@@ -1240,7 +1253,7 @@ async function testPath(role, id, kind) {
     : tr(role === "entry" ? "逐个测试 {count} 个入口，每个入口都能看到本机公网 IP。"
       : "通过 {entry} 逐个测试 {count} 个出口。只有该入口能看到本机公网 IP。", {count, entry: chainName(first)})
       + " " + tr("测试不会切换当前路由。");
-  const cost = kind === "delay" ? tr("测试到受管 DNS 服务的 HTTPS 会话延迟。")
+  const cost = kind === "delay" ? tr("测量到受管 DNS 服务的 HTTPS 会话延迟。首选目标失败时，在同一路径上尝试备用目标。")
     : tr("下载和上传合计最多 {mib} MiB，另有协议开销。speed.cloudflare.com 可见测试路径的出口 IP。", {mib: count * 1.5});
   const current = () => state.token === token && state.view === "routes" && !state.pending
     && state.status?.speed_binding === generation && state.chainCatalog?.binding === binding;
@@ -1282,6 +1295,8 @@ async function testPath(role, id, kind) {
         delete sample.issue;
         if (direction === "delay") {
           sample.delay = result.delay;
+          sample.delayReason = result.reason;
+          sample.fallback = result.fallback;
           passed = Boolean(result.delay);
         } else {
           if (direction === "download") delete sample.upload;
@@ -1427,7 +1442,7 @@ function renderRouting(status) {
     : !enabled && fixed && (!chosen || !state.egressBinding) ? errorText("egress-required") : "";
   const badge = live ? tr("已生效") + " · " + routeName(status.routing_applied === "proxy-only", path)
     : tr(status.mode === "blocked" ? "流量已阻断" : status.mode === "direct" ? "系统直连" : "未放行");
-  const backend = status.isolation_backend === "microvm" ? "MicroVM" : status.isolation_backend === "netns" ? "netns" : "";
+  const backend = status.isolation_backend === "microvm" ? "MicroVM" : "";
   text("route-live", backend ? [badge, backend].join(" · ") : badge);
   element("route-live").classList.toggle("active", Boolean(live));
   text("route-explanation", tr(fixed ? "所有受管流量和 DNS 都走代理，忽略 DIRECT 规则。"
@@ -1976,7 +1991,7 @@ function renderPathRow(key) {
   const current = state.pathJob?.current === key;
   row.item.classList.toggle("testing", current);
   row.delay.textContent = current && state.pathJob.direction === "delay" ? tr("测试中…")
-    : sample?.issue ? tr(sample.issue) : sample?.delay ? sample.delay + " ms" : tr(sample?.delay === null ? "未响应" : "延迟未测");
+    : sample?.issue ? tr(sample.issue) : sample?.delay === undefined ? tr("延迟未测") : pathDelay(sample);
   renderRates(row.values, sample);
 }
 

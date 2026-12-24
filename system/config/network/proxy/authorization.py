@@ -58,6 +58,9 @@ def full_routing_proof(proof, target, tunnel=None):
         and (not requires_icmp or proof.get('ip_tunnel_ok') is True))
 
 
+ROUTING_BINDING = ('routing_epoch', 'routing_policy_digest', 'isolation_backend')
+
+
 def lease_active(root=Path('/run'), now=None, *, target=None, core_stamp=None, version=None, public_snapshot=False):
     """Recognize the unexpired lease for the current policy and snapshot."""
     root = Path(root)
@@ -96,11 +99,9 @@ def lease_active(root=Path('/run'), now=None, *, target=None, core_stamp=None, v
     selection = read(state / 'routing.json')
     fixed = target == 'proxy-only' or any('egress_epoch' in record for record in (policy, selection, lease))
     target = target if target is not None else policy.get('routing_requested')
-    if target not in ('rules', 'proxy-only'):
+    if target not in ('rules', 'proxy-only') or selection.get('isolation_backend') != 'microvm':
         return False
-    binding = ('routing_epoch', 'routing_policy_digest')
-    if 'isolation_backend' in selection:
-        binding += ('isolation_backend',)
+    binding = ROUTING_BINDING
     if selection.get('chain'):
         if not chain_proof(selection, lease):
             return False
@@ -169,16 +170,15 @@ def grant(settings, version, root=Path('/run'), now=None, run=subprocess.run):
     routing = {}
     if 'routing_epoch' in policy:
         selected = read(state / 'routing.json')
-        routing = {key: policy.get(key) for key in ('routing_epoch', 'routing_policy_digest')}
-        if 'isolation_backend' in selected:
-            routing['isolation_backend'] = policy.get('isolation_backend')
+        routing = {key: policy.get(key) for key in ROUTING_BINDING}
         if policy.get('routing_requested') == 'proxy-only' and 'egress_epoch' in selected:
             routing.update({key: policy.get(key) for key in ('egress_requested', 'egress_epoch')})
         if selected.get('chain'):
             if not chain_proof(selected, proof):
                 raise ValueError('entry proof unavailable')
             routing['chain'] = selected['chain']
-        if (not full_routing_proof(proof, policy.get('routing_requested'), settings.get('ip_tunnel'))
+        if (routing['isolation_backend'] != 'microvm'
+                or not full_routing_proof(proof, policy.get('routing_requested'), settings.get('ip_tunnel'))
                 or policy.get('routing_applied') != policy.get('routing_requested')
                 or policy.get('routing_phase') != 'ready'
                 or selected.get('boot_id') != boot

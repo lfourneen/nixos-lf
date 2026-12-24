@@ -7,7 +7,51 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/metacubex/mihomo/common/utils"
+	C "github.com/metacubex/mihomo/constant"
 )
+
+type hopSessionLeaf struct {
+	C.Proxy
+	targets []string
+	fail    error
+}
+
+func (p *hopSessionLeaf) URLTest(ctx context.Context, target string, _ utils.IntRanges[uint16]) (uint16, error) {
+	if !SessionCheck(ctx, target) {
+		panic("unapproved session")
+	}
+	p.targets = append(p.targets, target)
+	if len(p.targets) == 1 {
+		return 0, p.fail
+	}
+	return 1, nil
+}
+
+func TestLFManagedHopSessionFallback(t *testing.T) {
+	targets := []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"}
+	if err := Configure(map[string]any{"prefixes": []string{"10.0.0.0/8"}, "delay-test-url": targets[0]}, targets...); err != nil {
+		t.Fatal(err)
+	}
+	defer Configure(nil)
+	check := func(p *hopSessionLeaf, urls ...string) HopSession {
+		return MeasureHopSession(context.Background(), p, urls, time.Second)
+	}
+	leaf := &hopSessionLeaf{}
+	if r := check(leaf, targets...); r.Delay < 1 || r.Attempts != 1 || len(leaf.targets) != 1 {
+		t.Fatal("healthy primary triggered a second session", r)
+	}
+	leaf = &hopSessionLeaf{fail: context.DeadlineExceeded}
+	if r := check(leaf, targets...); r.Delay < 1 || r.Attempts != 2 || r.Reason != "" || leaf.targets[1] != targets[1] {
+		t.Fatal("fallback did not recover the measurement", r)
+	}
+	leaf = &hopSessionLeaf{fail: errors.New("private peer")}
+	if r := check(leaf, targets[0], "https://9.9.9.9/dns-query"); r.Delay != 0 || r.Reason != "transport" || len(leaf.targets) != 1 {
+		t.Fatal("unapproved fallback or unsafe diagnostic", r)
+	}
+}
 
 func TestLFManagedHopDiagnostics(t *testing.T) {
 	p := &policy{}

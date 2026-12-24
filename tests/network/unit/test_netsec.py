@@ -477,13 +477,14 @@ class HealthTests(unittest.TestCase):
             root = Path(temporary)
             (root / 'boot-id').write_text('fixture-boot')
             record = dict(boot_id='fixture-boot', routing_requested='proxy-only', routing_phase='verifying',
-                          routing_epoch=2, routing_policy_digest='a' * 64)
+                          isolation_backend='microvm', routing_epoch=2, routing_policy_digest='a' * 64)
             path = root / 'routing.json'
             probe = health.Probe(dict(budget_seconds=20, runtime=temporary, routing_state=str(path),
                                       routing_mode='proxy-only', expected={'managed-policy': 'a' * 64}))
             path.write_text(json.dumps(record))
             original = probe.routing_binding()
-            for changed in (dict(routing_requested='rules'), dict(routing_policy_digest='b' * 64),
+            for changed in (dict(isolation_backend='netns'), dict(isolation_backend=None),
+                            dict(routing_requested='rules'), dict(routing_policy_digest='b' * 64),
                             dict(boot_id='old'), dict(routing_phase='preparing'), dict(routing_epoch=0)):
                 path.write_text(json.dumps(record | changed))
                 with self.subTest(changed=changed), self.assertRaises(health.ProbeFailure):
@@ -1104,8 +1105,23 @@ class HealthTests(unittest.TestCase):
             commands.append(argv)
             return "198.18.1.2\n" if argv[0] == "dig" else "000 15110"
         probe.command = command
-        with self.assertRaises(health.ProbeFailure): probe.tun_test()
+        with self.assertRaises(health.ProbeFailure) as caught:
+            probe.tun_test()
         self.assertTrue(any("--resolve" in argv for argv in commands))
+        self.assertEqual(health.failure_stage(caught.exception.detail), 'tun-request-response')
+        self.assertNotIn('198.18.', caught.exception.detail)
+
+    def test_transparent_probe_reports_only_failure_categories(self):
+        probe = health.Probe(dict(budget_seconds=12, dig='dig', curl='curl'))
+        probe.fake_ips['probe.test'] = '198.18.1.2'
+        for code, cause in ((28, 'timeout'), (7, 'transport')):
+            answers = [subprocess.CompletedProcess([], 0, '198.18.1.2'),
+                       subprocess.CompletedProcess([], code, 'private', 'private')]
+            with patch.object(subprocess, 'run', side_effect=answers), \
+                    self.assertRaises(health.ProbeFailure) as caught:
+                probe.tun_target('probe.test', None)
+            self.assertEqual(health.failure_stage(caught.exception.detail), 'tun-request-' + cause)
+            self.assertNotIn('private', caught.exception.detail)
 
     def test_controller_reads_have_a_total_deadline(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -2149,9 +2165,13 @@ class ListenerTests(unittest.TestCase):
 
     def test_udp_owner_and_cgroup_are_independently_required(self):
         listeners.verify(self.expected(), self.snapshot())
-        for sockets in (self.snapshot(udp_uid=1000), self.snapshot(udp_group='/user.slice/impostor'),
-                        self.snapshot()[:1], self.snapshot()[1:], self.snapshot() + self.snapshot()):
-            with self.assertRaises(ValueError): listeners.verify(self.expected(), sockets)
+        for sockets, cause in ((self.snapshot(udp_uid=1000), 'uid'),
+                               (self.snapshot(udp_group='/user.slice/impostor'), 'cgroup'),
+                               (self.snapshot()[:1], 'missing'), (self.snapshot()[1:], 'missing'),
+                               (self.snapshot() + self.snapshot(), 'duplicate')):
+            with self.assertRaises(listeners.ListenerMismatch) as caught:
+                listeners.verify(self.expected(), sockets)
+            self.assertEqual(caught.exception.diagnosis, 'host ' + cause)
 
     def test_wildcards_and_missing_extended_metadata_are_rejected(self):
         for field, value in [('address', '*'), ('extended', False), ('cgroup', None)]:
@@ -2163,8 +2183,9 @@ class ListenerTests(unittest.TestCase):
         expected, sockets = self.expected(), self.snapshot()
         for item in expected:
             item['namespace'] = True
-        with self.assertRaises(ValueError):
+        with self.assertRaises(listeners.ListenerMismatch) as caught:
             listeners.verify(expected, sockets)
+        self.assertEqual(caught.exception.diagnosis, 'core missing')
         for item in sockets:
             item['namespace'] = True
         listeners.verify(expected, sockets)

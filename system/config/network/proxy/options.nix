@@ -16,20 +16,6 @@ let
 
 in
 {
-  options.my.proxy.isolationBackend = lib.mkOption {
-    type = lib.types.enum [ "microvm" "netns" ];
-    default = "microvm";
-    description = "Isolation for managed runtime routing. Select netns at rebuild time for the compatibility deployment.";
-  };
-
-  options.my.proxy.microvmEnabled = lib.mkOption {
-    type = lib.types.bool;
-    internal = true;
-    readOnly = true;
-    default = config.my.proxy.coreNetns && config.my.proxy.runtimeRouting
-      && config.my.proxy.isolationBackend == "microvm";
-  };
-
   options.my.proxy.coreLink = lib.mkOption {
     default = { };
     description = "Internal point-to-point veth addressing, independent of DHCP, Wi-Fi and physical MAC randomisation. Override together if it overlaps a LAN or VPN; detected overlap refuses proxy readiness.";

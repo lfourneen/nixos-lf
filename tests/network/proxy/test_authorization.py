@@ -42,7 +42,7 @@ class AuthorizationTests(unittest.TestCase):
         authorization.grant(self.settings, 7, self.root, now=now, run=run or self.nft)
 
     def test_speed_generation_tracks_source_and_authority_but_survives_renewals(self):
-        policy = dict(mode='proxy', policy_version=7, routing_epoch=2, routing_policy_digest='policy',
+        policy = dict(mode='proxy', policy_version=7, isolation_backend='microvm', routing_epoch=2, routing_policy_digest='policy',
                       routing_requested='rules', routing_applied='rules', routing_phase='ready',
                       authorization_lease_seconds=60, boot_id='boot')
         self.write('state.json', policy)
@@ -52,7 +52,7 @@ class AuthorizationTests(unittest.TestCase):
         self.write('../netsec/state.json', dict(version=7, boot_id='boot', result='ok'))
         source = dict(source_id='a', revision=1, boot_id='boot', snapshot='digest')
         self.write('source.json', source)
-        lease = dict(self.proof, routing_epoch=2, routing_policy_digest='policy', core_stamp='one', until=1e12)
+        lease = dict(self.proof, isolation_backend='microvm', routing_epoch=2, routing_policy_digest='policy', core_stamp='one', until=1e12)
         self.write('authorization.json', lease)
         def generation():
             return authorization.speed_binding(self.root)
@@ -175,11 +175,11 @@ class AuthorizationTests(unittest.TestCase):
 
     def test_rules_outage_can_use_only_the_remaining_authorized_lease(self):
         routing = dict(routing_requested='rules', routing_applied='rules', routing_phase='ready',
-                       routing_epoch=4, routing_policy_digest='a' * 64)
+                       isolation_backend='microvm', routing_epoch=4, routing_policy_digest='a' * 64)
         policy = dict(mode='proxy', policy_version=8, authorization_lease_seconds=60, **routing)
         selection = dict(boot_id='boot', **routing)
         lease = dict(boot_id='boot', policy_version=8, authorization_epoch='0', digest='digest', until=160,
-                     routing_epoch=4, routing_policy_digest='a' * 64)
+                     isolation_backend='microvm', routing_epoch=4, routing_policy_digest='a' * 64)
         (self.state / 'authorized-config').write_text('digest\n')
         records = {'state.json': policy, 'routing.json': selection, 'authorization.json': lease}
         for name, record in records.items():
@@ -195,6 +195,11 @@ class AuthorizationTests(unittest.TestCase):
                 self.write(name, records[name] | change)
                 self.assertFalse(authorization.rules_lease_active(self.root, now=159.9))
                 self.write(name, records[name])
+        for name, record in records.items():
+            self.write(name, dict(record, isolation_backend='netns'))
+        self.assertFalse(authorization.rules_lease_active(self.root, now=159.9))
+        for name, record in records.items():
+            self.write(name, record)
         (self.root / 'dns-policy/sleeping').touch()
         self.assertFalse(authorization.rules_lease_active(self.root, now=159.9))
         self.assertFalse(self.transactions)

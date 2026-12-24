@@ -122,7 +122,7 @@ let
        ++ dnsListeners "mihomo" coreUids port.coreDnsTransport
        ++ dnsListeners "mihomo" coreUids port.coreDnsBootstrapTransport));
 
-  listenerSettings = pkgs.writeText "proxy-listeners.json" (builtins.toJSON {
+  listenerConfig = {
     ss = "${pkgs.iproute2}/bin/ss";
     observer = config.my.proxy.coreTopology.observer;
     supervisor_observer = config.my.proxy.coreTopology.supervisorObserver;
@@ -155,7 +155,8 @@ let
         (listener "gost-relay" [ m.uids.gost ] "tcp" "::1" port.gostRedirect)
       ];
     };
-  });
+  };
+  listenerSettings = pkgs.writeText "proxy-listeners.json" (builtins.toJSON listenerConfig);
 
   listenerCheck = pkgs.writeShellScript "proxy-listeners" ''
     exec ${pkgs.python3}/bin/python3 ${./listeners.py} ${listenerSettings} "$@"
@@ -307,7 +308,7 @@ let
     # packaged binary with its own argv[0].
     for pid in $(${pkgs.coreutils}/bin/cat /sys/fs/cgroup/system.slice/mihomo.service/cgroup.procs 2>/dev/null); do
       ${if config.my.proxy.managedCoreEnabled then ''
-        ${pkgs.gnugrep}/bin/grep -a -z -F -x -q -- ${lib.escapeShellArg (if config.my.proxy.microvmEnabled then config.my.proxy.microvmExecutable else config.my.proxy.coreLauncher)} \
+        ${pkgs.gnugrep}/bin/grep -a -z -F -x -q -- ${lib.escapeShellArg config.my.proxy.coreExecutable} \
           "/proc/$pid/cmdline" 2>/dev/null && exit 0
       '' else ''
         argv0=
@@ -1671,7 +1672,7 @@ let
               exit 1
             fi
             ${lib.optionalString config.my.proxy.runtimeRouting ''
-            systemctl stop mihomo-entry.service mihomo-entry-network.service ${lib.optionalString (!config.my.proxy.microvmEnabled) "mihomo-dns-identity.service"}
+            systemctl stop mihomo-entry.service mihomo-entry-network.service
             ${lib.optionalString config.my.proxy.strictBrowser "systemctl stop mihomo-identity-health.service"}
             ${config.my.proxy.routingCommand} chain-cleanup
             ${config.my.proxy.routingCommand} stop-ip-tunnel
@@ -1754,6 +1755,7 @@ in
   options.my.proxy.desktopHealthSettings = lib.mkOption { type = lib.types.attrsOf lib.types.path; internal = true; };
   options.my.proxy.listenerCheck = lib.mkOption { type = lib.types.path; internal = true; };
   options.my.proxy.listenerSettings = lib.mkOption { type = lib.types.path; internal = true; };
+  options.my.proxy.coreListenerPorts = lib.mkOption { type = lib.types.listOf lib.types.port; internal = true; };
   options.my.proxy.tunCheck = lib.mkOption { type = lib.types.path; internal = true; };
 
   options.my.proxy.isMihomoOn = lib.mkOption {
@@ -1775,6 +1777,8 @@ in
     my.proxy.desktopHealthSettings = desktopHealthSettings;
     my.proxy.listenerCheck = listenerCheck;
     my.proxy.listenerSettings = listenerSettings;
+    my.proxy.coreListenerPorts = lib.unique (map (item: item.port)
+      (builtins.filter (item: item.namespace) (lib.concatLists (lib.attrValues listenerConfig.groups))));
     my.proxy.tunCheck = tunCheck;
     systemd.tmpfiles.rules = [
       "d /run/netsec 0755 root root -"
