@@ -30,10 +30,11 @@ var ErrDesktopRevoked = errors.New("desktop network requests require active prox
 var (
 	delaySlots       = make(chan struct{}, BackgroundDelayConcurrency)
 	healthDelaySlots = make(chan struct{}, BackgroundDelayConcurrency)
-	recoverySlots    = make(chan struct{}, 8)
-	recoveryRate     = rate.NewLimiter(8, 8)
+	recoverySlots    = make(chan struct{}, 32)
+	recoveryRate     = rate.NewLimiter(32, 32)
 	delayRate        = rate.NewLimiter(10, 24)
 	interactiveSlots = make(chan struct{}, interactiveConcurrency)
+	batchSlots       = make(chan struct{}, 48)
 	interactiveRate  = rate.NewLimiter(64, 128)
 )
 
@@ -266,9 +267,11 @@ func BeginDelay(ctx context.Context, target string) (context.Context, func(), er
 // TestDelayBatch bounds the workers for both controller batch endpoints.
 func TestDelayBatch(ctx context.Context, proxies []C.Proxy, target string, expected utils.IntRanges[uint16]) map[string]uint16 {
 	limit := BackgroundDelayConcurrency
-	if interactive, _ := ctx.Value(interactiveDelayKey{}).(bool); interactive {
-		// Four concurrent batches leave half the dial slots for per-node GUI requests.
-		limit = interactiveConcurrency / 8
+	interactive, _ := ctx.Value(interactiveDelayKey{}).(bool)
+	if interactive {
+		// Share a single budget across groups. Leave at least 16 dial
+		// slots for individual requests even with four active batches.
+		limit = 32
 	}
 	slots := make(chan struct{}, limit)
 	delays := make(map[string]uint16)
@@ -289,6 +292,14 @@ probe:
 		go func() {
 			defer workers.Done()
 			defer func() { <-slots }()
+			if interactive {
+				select {
+				case batchSlots <- struct{}{}:
+					defer func() { <-batchSlots }()
+				case <-ctx.Done():
+					return
+				}
+			}
 			if delay, err := proxy.URLTest(ctx, target, expected); err == nil {
 				mutex.Lock()
 				delays[proxy.Name()] = delay

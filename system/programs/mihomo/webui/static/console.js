@@ -175,8 +175,8 @@ const english = {
   "先选一个入口，再经该入口测试各出口。": "Choose an entry first to test exits through it.",
   "显示 {count} 个节点，{eligible} 个可测。批量测试只测列表中可测的节点。": "Showing {count} nodes, {eligible} testable. Batch tests use only eligible nodes in this list.",
   "搜索节点、订阅、协议或城市": "Search name, source, protocol or city",
-  "逐个测试 {count} 个入口，每个入口都能看到本机公网 IP。": "Test {count} entries in order. Each entry will see your public IP.",
-  "通过 {entry} 逐个测试 {count} 个出口。只有该入口能看到本机公网 IP。": "Test {count} exits in order through {entry}. Only this entry sees your public IP.",
+  "测试 {count} 个入口，每个入口都能看到本机公网 IP。": "Test {count} entries. Each entry will see your public IP.",
+  "通过 {entry} 测试 {count} 个出口。只有该入口能看到本机公网 IP。": "Test {count} exits through {entry}. Only this entry sees your public IP.",
   "下载和上传合计最多 {mib} MiB，另有协议开销。speed.cloudflare.com 可见测试路径的出口 IP。": "Downloads and uploads use up to {mib} MiB plus protocol overhead. The test site speed.cloudflare.com sees each path’s exit IP.",
   "测试不会切换当前路由。": "Testing keeps your current route in place.",
   "测试完成，{done}/{count} 个节点成功。": "Finished testing. {done}/{count} nodes passed.",
@@ -190,7 +190,9 @@ const english = {
   "测试目标未获授权": "Test target not authorized",
   "测试进程失败": "Probe failed",
   "入口测单跳，出口经所选入口测双跳。测速结果只适用于本次组合。": "Entry tests use one hop. Exit tests go through the selected entry. Results apply to that path only.",
-  "代理通过验证并进入 B 后才可测试节点。": "Node tests are available after the proxy passes verification in B.",
+  "重试当前线路": "Retry current route",
+  "保留当前路由和节点，重新启动代理并验证。验证通过前应用流量保持阻断。": "Restart and verify the current route and nodes. Apps stay blocked until verification passes.",
+  "等待受保护的测试通道就绪。": "Waiting for the protected test channel.",
   "停止测试": "Cancel test",
   "测试中…": "Testing…",
   "代理 1（入口）": "Proxy 1 (entry)",
@@ -268,7 +270,7 @@ const english = {
   "多个路径使用同一节点。": "Several paths share a node.",
   "系统会自动复查，验证通过后恢复联网。也可在“路由与节点”查看三路检查结果或直接切换节点。": "Automatic checks continue. Service resumes after verification. You can also test current paths or switch nodes under Routes & nodes.",
   "保护模式下，切换只会选择订阅。请使用可用缓存或授权重新下载，验证后才会启用。": "In protected mode, switching selects the source. Use an eligible cache or authorize a download to verify and activate it.",
-  "模式 C 只测受管远端节点到指定 DNS 端点的 HTTPS 会话延迟。成功仅表示该会话可用。可边测边切换节点。": "Mode C measures only HTTPS sessions through managed remote nodes to configured DNS endpoints. A successful sample verifies that session alone. You can switch nodes during testing.",
+  "模式 C 可测试受管远端节点并切换节点。测试成功仅表示测试目标可达，完整验证通过后才会放行应用。": "In Mode C you can test and switch managed remote nodes. Tests verify the test target only. Apps stay blocked until full verification passes.",
   "严格入口 HTTP": "Strict HTTP",
   "受管 DNS": "Managed DNS",
   "系统 DNS": "System DNS",
@@ -475,7 +477,6 @@ const english = {
   "依次测下载和上传，最多传输 {mib} MiB 有效数据，另有协议开销。speed.cloudflare.com 可见各节点的出口 IP。短样本仅供估算。": "Each node downloads and then uploads. Up to {mib} MiB of payload, plus protocol overhead. speed.cloudflare.com can see each exit IP. Short samples give estimates.",
   "{index}/{count} · {name} · {direction}": "{index}/{count} · {name} · {direction}",
   "测速结束，{done}/{count} 个方向成功。": "Speed test complete. {done} of {count} transfers succeeded.",
-  "已取消测速，保留已完成的数据。": "Test cancelled. Completed results are preserved.",
   "上下行速率为短样本估计值。单节点最多 6 MiB，测速站可见出口 IP。": "Rates are short-sample estimates. A single test uses up to 6 MiB and exposes the exit IP to the test site.",
   "正在测量「{group}」的节点延迟。": "Measuring node latency in {group}.",
   "「{group}」延迟测试完成，{count}/{total} 个节点返回延迟。": "Latency tests in {group} finished. {count} of {total} nodes returned a result.",
@@ -1064,7 +1065,7 @@ async function updateEgress() {
   if (state.egressBinding !== binding) {
     clearPathTests();
     state.exitDelays.clear();
-    if (state.status?.routing_applied === "proxy-only") clearSpeeds();
+    if (nodeRoute() === "proxy-only") clearSpeeds();
   }
   state.egress = result?.nodes || [];
   state.egressBinding = binding;
@@ -1162,6 +1163,7 @@ function pathSummary(role, id) {
 function stopPathTest() {
   if (!state.pathJob) return;
   state.pathJob.controller.abort();
+  cancelRates(state.pathSamples);
   state.pathJob = null;
   for (const role of chainRoles) {
     fillChain(role, element("chain-" + role).value);
@@ -1186,9 +1188,23 @@ function clearPathTests() {
   }
 }
 
+function testReady(status = state.status) {
+  return Boolean(status?.speed_binding && (status.mode === "blocked" || (status.mode === "proxy" && status.ready)));
+}
+
+function testsPaused() {
+  // A start or route request can spend its entire health deadline in C.
+  // The broker checks the fresh blocked generation on both sides of every test.
+  return state.pending && !(state.status?.mode === "blocked" && testReady()
+    && ["proxy.on", "proxy.routing"].includes(state.action));
+}
+
+function nodeRoute(status = state.status) {
+  return status?.mode === "blocked" ? status.routing_requested || status.routing_applied : status?.routing_applied;
+}
+
 function canTestPath(entry, exit) {
-  if (!entry || entry === exit || !element("chain-enabled").checked || !state.status?.ready
-      || state.status.mode !== "proxy" || !state.status.speed_binding
+  if (!entry || entry === exit || !element("chain-enabled").checked || !testReady()
       || !state.chainCatalog?.binding || state.chainCatalog.binding !== state.egressBinding) return false;
   // Never present an exit as a direct test entry, including an unsaved draft.
   const current = state.chainCatalog.chain;
@@ -1204,20 +1220,20 @@ function canTestPath(entry, exit) {
 function renderPathTools(box, role, id) {
   const key = pathKey(role, id);
   const [entry, exit] = key.split("/");
-  const running = state.pathJob?.key === key;
+  const running = state.pathJob?.busy.has(key);
   const valid = id && canTestPath(entry, exit);
-  const disabled = !valid || Boolean(state.pathJob || state.speedJob || state.delayJob);
+  const disabled = !valid || Boolean(state.speedJob || state.delayJob);
   const summary = pathSummary(role, id);
-  const signature = JSON.stringify([key, running, disabled, summary, language, state.pending]);
+  const signature = JSON.stringify([key, running, disabled, summary, language, testsPaused()]);
   if (box.dataset.signature === signature) return;
   box.dataset.signature = signature;
   const tools = make("div", "path-tools");
   if (running) {
-    tools.append(control(tr("停止测试"), cancelPathTest));
+    tools.append(control(tr("停止测试"), cancelPathTest, false, false));
   } else {
     for (const kind of ["delay", "speed"]) {
       const button = control(tr(kind === "delay" ? "测延迟" : "测速"),
-        () => testPath(role, id, kind), disabled);
+        () => testPath(role, id, kind), disabled, testsPaused());
       button.dataset.measure = kind;
       button.setAttribute("aria-label", tr(hopLabels[role]) + " · " + chainName(id) + " · " + button.textContent);
       tools.append(button);
@@ -1228,7 +1244,7 @@ function renderPathTools(box, role, id) {
         radio.click();
         radio.focus({preventScroll: true});
         element("route-nodes").scrollIntoView({block: "start"});
-      }, Boolean(state.pathJob)));
+      }, Boolean(state.pathJob), testsPaused()));
     }
   }
   const output = make("output", "path-result", running ? tr("测试中…") : summary);
@@ -1239,7 +1255,7 @@ async function testPath(role, id, kind) {
   const token = state.token;
   const generation = state.status?.speed_binding;
   const catalog = state.chainCatalog;
-  if (!token || !generation || !catalog || state.pathJob || state.pending) return;
+  if (!token || !generation || !catalog || (!id && state.pathJob) || testsPaused()) return;
   const binding = catalog.binding;
   const keys = (id ? [id] : chainMatches().map(node => node.id))
     .map(node => pathKey(role, node)).filter(key => canTestPath(...key.split("/")));
@@ -1250,76 +1266,25 @@ async function testPath(role, id, kind) {
     ? tr(last ? "测双跳路径" : "测入口单跳") + " · " + [first, last].filter(Boolean).map(chainName).join(" → ")
     : tr(hopLabels[role]) + " · " + tr(kind === "delay" ? "全部测延迟" : "全部测速") + " · " + count;
   const path = id ? tr("该入口会看到本机公网 IP。测试不会切换当前路由。")
-    : tr(role === "entry" ? "逐个测试 {count} 个入口，每个入口都能看到本机公网 IP。"
-      : "通过 {entry} 逐个测试 {count} 个出口。只有该入口能看到本机公网 IP。", {count, entry: chainName(first)})
+    : tr(role === "entry" ? "测试 {count} 个入口，每个入口都能看到本机公网 IP。"
+      : "通过 {entry} 测试 {count} 个出口。只有该入口能看到本机公网 IP。", {count, entry: chainName(first)})
       + " " + tr("测试不会切换当前路由。");
   const cost = kind === "delay" ? tr("测量到受管 DNS 服务的 HTTPS 会话延迟。首选目标失败时，在同一路径上尝试备用目标。")
     : tr("下载和上传合计最多 {mib} MiB，另有协议开销。speed.cloudflare.com 可见测试路径的出口 IP。", {mib: count * 1.5});
-  const current = () => state.token === token && state.view === "routes" && !state.pending
+  const current = () => state.token === token && state.view === "routes" && !testsPaused()
     && state.status?.speed_binding === generation && state.chainCatalog?.binding === binding;
-  if (!await ask(title, path + " " + cost) || !current() || state.pathJob || state.speedJob || state.delayJob) return;
-  const job = {key: id ? keys[0] : null, controller: new AbortController(), count, completed: 0, kind};
-  state.pathJob = job;
-  renderStatus();
-  renderNodes();
-  let done = 0;
-  try {
-    // A single paired transfer owns one short-lived lease. Recheck the
-    // exact confirmed path before every request, including upload.
-    for (const key of keys) {
+  if (!await ask(title, path + " " + cost) || !current() || state.speedJob || state.delayJob) return;
+  await runTests({keys, kind, single: Boolean(id), path: true, generation, binding, current,
+    valid(key) {
       const [entry, exit] = key.split("/");
-      job.current = key;
-      job.name = chainName(exit || entry);
-      let passed = true;
-      for (const direction of kind === "delay" ? ["delay"] : directions) {
-        if (state.pathJob !== job || !current() || !canTestPath(entry, exit)
-            || pathKey(role, exit || entry) !== key) return;
-        job.direction = direction;
-        renderPathProgress();
-        renderPathRow(key);
-        let result;
-        try {
-          result = await request("/api/action", {action: "speed.measure", generation, binding, entry,
-            ...(exit ? {exit} : {}), sample: "batch", direction}, 0, job.controller.signal);
-        } catch (error) {
-          if (state.pathJob !== job || !current()) return;
-          if (!["overlapping-chain-endpoints", "chain-node-unavailable"].includes(error.code)) throw error;
-          // The worker can reject aliases that the public catalog cannot identify.
-          state.pathSamples.set(key, {issue: error.code === "overlapping-chain-endpoints" ? "端点冲突" : "节点不可用"});
-          if (id) throw error;
-          passed = false;
-          break;
-        }
-        if (state.pathJob !== job || !current()) return;
-        const sample = state.pathSamples.get(key) || {};
-        delete sample.issue;
-        if (direction === "delay") {
-          sample.delay = result.delay;
-          sample.delayReason = result.reason;
-          sample.fallback = result.fallback;
-          passed = Boolean(result.delay);
-        } else {
-          if (direction === "download") delete sample.upload;
-          sample[direction] = result;
-          if (result.status !== "ok") passed = false;
-        }
-        state.pathSamples.set(key, sample);
-      }
-      if (passed) done++;
-      job.completed++;
-      job.current = null;
-      renderPathRow(key);
-    }
-    if (!id) notice("测试完成，{done}/{count} 个节点成功。", done ? "" : "error", {done, count});
-  } catch (error) {
-    if (state.pathJob === job) notice(error.message, "error");
-  } finally {
-    if (state.pathJob === job) {
-      stopPathTest();
-      renderStatus();
-      renderNodes();
-    }
-  }
+      return canTestPath(entry, exit) && pathKey(role, exit || entry) === key;
+    },
+    label: key => chainName(key.split("/").at(-1)),
+    selector(key) {
+      const [entry, exit] = key.split("/");
+      return exit ? {entry, exit} : {entry};
+    },
+  });
 }
 
 function fillChain(role, selected) {
@@ -1351,7 +1316,7 @@ function renderBackups(role, active, reserved) {
   text(prefix + "-location", hint.filter(Boolean).join(" · "));
   renderPathTools(element(prefix + "-test"), role, selected);
   const signature = JSON.stringify([catalog?.binding, selected, active, reserved, language, state.pending,
-    state.pathJob?.key, Boolean(state.status?.speed_binding), Boolean(state.speedJob || state.delayJob)]);
+    [...state.pathJob?.busy.keys() || []], Boolean(state.status?.speed_binding), Boolean(state.speedJob || state.delayJob)]);
   if (menu.dataset.signature === signature) return;
   menu.dataset.signature = signature;
   const options = (catalog?.nodes || []).filter(node => sameServerCity(server, node)
@@ -1450,11 +1415,11 @@ function renderRouting(status) {
   text("chain-help", tr(!catalog ? "需要已审核的本地订阅" : enabled
     ? "双跳 · 仅支持 TCP。取消勾选可返回单跳。" : "单跳 · 勾选后通过入口和出口两个节点。"));
   hidden("single-choice", !fixed || enabled);
-  hidden("route-nodes", !enabled && (Boolean(path) || fixed !== (status.routing_applied === "proxy-only")));
+  hidden("route-nodes", !enabled && (Boolean(path) || fixed !== (nodeRoute(status) === "proxy-only")));
   renderDiagnosis(status);
-  text("path-test-help", tr(live && status.speed_binding
+  text("path-test-help", tr(testReady(status)
     ? "入口测单跳，出口经所选入口测双跳。测速结果只适用于本次组合。"
-    : "代理通过验证并进入 B 后才可测试节点。"));
+    : "等待受保护的测试通道就绪。"));
   hidden("chain-pickers", !enabled);
   hidden("chain-identity-picker", !independent);
   for (const id of ["route-rules", "route-fixed"]) element(id).disabled = state.pending;
@@ -1637,7 +1602,7 @@ async function updateRuleEgress() {
 
 async function updateNodes() {
   const read = ++state.nodeRead;
-  const fixed = state.status?.routing_applied === "proxy-only";
+  const fixed = nodeRoute() === "proxy-only";
   const mode = fixed ? "fixed" : "rules";
   if (state.nodeMode !== mode) {
     element("node-filter").value = "";
@@ -1759,6 +1724,8 @@ function renderStatus() {
   hidden("source-rollback", !(rolledBack && state.sources?.selected
     && state.sources?.active_source && state.sources.selected !== state.sources.active_source));
   hidden("recovery", mode !== "blocked" || Boolean(status.chain));
+  hidden("retry-route", mode !== "blocked");
+  element("retry-route").disabled = state.pending;
   text("proxy-toggle", mode === "direct" ? tr("启动代理") : tr("关闭代理"));
   element("proxy-toggle").disabled = state.pending || !["direct", "proxy", "blocked"].includes(mode);
   element("recover-cached").disabled = state.pending || status.source_recovery_cache !== "eligible";
@@ -1952,7 +1919,7 @@ function renderNodeGroups(group) {
 
 function activeFixedExit() {
   const status = state.status;
-  return !status?.chain && status?.mode === "proxy" && status.ready && status.routing_applied === "proxy-only"
+  return !status?.chain && testReady(status) && nodeRoute(status) === "proxy-only"
     ? status.egress_requested : null;
 }
 
@@ -1970,27 +1937,13 @@ function chainMatches() {
     [node.name, node.source, node.protocol, cityName(node.location)].join(" ").toLocaleLowerCase().includes(query));
 }
 
-function renderPathProgress() {
-  const job = state.pathJob;
-  hidden("speed-progress", !job);
-  if (!job || !job.direction) return;
-  const progress = element("speed-complete");
-  const steps = job.kind === "speed" ? 2 : 1;
-  progress.max = job.count * steps;
-  progress.value = job.completed * steps + Number(job.direction === "upload");
-  text("speed-current", tr("{index}/{count} · {name} · {direction}", {
-    index: job.completed + 1, count: job.count, name: job.name,
-    direction: tr({delay: "测延迟", download: "下载", upload: "上传"}[job.direction]),
-  }));
-}
-
 function renderPathRow(key) {
   const row = state.pathRows.get(key);
   if (!row) return;
   const sample = state.pathSamples.get(key);
-  const current = state.pathJob?.current === key;
-  row.item.classList.toggle("testing", current);
-  row.delay.textContent = current && state.pathJob.direction === "delay" ? tr("测试中…")
+  const current = state.pathJob?.busy.get(key);
+  row.item.classList.toggle("testing", Boolean(current));
+  row.delay.textContent = current === "delay" ? tr("测试中…")
     : sample?.issue ? tr(sample.issue) : sample?.delay === undefined ? tr("延迟未测") : pathDelay(sample);
   renderRates(row.values, sample);
 }
@@ -2016,13 +1969,13 @@ function renderChainNodes() {
   hidden("node-checks", true);
   hidden("test-paths", true);
   hidden("browse-identity-label", !independent);
-  for (const key of chainRoles) element("browse-" + key).disabled = busy || state.pending;
+  for (const key of chainRoles) element("browse-" + key).disabled = busy || testsPaused();
   text("nodes-title", tr("双跳节点"));
   text("nodes-description", role === "entry" ? tr("入口单跳测试。正在使用或已选作出口的节点不参与入口测试。")
     : entry ? tr("经 {entry} 测试双跳。测试后可选作出口，应用前不会切换路由。", {entry: chainName(entry)})
       : tr("先选一个入口，再经该入口测试各出口。"));
   text("cancel-speed", tr("停止测试"));
-  renderPathProgress();
+  renderSpeedProgress();
   const list = element("node-list");
   const rows = document.createDocumentFragment();
   let eligible = 0;
@@ -2046,7 +1999,7 @@ function renderChainNodes() {
     renderPathRow(key);
     actions.append(delay);
     for (const kind of ["speed", "delay"]) {
-      const button = control(tr(kind === "speed" ? "测速" : "测延迟"), () => testPath(role, id, kind), busy || !valid);
+      const button = control(tr(kind === "speed" ? "测速" : "测延迟"), () => testPath(role, id, kind), state.pathJob?.busy.has(key) || !valid, testsPaused());
       button.dataset.measure = kind;
       actions.append(button);
     }
@@ -2057,11 +2010,11 @@ function renderChainNodes() {
   list.replaceChildren(rows);
   hidden("node-empty", Boolean(matches.length));
   text("node-empty", state.chainCatalog ? tr("没有匹配的节点。") : tr("需要重新读取路由和节点列表。"));
-  text("chain-list-summary", state.status?.ready && state.status.speed_binding
+  text("chain-list-summary", testReady()
     ? tr("显示 {count} 个节点，{eligible} 个可测。批量测试只测列表中可测的节点。", {count: matches.length, eligible})
-    : tr("代理通过验证并进入 B 后才可测试节点。"));
+    : tr("等待受保护的测试通道就绪。"));
   for (const button of ["speed-all-nodes", "test-all-nodes"]) {
-    element(button).disabled = !eligible || busy || state.pending;
+    element(button).disabled = !eligible || busy || testsPaused();
   }
 }
 
@@ -2073,12 +2026,12 @@ function renderNodes() {
   state.speedRows.clear();
   state.pathRows.clear();
   if (chained) return renderChainNodes();
-  text("cancel-speed", tr("取消测速"));
+  text("cancel-speed", tr(state.speedJob?.busy && [...state.speedJob.busy.values()].includes("delay") ? "停止测试" : "取消测速"));
   if (state.status?.chain) {
     element("node-list").replaceChildren();
     return;
   }
-  const fixed = state.status?.routing_applied === "proxy-only";
+  const fixed = nodeRoute() === "proxy-only";
   const activeExit = activeFixedExit();
   const canTestExits = Boolean(activeExit && state.egressBinding);
   const recovery = rulesRecovery();
@@ -2089,22 +2042,22 @@ function renderNodes() {
   const source = state.sources?.active_source || state.sources?.selected;
   text("nodes-title", fixed ? tr("已审核出口") : tr("规则组节点"));
   text("nodes-description", recovery
-    ? tr("模式 C 只测受管远端节点到指定 DNS 端点的 HTTPS 会话延迟。成功仅表示该会话可用。可边测边切换节点。")
+    ? tr("模式 C 可测试受管远端节点并切换节点。测试成功仅表示测试目标可达，完整验证通过后才会放行应用。")
     : fixed
     ? (source ? tr("订阅 {source} · ", {source}) : "") + tr("仅显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请到“订阅”页切换。")
       + tr("可先测速，再选择要应用的出口。")
     : tr("在规则组内切换节点、测速或测延迟。"));
-  if (!recovery) element("nodes-description").append(" " + tr("上下行速率为短样本估计值。单节点最多 6 MiB，测速站可见出口 IP。"));
+  if (!recovery || testReady()) element("nodes-description").append(" " + tr("上下行速率为短样本估计值。单节点最多 6 MiB，测速站可见出口 IP。"));
   hidden("node-group-wrapper", fixed);
   const group = selectedNodeGroup();
   if (fixed) hidden("node-group-help", true);
   else renderNodeGroups(group);
   const targets = speedTargets();
   renderSpeedProgress();
-  element("speed-all-nodes").disabled = !targets.size || !!state.speedJob || state.pending;
-  element("test-all-nodes").disabled = !state.token || (state.pending && !recovery) || !!state.speedJob || !!state.delayJob
+  element("speed-all-nodes").disabled = !targets.size || !!state.speedJob || testsPaused();
+  element("test-all-nodes").disabled = !state.token || (testsPaused() && !recovery) || !!state.speedJob || !!state.delayJob
     || (recovery && !group?.members.some(node => eligible.has(node.name)))
-    || (fixed ? !canTestExits || !state.egress.length : !group?.name || !group.members.length);
+    || (fixed ? !canTestExits || !state.egress.length : !group?.members.length);
 
   const nodes = fixed ? state.egress : (group?.members || []);
   const query = element("node-filter").value.trim().toLocaleLowerCase();
@@ -2131,11 +2084,12 @@ function renderNodes() {
       ? (state.exitDelays.has(node.id) ? state.exitDelays.get(node.id)
         : (node.id === activeExit && state.ruleEgress?.node === name ? state.ruleEgress.delay : null))
       : (state.delays.has(name) || recovery ? state.delays.get(name)?.delay : node.delay);
-    actions.append(make("span", "data-latency", delay ? delay + " ms"
-      : !fixed && state.delays.has(name) ? tr("未响应") : tr("延迟未测")));
-    actions.append(control(tr("测速"), () => measureSpeed(key), !!state.speedJob || !targets.has(key)));
-    actions.append(control(tr("测延迟"), () => fixed ? measureExits(node.id) : measure(name),
-      !!state.speedJob || !!state.delayJob || (fixed && !canTestExits) || (recovery && !eligible.has(name)), state.pending && !recovery));
+    const testing = state.speedJob?.busy.get(key) === "delay" || state.delayJob?.has(key);
+    actions.append(make("span", "data-latency", testing ? tr("测试中…") : delay ? delay + " ms"
+      : (fixed ? state.exitDelays.has(node.id) : state.delays.has(name)) ? tr("未响应") : tr("延迟未测")));
+    actions.append(control(tr("测速"), () => measureSpeed(key), state.speedJob?.busy.has(key) || !targets.has(key), testsPaused()));
+    actions.append(control(tr("测延迟"), () => fixed ? measureSpeed(node.id, "delay") : measure(name),
+      state.speedJob?.busy.has(key) || state.delayJob?.has(key) || (fixed && !canTestExits) || (recovery && !eligible.has(name)), testsPaused() && !recovery));
     if (fixed) {
       actions.append(control(tr("选作出口"), () => {
         element("egress-select").value = node.id;
@@ -2391,8 +2345,11 @@ function speedSummary(result) {
 
 function speedTargets() {
   const status = state.status;
-  if (!state.token || status?.chain || status?.mode !== "proxy" || !status.ready || !status.speed_binding) return new Map();
-  if (status.routing_applied === "rules") return new Map(state.leaves.map((node) => [node.name, node]));
+  if (!state.token || status?.chain || !testReady(status)) return new Map();
+  if (nodeRoute(status) === "rules") {
+    const eligible = rulesRecovery() ? remoteMembers() : null;
+    return new Map(state.leaves.filter(node => !eligible || eligible.has(node.name)).map(node => [node.name, node]));
+  }
   if (!activeFixedExit() || !state.egressBinding) return new Map();
   return new Map(state.egress.map((node) => [node.id, node]));
 }
@@ -2416,15 +2373,16 @@ function renderRates(row, sample) {
 }
 
 function renderSpeedProgress() {
-  const job = state.speedJob;
+  const job = state.pathJob || state.speedJob;
   hidden("speed-progress", !job);
-  if (!job) return;
+  if (!job || !job.busy.size) return;
+  const [key, direction] = job.busy.entries().next().value;
   const progress = element("speed-complete");
-  progress.max = job.count * 2;
+  progress.max = job.count;
   progress.value = job.completed;
   text("speed-current", tr("{index}/{count} · {name} · {direction}", {
-    index: Math.floor(job.completed / 2) + 1, count: job.count, name: job.name,
-    direction: tr(job.completed % 2 ? "上传" : "下载"),
+    index: job.completed + 1, count: job.count, name: job.labels.get(key),
+    direction: tr({delay: "测延迟", download: "下载", upload: "上传"}[direction]),
   }));
 }
 
@@ -2434,9 +2392,13 @@ function stopSpeed() {
   if (!job) return;
   state.speedJob = null;
   job.controller.abort();
-  for (const entry of state.speeds.values()) {
+  cancelRates(state.speeds);
+}
+
+function cancelRates(samples) {
+  for (const entry of samples.values()) {
     for (const direction of directions) {
-      if (["running", "queued"].includes(entry[direction].status)) entry[direction] = {status: "cancelled"};
+      if (["running", "queued"].includes(entry[direction]?.status)) entry[direction] = {status: "cancelled"};
     }
   }
 }
@@ -2449,97 +2411,207 @@ function clearSpeeds() {
   state.nodeRead++;
 }
 
-async function measureSpeed(key = null) {
-  if (state.pending || state.speedJob) return;
-  const targets = speedTargets();
-  if (!targets.size || (key !== null && !targets.has(key))) return;
-  const entries = key === null ? [...targets] : [[key, targets.get(key)]];
-  const count = entries.length;
-  const generation = state.status.speed_binding;
-  const fixed = state.status.routing_applied === "proxy-only";
-  const binding = fixed ? state.egressBinding : null;
-  const token = state.token;
-  if (key === null && !await ask(tr("测量全部 {count} 个节点", {count}),
-    tr("依次测下载和上传，最多传输 {mib} MiB 有效数据，另有协议开销。speed.cloudflare.com 可见各节点的出口 IP。短样本仅供估算。", {mib: count * 1.5}))) return;
-  if (state.pending || state.speedJob || state.token !== token || state.status?.speed_binding !== generation
-      || (fixed && state.egressBinding !== binding)) return;
-  const job = {controller: new AbortController(), count, completed: 0, name: ""};
-  state.speedJob = job;
-  for (const [id] of entries) state.speeds.set(id, {download: {status: "queued"}, upload: {status: "queued"}});
+// Share four paired tickets across clicks. Each latency ticket can measure
+// twelve paths. Limit transfers separately so they don't monopolize the link.
+function scheduleTest(job, kind, run) {
+  return new Promise((resolve, reject) => {
+    job.queue.push({kind, run, resolve, reject});
+    pumpTests(job);
+  });
+}
+
+function pumpTests(job) {
+  while (job.running < 4) {
+    const index = job.queue.findIndex(item => item.kind === "delay" || job.transfers < 3);
+    if (index < 0) return;
+    const item = job.queue.splice(index, 1)[0];
+    job.running++;
+    if (item.kind === "speed") job.transfers++;
+    item.run().then(item.resolve, item.reject).finally(() => {
+      job.running--;
+      if (item.kind === "speed") job.transfers--;
+      pumpTests(job);
+    });
+  }
+}
+
+async function runTests({keys, kind, single, path, generation, binding, current, valid, selector, label}) {
+  const slot = path ? "pathJob" : "speedJob";
+  if (!current() || !keys.length || keys.some(key => !valid(key) || state[slot]?.busy.has(key))) return;
+  const job = state[slot] ??= {controller: new AbortController(), count: 0, completed: 0,
+    busy: new Map(), labels: new Map(), queue: [], running: 0, transfers: 0};
+  const active = () => state[slot] === job && current();
+  const samples = path ? state.pathSamples : state.speeds;
+  const width = kind === "delay" ? 12 : 1;
+  const count = keys.length;
+  job.count += count;
+  for (const key of keys) {
+    job.busy.set(key, kind === "delay" ? "delay" : "download");
+    job.labels.set(key, label(key));
+    if (kind === "speed") samples.set(key, {...samples.get(key), issue: undefined,
+      download: {status: "queued"}, upload: {status: "queued"}});
+  }
+  renderStatus();
   renderNodes();
   let done = 0;
-  try {
-    for (const [id, node] of entries) {
-      job.name = node.name || id.slice(0, 12);
-      const args = fixed ? {id, binding} : {name: id};
-      const entry = state.speeds.get(id);
-      for (const direction of directions) {
-        entry[direction] = {status: "running"};
-        renderRates(state.speedRows.get(id), entry);
-        renderSpeedProgress();
+  async function test(group) {
+    const [key, ...rest] = group;
+    const args = selector(key);
+    const more = rest.map(id => id.split("/").at(-1));
+    const payload = {action: "speed.measure", generation, ...args, ...(binding ? {binding} : {}),
+      ...(more.length ? {more} : {}), sample: single && !path && kind === "speed" ? "single" : "batch"};
+    try {
+      for (const direction of kind === "delay" ? ["delay"] : directions) {
+        if (!active() || !group.every(valid)) return;
+        if (direction !== "delay") {
+          job.busy.set(key, direction);
+          const sample = samples.get(key);
+          sample[direction] = {status: "running"};
+          if (path) renderPathRow(key);
+          else renderRates(state.speedRows.get(key), sample);
+          renderSpeedProgress();
+        }
         let value;
         try {
-          value = await request("/api/action", {
-            action: "speed.measure", direction, generation, sample: key === null ? "batch" : "single", ...args,
-          }, 0, job.controller.signal);
+          value = await request("/api/action", {...payload, direction}, 0, job.controller.signal);
         } catch (error) {
-          if (state.speedJob !== job) return;
-          if (["speed-cancelled", "egress-selection-changed", "controller-denied", "local-session-required",
-               "session-required", "controller-busy", "session-check-unavailable"].includes(error.code)) {
-            stopSpeed();
-            if (error.code !== "controller-busy") state.speeds.clear();
-            notice(error.message, "error");
-            void refresh({foreground: false});
-            return;
+          if (!active()) return;
+          if (path && ["overlapping-chain-endpoints", "chain-node-unavailable"].includes(error.code)) {
+            value = {error: error.code};
+          } else if (direction !== "delay" && ["backend-timeout", "backend-unavailable"].includes(error.code)) {
+            value = error.code === "backend-timeout" ? {status: "timeout"} : {status: "failed", reason: "service"};
+          } else {
+            throw error;
           }
-          value = error.code === "backend-timeout" ? {status: "timeout"} : {status: "failed", reason: "service"};
         }
-        if (state.speedJob !== job) return;
-        entry[direction] = value;
-        if (value.status === "ok") done++;
-        job.completed++;
-        renderRates(state.speedRows.get(id), entry);
+        if (!active() || !group.every(valid)) return;
+        const results = more.length ? value.results : [value];
+        for (const [i, id] of group.entries()) {
+          const result = results[i];
+          if (result.error) {
+            samples.set(id, {issue: result.error === "overlapping-chain-endpoints" ? "端点冲突" : "节点不可用"});
+            if (single) notice(errorText(result.error), "error");
+          } else if (direction === "delay") {
+            if (path) samples.set(id, {...samples.get(id), issue: undefined, delay: result.delay,
+              delayReason: result.reason, fallback: result.fallback});
+            else state.exitDelays.set(id, result.delay);
+            if (result.delay) done++;
+          } else {
+            samples.get(id)[direction] = result;
+            if (result.status === "ok") done++;
+          }
+        }
+        if (value.error) break;
+        if (!single && direction === "download" && (value.status === "timeout"
+            || ["connect", "tls", "unsupported", "rate-limit"].includes(value.reason))) {
+          delete samples.get(key).upload;
+          break;
+        }
+      }
+    } finally {
+      if (active()) {
+        for (const id of group) {
+          job.busy.delete(id);
+          job.completed++;
+          if (path) renderPathRow(id);
+          else renderRates(state.speedRows.get(id), samples.get(id));
+        }
+        renderSpeedProgress();
+        if (kind === "delay" && !path) renderNodes();
       }
     }
-    const single = state.speeds.get(key);
-    if (single && (done < 2 || single.download.reason || single.upload.reason)) {
-      notice("下载 · {down}　上传 · {up}", done ? "" : "error", {
-        down: speedSummary(single.download), up: speedSummary(single.upload),
-      });
+  }
+  const tasks = [];
+  for (let i = 0; i < count; i += width) {
+    tasks.push(scheduleTest(job, kind, () => test(keys.slice(i, i + width))));
+  }
+  try {
+    await Promise.all(tasks);
+    if (!active()) return;
+    if (path || kind === "delay") {
+      if (!single) notice("测试完成，{done}/{count} 个节点成功。", done ? "" : "error",
+        {done: kind === "delay" ? done : keys.filter(key => directions.every(d => samples.get(key)?.[d]?.status === "ok")).length, count});
     } else {
-      notice("测速结束，{done}/{count} 个方向成功。", done ? "" : "error", {done, count: count * 2});
+      const sample = single && samples.get(keys[0]);
+      if (sample && (done < 2 || sample.download.reason || sample.upload.reason)) {
+        notice("下载 · {down}　上传 · {up}", done ? "" : "error", {
+          down: speedSummary(sample.download), up: speedSummary(sample.upload),
+        });
+      } else {
+        notice("测速结束，{done}/{count} 个方向成功。", done ? "" : "error", {done, count: count * 2});
+      }
+    }
+  } catch (error) {
+    if (state[slot] === job) {
+      stopSpeed();
+      notice(error.message, "error");
+      void refresh({foreground: false});
     }
   } finally {
-    if (state.speedJob === job) state.speedJob = null;
+    if (state[slot] === job && !job.busy.size) {
+      if (path) stopPathTest();
+      else state.speedJob = null;
+    }
+    renderStatus();
     renderNodes();
   }
 }
 
+async function measureSpeed(key = null, kind = "speed") {
+  if (testsPaused() || (!key && state.speedJob)) return;
+  const targets = speedTargets();
+  if (!targets.size || (key !== null && !targets.has(key))) return;
+  const keys = key === null ? [...targets.keys()] : [key];
+  const generation = state.status.speed_binding;
+  const fixed = nodeRoute() === "proxy-only";
+  const binding = fixed ? state.egressBinding : null;
+  const token = state.token;
+  if (kind === "speed" && key === null && !await ask(tr("测量全部 {count} 个节点", {count: keys.length}),
+    tr("依次测下载和上传，最多传输 {mib} MiB 有效数据，另有协议开销。speed.cloudflare.com 可见各节点的出口 IP。短样本仅供估算。", {mib: keys.length * 1.5}))) return;
+  await runTests({keys, kind, single: key !== null, path: false, generation, binding,
+    current: () => !testsPaused() && state.token === token && state.status?.speed_binding === generation
+      && (!fixed || state.egressBinding === binding),
+    valid: id => targets.has(id),
+    label: id => targets.get(id).name || id.slice(0, 12),
+    selector: id => fixed ? {id} : {name: id},
+  });
+}
+
 async function measure(name = null, paths = false) {
-  const group = paths ? tr("三路检查") : selectedNodeGroup()?.name;
+  const selected = selectedNodeGroup();
+  const group = paths ? tr("三路检查") : selected?.name || tr("全部可测节点");
   const recovery = rulesRecovery();
-  if ((state.pending && !recovery) || state.delayJob || !state.token || (!name && !group) || (paths && !recovery)) return;
-  const job = {};
-  state.delayJob = job;
+  if ((state.pending && !recovery) || !state.token || (!name && !paths && !selected) || (paths && !recovery)) return;
+  const remote = remoteMembers();
+  const names = name ? [name] : paths ? [...new Set(currentPaths().map(([, leaf]) => leaf)
+    .filter(leaf => remote.has(leaf)))] : selected.members.map(node => node.name).filter(leaf => !recovery || remote.has(leaf));
+  if (!names.length || names.some(leaf => state.delayJob?.has(leaf))) return;
+  const job = state.delayJob ??= new Set();
+  for (const leaf of names) job.add(leaf);
   renderNodes();
   notice(name ? tr("正在测量节点延迟。") : tr("正在测量「{group}」的节点延迟。", {group}));
   const version = state.noticeVersion;
   try {
-    let results;
-    if (paths || name) {
-      const remote = remoteMembers();
-      const names = paths ? [...new Set(currentPaths().map(([, leaf]) => leaf).filter(leaf => remote.has(leaf)))] : [name];
-      results = await Promise.all(names.map(async leaf => {
-        const value = await request("/api/action", {action: "nodes.delay", name: leaf, recovery});
-        return [leaf, value.delay];
-      }));
-    } else {
-      const members = selectedNodeGroup().members;
-      const value = await request("/api/action", {action: "nodes.delay-group", group, recovery});
+    const results = [];
+    // "All testable nodes" is a view, not a controller selector. Use the
+    // managed remote group for its leaves and test any extras individually.
+    const batch = !paths && !name && (selected.name || (remote.size && "lf-remote"));
+    if (batch) {
+      const value = await request("/api/action", {action: "nodes.delay-group", group: batch, recovery});
       if (state.delayJob !== job) return;
-      for (const node of members) state.delays.delete(node.name);
-      results = Object.entries(value.delays);
+      for (const leaf of names) {
+        if (selected.name || remote.has(leaf)) results.push([leaf, value.delays[leaf] ?? null]);
+      }
     }
+    const singles = batch ? (selected.name ? [] : names.filter(leaf => !remote.has(leaf))) : names;
+    let next = 0;
+    await Promise.all(Array.from({length: Math.min(4, singles.length)}, async () => {
+      while (state.delayJob === job && next < singles.length) {
+        const leaf = singles[next++];
+        const value = await request("/api/action", {action: "nodes.delay", name: leaf, recovery});
+        results.push([leaf, value.delay]);
+      }
+    }));
     if (state.delayJob !== job) return;
     for (const [key, delay] of results) state.delays.set(key, {delay, at: performance.now()});
     const count = results.filter(([, delay]) => delay).length;
@@ -2549,34 +2621,11 @@ async function measure(name = null, paths = false) {
     if (state.delayJob === job && state.noticeVersion === version) notice(error.message, "error");
   } finally {
     if (state.delayJob === job) {
-      state.delayJob = null;
+      for (const leaf of names) job.delete(leaf);
+      if (!job.size) state.delayJob = null;
       renderStatus();
       renderNodes();
     }
-  }
-}
-
-async function measureExits(id = null) {
-  const {token, egressBinding: binding} = state;
-  if (state.pending || !token || !binding || !activeFixedExit()) return;
-  const epoch = state.status.routing_epoch;
-  const group = tr("已审核出口");
-  setPending(true);
-  notice(id ? tr("正在测量节点延迟。") : tr("正在测量「{group}」的节点延迟。", {group}));
-  try {
-    const args = id ? {id, binding} : {binding};
-    const result = await request("/api/action", {action: "egress.delay", ...args});
-    if (token !== state.token || result.binding !== state.egressBinding || !activeFixedExit()
-        || epoch !== state.status.routing_epoch) return;
-    const entries = Object.entries(result.delays);
-    for (const [identity, delay] of entries) state.exitDelays.set(identity, delay);
-    const count = entries.filter(([, delay]) => delay).length;
-    notice(id ? tr(count ? "已更新节点延迟。" : "该节点未返回有效延迟。")
-      : tr("「{group}」延迟测试完成，{count}/{total} 个节点返回延迟。", {group, count, total: entries.length}), count ? "" : "error");
-  } catch (error) {
-    notice(error.message, "error");
-  } finally {
-    setPending(false);
   }
 }
 
@@ -2682,19 +2731,26 @@ element("cancel-speed").addEventListener("click", () => {
   if (state.pathJob) return cancelPathTest();
   stopSpeed();
   renderNodes();
-  notice("已取消测速，保留已完成的数据。");
+  notice("已停止测试，保留已完成的数据。");
 });
 window.addEventListener("pagehide", () => { stopSpeed(); renderNodes(); });
 element("test-paths").addEventListener("click", () => void measure(null, true));
 element("test-all-nodes").addEventListener("click", () => {
   if (element("chain-enabled").checked) void testPath(browseRole(), null, "delay");
-  else if (state.status?.routing_applied === "proxy-only") void measureExits();
+  else if (nodeRoute() === "proxy-only") void measureSpeed(null, "delay");
   else void measure();
 });
 element("reload-nodes").addEventListener("click", () => {
   void refresh({foreground: false});
 });
 element("egress-select").addEventListener("change", renderStatus);
+element("retry-route").addEventListener("click", () => {
+  if (state.status?.mode !== "blocked") return;
+  void change("proxy.on", {}, tr("已提交代理启用请求。"), {
+    title: tr("重试当前线路"),
+    copy: tr("保留当前路由和节点，重新启动代理并验证。验证通过前应用流量保持阻断。"),
+  });
+});
 element("proxy-toggle").addEventListener("click", () => {
   if (state.status?.mode === "direct") {
     void change("proxy.on", {}, tr("已提交代理启用请求。"));

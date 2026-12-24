@@ -513,7 +513,8 @@ def speed_request(settings, peer, pid, uid, session, request):
         raise Refused('local-session-required')
     fixed, path = 'id' in request, 'entry' in request
     selector = ('entry', 'binding') if path else ('id', 'binding') if fixed else ('name',)
-    request_fields(request, ('ticket', 'generation', 'direction', 'sample', *selector), ('exit',) if path else ())
+    optional = ('exit', 'more') if path else ('more',) if fixed else ()
+    request_fields(request, ('ticket', 'generation', 'direction', 'sample', *selector), optional)
     ticket = identifier(request, 'ticket', DIGEST)
     identifier(request, 'generation', DIGEST)
     if path:
@@ -528,7 +529,13 @@ def speed_request(settings, peer, pid, uid, session, request):
     elif (not isinstance(request['name'], str) or not 0 < len(request['name']) <= 256
           or any(ord(c) < 32 or ord(c) == 127 for c in request['name'])):
         raise Refused('invalid-request')
-    if (request['direction'] not in ('upload', 'download') and not (path and request['direction'] == 'delay')
+    if 'more' in request:
+        extra = request['more']
+        if (request['direction'] != 'delay' or request['sample'] != 'batch'
+                or not isinstance(extra, list) or not 1 <= len(extra) <= 11
+                or not all(isinstance(i, str) and DIGEST.fullmatch(i) for i in extra)):
+            raise Refused('invalid-request')
+    if (request['direction'] not in ('upload', 'download') and not ((path or fixed) and request['direction'] == 'delay')
             or request['sample'] not in ('single', 'batch')):
         raise Refused('invalid-request')
     props = session_properties(settings, session)
@@ -547,7 +554,7 @@ def speed_request(settings, peer, pid, uid, session, request):
         if callback.recv(4) != b'ok\n':
             raise Refused('session-required')
     payload = {key: value for key, value in request.items() if key not in ('ticket', 'action')}
-    if path:
+    if path or fixed:
         with socket.socket(socket.AF_UNIX) as worker:
             worker.settimeout(40)
             worker.connect('/run/mihomo-chain-measure.sock')
@@ -556,7 +563,7 @@ def speed_request(settings, peer, pid, uid, session, request):
             if peer in ready or worker not in ready:
                 raise Refused('speed-cancelled')
             with worker.makefile('rb') as reader:
-                result = json.loads(reader.readline(2048))
+                result = json.loads(reader.readline(4096))
     else:
         fd = peer.fileno()
         proc = subprocess.run([settings['routing'], 'probe-speed', str(fd)], pass_fds=(fd,),

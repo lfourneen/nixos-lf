@@ -11,6 +11,8 @@ let
   '' + lib.optionalString config.my.proxy.runtimeRouting ''
     flush set inet lf_filter exit_probe4
     flush set inet lf_filter exit_probe6
+    flush set inet lf_filter recovery_probe4
+    flush set inet lf_filter recovery_probe6
   '';
 
   # Reuse the exact C rules, including reply ownership and recovery exceptions.

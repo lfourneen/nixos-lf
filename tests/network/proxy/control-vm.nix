@@ -54,7 +54,7 @@ pkgs.testers.runNixOSTest {
             default = let original = profile.options.my.proxy.managedDnsTransport.default;
             in original // lib.optionalAttrs assurance {
               dns = original.dns // {
-                nameserver = [ "https://203.0.113.53/dns-query#${if recoveryOnly then "lf-dns" else "Fixture"}" ];
+                nameserver = [ "https://203.0.113.53/dns-query#${if recoveryOnly || chain then "lf-dns" else "Fixture"}" ];
                 default-nameserver = [ "tls://203.0.113.53:853" ];
                 proxy-server-nameserver = [ "https://203.0.113.53/dns-query#DIRECT" ];
                 nameserver-policy = { };
@@ -280,6 +280,7 @@ pkgs.testers.runNixOSTest {
         stateTool = ../../../system/config/network/proxy/state.py;
       } // lib.optionalAttrs (egressBrowser != null || chain) {
         speedCommand = config.my.proxy.routingCommand;
+        arm = config.my.proxy.modeScript;
         authorization = ../../../system/config/network/proxy/authorization.py;
       } // lib.optionalAttrs (egressBrowser != null) {
         browser = { package = egressBrowser; settings = egressBrowser.netsec.settings; };

@@ -135,9 +135,9 @@ def observe(settings, chain, policy, entry, exit_node=None):
 
 
 @contextmanager
-def trial(routing, settings, chain, candidate, *, preview=False):
+def trial(routing, settings, chain, candidate):
     address = ipaddress.ip_address(candidate['server'])
-    name = ('preview' if preview else 'trial') + str(address.version)
+    name = 'trial' + str(address.version)
     pair = f'{address} . {int(candidate["port"])}'
     def apply(namespace, enable):
         table = 'entry' if namespace else 'lf_routing'
@@ -148,7 +148,7 @@ def trial(routing, settings, chain, candidate, *, preview=False):
         if namespace:
             command = [settings['chain']['ip'], 'netns', 'exec', chain.NS, *command]
         subprocess.run(command, input=script, text=True, check=True, timeout=2, capture_output=True)
-    # Each mode has its own host set. Expiry bounds even an interrupted probe.
+    # Only C has a trial slot. Expiry bounds even an interrupted probe.
     with ExitStack() as stack:
         for namespace in (True, False):
             apply(namespace, True)
@@ -316,6 +316,37 @@ class Watch:
             self.last_probes[key] = (info, clock() + 300)
         return location, city
 
+    def retry_current(self, record):
+        """Recycle the same guests in C. Keep routing, pins and snapshots intact."""
+        state = self.state
+        if (record['routing_phase'] != 'ready' or record.get('pending_comparison')
+                or (state / 'status').read_text().strip() != 'blocked'):
+            return
+        cooldown = state / 'last-guest-retry.json'
+        if cooldown.exists() and clock() - self.routing.read(cooldown)['at'] < 600:
+            return
+        # tick already owns operator.lock. Don't interrupt a manual preview.
+        with (state / 'exit-probe.lock').open('a') as job:
+            fcntl.flock(job, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.routing.transition_locks(self.settings):
+                health = self.routing.read(state / 'health.json')
+                if (health.get('ok') is not False or health.get('reason') != 'node'
+                        or health.get('failure_streak', 0) < 5
+                        or not 0 <= clock() - health['monotonic_seconds'] <= 45
+                        or health['routing_epoch'] != record['routing_epoch']
+                        or self.routing.binding(self.settings) != record
+                        or self.auth.speed_binding(state.parent) is None):
+                    return
+                units = ['mihomo.service']
+                if record.get('chain'):
+                    units.append('mihomo-entry.service')
+                self.routing.atomic(cooldown, dict(at=clock()))
+                # Queue only while the verified C generation is locked. Startup
+                # and re-authorization subsequently run under the normal guards.
+                subprocess.run([self.settings['systemctl'], '--no-block', 'try-restart', *units],
+                               timeout=3, check=True, capture_output=True)
+                print('retry current route in C', record['routing_epoch'], len(units), flush=True)
+
     def tick(self):
         state, routing, settings = self.state, self.routing, self.settings
         if not (state / 'intent').exists() or (state / 'intent').read_text().strip() != 'proxy':
@@ -325,6 +356,7 @@ class Watch:
         record = routing.binding(settings)
         if not record.get('chain') or record['routing_phase'] != 'ready':
             self.epoch, self.reference = None, {}
+            self.retry_current(record)
             return
         if (state.parent / 'dns-policy/sleeping').exists():
             return
@@ -438,9 +470,11 @@ class Watch:
         if not self.reference or clock() >= self.until:
             self.next_diagnostic_probe = clock() + 30
             self.report(record, 'unobserved', role if samples[role] is None else None)
+            self.retry_current(record)
             return
         if samples[role] is not None:
             self.report(record, 'responsive' if cities[role] == self.cities[role] else 'different', role)
+            self.retry_current(record)
             return
         if role != 'entry' and any(cities[k] != self.cities[k] for k in roles if k != role):
             self.report(record, 'different', role)
@@ -448,6 +482,7 @@ class Watch:
         pool = list(candidates(routing, catalog, self.selected, role, self.excluded[role]))
         if not pool:
             self.report(record, 'no-candidate', role)
+            self.retry_current(record)
             return
         # One trial per round releases the operator lock between attempts.
         # Every automatic candidate precedes every manually reserved node.

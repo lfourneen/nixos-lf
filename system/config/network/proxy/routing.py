@@ -587,28 +587,26 @@ def table_views(settings, document, names=tuple(FIREWALL_TABLES.values()), *, re
     # nft echo can publish set elements separately and uses numeric protocols;
     # a live listing embeds the elements in the set and prints protocol names.
     objects = tables.get('lf_routing', {}).get('objects', {})
-    for family in (4, 6):
-        trial = objects.get('set:trial' + str(family))
-        maximum = 7000
-        if trial is None:
-            trial = objects.get('set:preview' + str(family))
-            maximum = 24000
-        if trial is None:
-            continue
-        # A live nft listing includes the number of active leases. The
-        # immutable declaration (including size and timeout) must still match.
-        count = trial.pop('count', 0)
-        entries = trial.pop('elem', [])
-        if type(count) is not int or count not in (0, 1) or len(entries) > 1:
-            raise ValueError('multiple entry probe leases')
-        for entry in entries:
-            data = entry.get('elem', {})
-            values = data.get('val', {}).get('concat', [])
-            timeout = data.get('timeout', trial.get('timeout', 0))
-            if (len(values) != 2 or not 0 < timeout <= maximum or not 0 <= data.get('expires', 0) <= timeout
-                    or ipaddress.ip_address(values[0]).version != family
-                    or type(values[1]) is not int or not 1 <= values[1] <= 65535):
-                raise ValueError('invalid entry probe lease')
+    for prefix, maximum, limit in (('trial', 7000, 1), ('preview', 24000, 48)):
+        for family in (4, 6):
+            trial = objects.get('set:' + prefix + str(family))
+            if trial is None:
+                continue
+            # A live nft listing includes the number of active leases. The
+            # immutable declaration (including size and timeout) must still match.
+            count = trial.pop('count', 0)
+            entries = trial.pop('elem', [])
+            slots = min(limit, trial.get('size', 1))
+            if type(count) is not int or not 0 <= count <= slots or len(entries) > slots:
+                raise ValueError('too many entry probe leases')
+            for entry in entries:
+                data = entry.get('elem', {})
+                values = data.get('val', {}).get('concat', [])
+                timeout = data.get('timeout', trial.get('timeout', 0))
+                if (len(values) != 2 or not 0 < timeout <= maximum or not 0 <= data.get('expires', 0) <= timeout
+                        or ipaddress.ip_address(values[0]).version != family
+                        or type(values[1]) is not int or not 1 <= values[1] <= 65535):
+                    raise ValueError('invalid entry probe lease')
     for name in ('nodes4', 'nodes6'):
         value = objects.get('set:' + name)
         if value is not None:

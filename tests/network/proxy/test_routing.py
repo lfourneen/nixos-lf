@@ -1,5 +1,5 @@
 """Immutable selection, failure boundaries, status binding and real DNS isolation."""
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import copy
 import importlib.util
 import json
@@ -344,6 +344,43 @@ class ChainTests(unittest.TestCase):
         self.assertNotIn(str(sample(3)[0]), json.dumps(request))
         self.assertNotIn(auto, json.dumps(request))
 
+    def test_retry_only_the_verified_blocked_route_after_persistent_node_failures(self):
+        settings = dict(self.settings, authorization_tool='auth', systemctl='systemctl')
+        self.enterContext(patch.object(routing, 'chain_tool', return_value=chain))
+        monitor = watch.Watch(settings, routing)
+        record = dict(self.record, routing_phase='ready', chain=self.request)
+        selected = self.enterContext(patch.object(routing, 'binding', return_value=record))
+        self.enterContext(patch.object(routing, 'transition_locks', side_effect=lambda _: nullcontext()))
+        restart = self.enterContext(patch.object(subprocess, 'run'))
+        self.enterContext(patch('builtins.print'))
+        (self.root / 'status').write_text('blocked')
+        proof = dict(ok=False, reason='node', failure_streak=5, routing_epoch=2, monotonic_seconds=watch.clock())
+        for invalid in (dict(reason='dns'), dict(ok=True), dict(failure_streak=4), dict(routing_epoch=1),
+                        dict(monotonic_seconds=watch.clock()-60)):
+            routing.atomic(self.root / 'health.json', proof | invalid)
+            monitor.retry_current(record)
+        routing.atomic(self.root / 'health.json', proof)
+        selected.return_value = dict(record, routing_epoch=3)
+        monitor.retry_current(record)
+        selected.return_value = record
+        self.source.speed_binding.return_value = None
+        monitor.retry_current(record)
+        self.source.speed_binding.return_value = 'active'
+        monitor.retry_current(dict(record, pending_comparison=True))
+        (self.root / 'status').write_text('proxy')
+        monitor.retry_current(record)
+        restart.assert_not_called()
+        (self.root / 'status').write_text('blocked')
+        monitor.retry_current(record)
+        monitor.retry_current(record)
+        restart.assert_called_once()
+        self.assertEqual(restart.call_args.args[0],
+                         ['systemctl', '--no-block', 'try-restart', 'mihomo.service', 'mihomo-entry.service'])
+        routing.atomic(self.root / 'last-guest-retry.json', dict(at=watch.clock()-601))
+        selected.return_value = dict(record, chain=None)
+        monitor.retry_current(selected.return_value)
+        self.assertEqual(restart.call_args.args[0], ['systemctl', '--no-block', 'try-restart', 'mihomo.service'])
+
     def test_probe_journal_explains_incomplete_and_rotating_paths_without_addresses(self):
         addresses = ['8.8.8.8', '2001:4860:4860::8888', 'US']
         valid = dict(ipv4='ok', ipv6='ok', sample=addresses)
@@ -381,9 +418,9 @@ class ChainTests(unittest.TestCase):
             self.assertEqual(guard.count('timeout 7s; size 1;'), 2 if blocked else 0)
             self.assertEqual(any('@trial4' in line for line in post), blocked)
             self.assertEqual(any('@trial6' in line for line in post), blocked)
-            self.assertEqual(guard.count('timeout 24s; size 1;'), 0 if blocked else 2)
-            self.assertEqual(any('@preview4' in line for line in post), not blocked)
-            self.assertEqual(any('@preview6' in line for line in post), not blocked)
+            self.assertEqual(guard.count('timeout 24s; size 48;'), 2)
+            self.assertTrue(any('@preview4' in line for line in post))
+            self.assertTrue(any('@preview6' in line for line in post))
             self.assertNotIn('1.1.1.2 tcp dport 8443 accept', guard)
 
     def test_off_revokes_entry_and_probes_before_files_disappear(self):
@@ -595,6 +632,21 @@ class SpeedTests(unittest.TestCase):
         self.assertEqual(self.client.recv(64), b'{"delay": 23}\n')
         self.client.close()
         routing.measurement_reply(self.peer.fileno(), {'error': 'controller-denied'})
+
+    def test_cancelling_one_preview_leaves_overlapping_leases_intact(self):
+        cfg = dict(self.cfg, ipv6=True, nft='nft')
+        endpoints = {(4, '1.1.1.1', 'tcp', 443)}
+        with patch.object(subprocess, 'run') as nft, ExitStack() as slow:
+            probe.preview_lease(cfg, chain, False, True, endpoints, slow)
+            with ExitStack() as cancelled:
+                probe.preview_lease(cfg, chain, False, True, endpoints | {(4, '8.8.8.8', 'tcp', 443)}, cancelled)
+            script = nft.call_args.kwargs['input']
+            self.assertIn('destroy element inet lf_filter recovery_probe4', script)
+            self.assertIn('8.8.8.8', script)
+            self.assertNotIn('1.1.1.1', script)
+        self.assertIn('1.1.1.1', nft.call_args.kwargs['input'])
+        self.assertNotIn('flush', str(nft.call_args_list))
+        self.assertFalse(list(self.root.glob('preview-*.lock')))
 
     def test_chain_delay_only_reports_bounded_attempts_and_fixed_categories(self):
         with patch('builtins.print') as journal:

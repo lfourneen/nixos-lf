@@ -123,14 +123,51 @@ def rules_lease_active(root=Path('/run'), now=None):
     return routing_lease_active(root, now, target='rules')
 
 
+def blocked_measurement(root, policy, source, verified, public_snapshot):
+    """Identify a verified C generation without granting an application lease."""
+    state = root / 'proxy-mode'
+    boot = (state / 'boot-id').read_text().strip()
+    epoch = state / 'authorization-epoch'
+    revocation = epoch.read_text().strip() if epoch.exists() else '0'
+    now = time.clock_gettime(time.CLOCK_BOOTTIME)
+    heartbeat = read(state / 'heartbeat.json')
+    selection = read(state / 'routing.json')
+    version = policy['policy_version']
+    snapshot = source['snapshot']
+    keys = (*ROUTING_BINDING, 'routing_requested', 'routing_applied', 'routing_phase',
+            'egress_epoch', 'egress_requested', 'chain')
+    if (not boot or not snapshot or not source['source_id'] or not source['revision']
+            or not revocation or not version or not selection['routing_epoch'] or not selection['routing_policy_digest']
+            or any(value['boot_id'] != boot for value in (selection, source, verified))
+            or any(policy.get(key) != selection.get(key) for key in keys)
+            or selection['isolation_backend'] != 'microvm'
+            or selection['routing_requested'] not in ('rules', 'proxy-only')
+            or selection['routing_phase'] not in ('ready', 'verifying', 'failed')
+            or selection.get('pending_comparison') or (state / 'chain-stopping').exists()
+            or (state / 'intent').read_text().strip() != 'proxy'
+            or (state / 'status').read_text().strip() != 'blocked'
+            or (root / 'dns-policy/sleeping').exists() or (root / 'netsec/failed').exists()
+            or verified['result'] not in ('ok', 'degraded') or verified['version'] != version or verified['detail'] != 'blocked'
+            or heartbeat['mode'] != 'blocked' or heartbeat['policy_version'] != version
+            or not 0 <= now - heartbeat['monotonic_seconds'] <= 120
+            or not 0 <= now - verified['monotonic_seconds'] <= 420
+            or not public_snapshot and (state / 'config-digest').read_text().strip() != snapshot):
+        return None
+    fields = ['blocked-measurement', boot, version, revocation, source['source_id'], source['revision'],
+              snapshot, *[selection.get(key) for key in keys]]
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
 def speed_binding(root=Path('/run'), *, public_snapshot=False):
-    """Bind a measurement to the serving generation, across ordinary lease renewals."""
+    """Bind diagnostics to the exact generation. Only B consumes a serving lease."""
     state = root / 'proxy-mode'
     try:
         source = read(state / 'source.json')
-        lease = read(state / 'authorization.json')
         verified = read(root / 'netsec/state.json')
         policy = read(state / 'state.json')
+        if policy.get('mode') == 'blocked':
+            return blocked_measurement(root, policy, source, verified, public_snapshot)
+        lease = read(state / 'authorization.json')
         if (not lease.get('core_stamp') or not source.get('source_id') or not source.get('revision')
                 or policy.get('routing_applied') not in ('rules', 'proxy-only')
                 or source.get('snapshot') != lease['digest'] or source.get('boot_id') != lease['boot_id']

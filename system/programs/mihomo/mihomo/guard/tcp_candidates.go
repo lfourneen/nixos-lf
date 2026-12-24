@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"sync"
 	"time"
 
 	C "github.com/metacubex/mihomo/constant"
@@ -85,7 +86,8 @@ func raceTCP[T io.Closer](ctx context.Context, candidates []netip.Addr, dial fun
 // this link. The adapter still sees the original peer for TLS and handshakes.
 type chainDialer struct {
 	C.Dialer
-	relay string
+	relay   string
+	streams <-chan net.Conn
 }
 
 func (d chainDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
@@ -94,7 +96,7 @@ func (d chainDialer) DialContext(ctx context.Context, network, address string) (
 	}
 	if d.relay == "" {
 		select {
-		case conn := <-probeStreams:
+		case conn := <-d.streams:
 			return conn, nil
 		default:
 			return nil, errors.New("no remaining probe stream")
@@ -110,19 +112,21 @@ func (d chainDialer) ListenPacket(context.Context, string, string, netip.AddrPor
 
 // Only the short-lived observation command supplies these anonymous streams.
 // They are connected to a single pinned peer before carrying a TLS request.
-var probeStreams <-chan net.Conn
+var probeStreams sync.Map
 
-func SetProbeStreams(streams <-chan net.Conn) { probeStreams = streams }
+func SetProbeStreams(name string, streams <-chan net.Conn) { probeStreams.Store(name, streams) }
 
 func WithChain(d C.Dialer, name string) C.Dialer {
 	if Chain() {
+		// Each preview leaf owns disjoint streams to its own pinned exit.
+		if streams, ok := probeStreams.Load(name); ok {
+			return chainDialer{Dialer: d, streams: streams.(<-chan net.Conn)}
+		}
 		switch name {
-		case "lf-chain-observer":
-			return chainDialer{d, ""}
 		case "lf-exit":
-			return chainDialer{d, "10.255.252.2:19001"}
+			return chainDialer{Dialer: d, relay: "10.255.252.2:19001"}
 		case "lf-identity-exit":
-			return chainDialer{d, "10.255.252.2:19002"}
+			return chainDialer{Dialer: d, relay: "10.255.252.2:19002"}
 		}
 	}
 	return d

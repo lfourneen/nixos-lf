@@ -91,6 +91,7 @@ let
   settings = pkgs.writeText "proxy-routing.json" (builtins.toJSON (if p.runtimeRouting then {
     state = "/run/proxy-mode";
     runtime = "/run/mihomo-core";
+    systemctl = "${pkgs.systemd}/bin/systemctl";
     inherit policies artifacts;
     enabled = p.runtimeRouting;
     stage_settings = config.my.proxy.stageSettings;
@@ -195,7 +196,7 @@ in
         SocketMode = "0600";
         Accept = true;
         RemoveOnStop = true;
-        MaxConnections = 2;
+        MaxConnections = 5;
       };
     };
     systemd.services."mihomo-chain-measure@" = lib.mkIf p.runtimeRouting {

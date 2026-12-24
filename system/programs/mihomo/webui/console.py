@@ -36,6 +36,7 @@ REQUEST_LIMIT = 32768
 REPLY_LIMIT = 2 * 1024 * 1024
 CONTROLLER_REPLY_LIMIT = 8 * 1024 * 1024
 DELAY_PROBE_MS = 4500
+BATCH_DELAY_MS = 2200
 GROUP_DELAY_SECONDS = 40
 STARTUP_SECONDS = 5
 SESSION_SECONDS = 6 * 60 * 60
@@ -362,7 +363,7 @@ def node_action(settings, action, args):
             delays = controller(settings, "GET", f"/proxies/{quote(group, safe='')}/recovery-delay",
                                 timeout=GROUP_DELAY_SECONDS)
             return {"delays": {name: delay_ms(value) for name, value in delays.items() if name in names}}
-        query = urlencode({"timeout": DELAY_PROBE_MS, "url": settings["delay_url"]})
+        query = urlencode({"timeout": BATCH_DELAY_MS, "url": settings["delay_url"]})
         # The managed core budgets up to 30 additional seconds for queued probes.
         # Its group endpoint returns 504 when no member produces a result.
         delays = controller(settings, "GET", f"/group/{quote(group, safe='')}/delay?{query}",
@@ -512,7 +513,7 @@ def public_status(settings):
             recovered = sample.get("recovered_at")
             if type(recovered) in (int, float) and 0 < recovered <= sample["at"]:
                 public["application_health"]["recovered_at"] = int(recovered)
-    if public.get("ready") is True and settings.get("authorization"):
+    if (public.get("ready") is True or public.get("mode") == "blocked") and settings.get("authorization"):
         public["speed_binding"] = speed_binding(settings)
     return public
 
@@ -522,6 +523,19 @@ def speed_binding(settings):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.speed_binding(public_snapshot=True)
+
+
+def path_delay_result(value):
+    if not isinstance(value, dict):
+        raise RequestError("invalid-backend-response", 502)
+    if value.get("error") in ("overlapping-chain-endpoints", "chain-node-unavailable"):
+        return {"error": value["error"]}
+    result = {"delay": delay_ms(value.get("delay"))}
+    if value.get("attempts") == 2:
+        result["fallback"] = True
+    if not result["delay"] and value.get("reason") in ("timeout", "transport", "tls-certificate", "policy", "failed"):
+        result["reason"] = value["reason"]
+    return result
 
 
 def speed_result(value, args):
@@ -599,9 +613,11 @@ def validate_action(action, args):
             optional = {"exit": valid_digest}
         else:
             required = {"generation": valid_digest, "sample": lambda s: s in ("single", "batch"),
-                        "direction": lambda d: d in ("download", "upload")}
+                        "direction": lambda d: d in ("download", "upload") or d == "delay" and "id" in args}
             required.update({"id": valid_digest, "binding": valid_digest} if "id" in args else {"name": node_name})
             optional = {}
+        if args.get("direction") == "delay" and args.get("sample") == "batch":
+            optional["more"] = lambda ids: isinstance(ids, list) and 1 <= len(ids) <= 11 and all(map(valid_digest, ids))
     else:
         raise RequestError("unknown-action", 404)
 
@@ -703,7 +719,7 @@ class Sessions:
         self.failures = collections.deque(maxlen=15)
         self.starting_until = session_time() + STARTUP_SECONDS
         self.stopped = False
-        self.speed = None
+        self.transfers = {}
 
     def prune(self, now):
         self.pair_codes = {key: until for key, until in self.pair_codes.items() if until > now}
@@ -767,24 +783,23 @@ class Sessions:
             self.prune(session_time())
             if token not in self.tokens:
                 raise RequestError("session-required", 401)
-            if self.speed is not None:
+            if len(self.transfers) >= 4:
                 raise RequestError("controller-busy", 409)
-            self.speed = (ticket, token)
-            self.claimed = False
+            self.transfers[ticket] = (token, False)
         try:
             yield ticket
         finally:
             with self.lock:
-                self.speed = None
+                self.transfers.pop(ticket, None)
 
     def transferring(self, ticket, *, claim=False):
         with self.lock:
             self.prune(session_time())
-            if (not self.speed or not hmac.compare_digest(self.speed[0], ticket)
-                    or self.speed[1] not in self.tokens or claim and self.claimed):
+            token, claimed = self.transfers.get(ticket, (None, False))
+            if token not in self.tokens or claim and claimed:
                 return False
             if claim:
-                self.claimed = True
+                self.transfers[ticket] = (token, True)
             return True
 
 
@@ -919,8 +934,10 @@ class Handler(BaseHTTPRequestHandler):
         validate_action("speed.measure", args)
         settings = self.server.settings
         status = public_status(settings)
-        mode = status.get("routing_applied")
-        if (status.get("mode") != "proxy" or status.get("ready") is not True or mode not in ("proxy-only", "rules")
+        recovery = status.get("mode") == "blocked"
+        mode = status.get("routing_requested") if recovery else status.get("routing_applied")
+        if (not (recovery or status.get("mode") == "proxy" and status.get("ready") is True)
+                or mode not in ("proxy-only", "rules")
                 or ("entry" not in args and (status.get("chain") or ("id" in args) != (mode == "proxy-only")))
                 or status.get("speed_binding") != args["generation"]):
             raise RequestError("controller-denied", 409)
@@ -934,13 +951,12 @@ class Handler(BaseHTTPRequestHandler):
             if not active() or speed_binding(settings) != args["generation"]:
                 raise RequestError("speed-cancelled", 409)
             if args["direction"] == "delay":
-                result = {"delay": delay_ms(value.get("delay"))}
-                if value.get("attempts") == 2:
-                    result["fallback"] = True
-                if not result["delay"] and value.get("reason") in ("timeout", "transport", "tls-certificate",
-                                                                  "policy", "failed"):
-                    result["reason"] = value["reason"]
-                return result
+                if "more" in args:
+                    rows = value.get("results")
+                    if not isinstance(rows, list) or len(rows) != 1 + len(args["more"]):
+                        raise RequestError("invalid-backend-response", 502)
+                    return {"results": [path_delay_result(row) for row in rows]}
+                return path_delay_result(value)
             return speed_result(value, args)
 
     def post_data(self):
@@ -1451,7 +1467,7 @@ def perform_serve(settings, control_path, session):
             web.preferences_path = None
             web.preferences = dict(DEFAULT_PREFERENCES)
         callback = f"\0lf-mihomo-speed-{os.getuid()}-{os.getpid()}"
-        with PairSocket(callback, SpeedHandler, limit=2) as speed, PairSocket(str(control_path), PairHandler, limit=2) as ipc:
+        with PairSocket(callback, SpeedHandler, limit=5) as speed, PairSocket(str(control_path), PairHandler, limit=2) as ipc:
             identity = control_path.lstat()
             serving = False
             try:

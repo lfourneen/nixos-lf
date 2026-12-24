@@ -165,6 +165,7 @@ in {
     flush chain inet lf_filter lf_blocked_guard
     add rule inet lf_filter lf_blocked_guard ${policyGuard.stamp [ "mode" ]}
     ${lib.optionalString config.my.proxy.runtimeRouting "add rule inet lf_filter lf_blocked_guard meta mark ${sourceRecoveryConnmark} ct mark ${sourceRecoveryConnmark} accept"}
+    ${lib.optionalString config.my.proxy.runtimeRouting "add rule inet lf_filter lf_blocked_guard meta mark ${config.my.proxy.firewallMarks.exitProbeConnmark} ct mark ${config.my.proxy.firewallMarks.exitProbeConnmark} accept"}
     ${lib.optionalString tunnelEnabled ''
     ${probe "lf_blocked_guard" "accept"}
     add rule inet lf_filter lf_blocked_guard ${outer} accept

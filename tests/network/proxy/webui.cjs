@@ -168,20 +168,27 @@ async function checkChainList(page, calls, status, pause) {
   assert.equal(calls.length, start);
   await delay.click();
   const measured = await run();
-  assert.deepEqual(measured.map(item => item.exit), chainNodes.slice(1).map(node => node.id));
+  assert.equal(measured.length, 1);
+  assert.deepEqual(measured.flatMap(item => [item.exit, ...item.more]), chainNodes.slice(1).map(node => node.id));
   assert(measured.every(item => item.action === "speed.measure" && item.direction === "delay"
     && item.entry === ids[0] && item.generation === status.speed_binding && item.binding === ids[0]));
   assert.match(await rows.last().innerText(), /64 ms/);
   assert.match(await rows.nth(4).innerText(), /HTTPS 会话超时|HTTPS session timed out/);
   assert.match(await rows.nth(5).innerText(), /备用 DNS 目标|Backup DNS target/);
+  if (page.viewportSize().width > 1000) {
+    const positions = await rows.evaluateAll(items => items.map(item =>
+      [...item.querySelectorAll(".data-actions button")].map(button => Math.round(button.getBoundingClientRect().right))));
+    assert.equal(positions[0].length, 3);
+    assert.deepEqual(positions[4], positions[0], "wrapped timeout moved the actions");
+  }
   assert.doesNotMatch(await rows.nth(2).innerText(), /备用 DNS 目标|Backup DNS target/);
   assert(await list.evaluate(el => el.scrollWidth <= el.clientWidth));
   assert.match(await page.locator("#chain-exit-test").innerText(), /64 ms/);
   await speed.click();
   const transfers = await run();
-  assert.deepEqual(transfers.map(item => [item.entry, item.exit, item.direction]),
+  assert.deepEqual(transfers.map(item => [item.entry, item.exit, item.direction]).sort(),
     chainNodes.slice(1).flatMap(node => (node.id === reserve ? ["download"] : ["download", "upload"])
-      .map(direction => [ids[0], node.id, direction])));
+      .map(direction => [ids[0], node.id, direction])).sort());
   assert.match(await rows.nth(3).innerText(), /端点冲突|Endpoint conflict/);
   assert.doesNotMatch(await rows.nth(3).innerText(), /64 ms/);
   assert.match(await rows.last().innerText(), /Mbps/);
@@ -203,7 +210,8 @@ async function checkChainList(page, calls, status, pause) {
   await delay.click();
   assert.match(await page.locator("#confirmation-copy").innerText(), /5 .*入口|5 entries/);
   const entries = await run();
-  assert.deepEqual(entries.map(item => item.entry), chainNodes.filter((_, i) => ![1, 2].includes(i)).map(node => node.id));
+  assert.equal(entries.length, 1);
+  assert.deepEqual(entries.flatMap(item => [item.entry, ...item.more]), chainNodes.filter((_, i) => ![1, 2].includes(i)).map(node => node.id));
   assert(entries.every(item => !("exit" in item)));
   assert.match(await page.locator("#chain-entry-backups").innerText(), /64 ms/);
   await page.locator("#chain-exit-test").getByText(/浏览节点|Browse nodes/).click();
@@ -216,7 +224,8 @@ async function checkChainList(page, calls, status, pause) {
   await page.locator("#cancel-speed").click();
   resume();
   await page.evaluate(() => refresh());
-  assert.equal(calls.length, offset + 1);
+  assert.equal(calls.length, offset + 3);
+  assert(calls.slice(offset).every(item => item.direction === "download"));
   assert(await page.locator("#speed-progress").isHidden());
   assert(await delay.isEnabled());
   assert.equal(await page.locator("#chain-entry").inputValue(), ids[0]);
@@ -238,6 +247,17 @@ async function checkChainList(page, calls, status, pause) {
   assert(await list.evaluate(el => el.scrollTop > 0
     && el.lastElementChild.getBoundingClientRect().top < el.getBoundingClientRect().bottom));
   assert.equal(await page.locator("#chain-exit").inputValue(), ids[2]);
+  const begin = calls.length;
+  const resumeBatch = pause();
+  await delay.click();
+  await Promise.all([pressed(), confirm.click()]);
+  await page.waitForFunction(() => state.pathJob?.running === 4);
+  resumeBatch();
+  await page.waitForFunction(() => !state.pathJob);
+  const batches = calls.slice(begin);
+  assert.equal(batches.length, 12);
+  assert(batches.every(item => item.more.length <= 11 && item.direction === "delay"));
+  assert.deepEqual(batches.flatMap(item => [item.exit, ...item.more]).sort(), chainNodes.slice(1).map(node => node.id).sort());
   chainNodes.length = original;
   await page.evaluate(() => refresh());
 }
@@ -383,7 +403,8 @@ async function checkChain(page, calls, fixed, status, pause) {
   await page.evaluate(() => refresh());
   release();
   assert(await page.locator("#speed-progress").isHidden());
-  assert.equal(calls.length, offset + 1);
+  assert.equal(calls.length, offset + 3);
+  assert(calls.slice(offset).every(item => item.direction === "download"));
   assert.doesNotMatch(await page.locator("#chain-identity option:checked").innerText(), /Mbps/);
   assert.doesNotMatch(await page.locator("#chain-entry-backups").innerText(), /64 ms/);
   const resume = pause();
@@ -412,10 +433,20 @@ async function checkChain(page, calls, fixed, status, pause) {
     await page.evaluate(() => refresh());
     assert.match(await page.locator("#mode-detail").textContent(), /双跳验证未通过|Chain verification failed/);
     assert(await page.locator("#recovery").isHidden());
-    assert(await page.locator("#chain-entry-test [data-measure=delay]").isDisabled());
-    assert(await page.locator("#speed-all-nodes").isDisabled());
+    assert(await page.locator("#chain-entry-test [data-measure=delay]").isEnabled());
+    assert(await page.locator("#speed-all-nodes").isEnabled());
+    assert(await page.locator("#test-all-nodes").isEnabled());
+    assert(await page.locator("#node-list [data-measure]:enabled").count() > 0);
+    assert(!await page.locator("#retry-route").evaluate(button => button.hidden));
+    await page.evaluate(() => { state.action = "proxy.on"; setPending(true); });
+    assert(await page.locator("#chain-entry-test [data-measure=speed]").isEnabled());
+    assert(await save.isDisabled());
+    await page.evaluate(() => { state.action = "proxy.off"; setPending(true); });
     assert(await page.locator("#test-all-nodes").isDisabled());
-    assert.equal(await page.locator("#node-list [data-measure]:enabled").count(), 0);
+    await page.evaluate(() => { state.action = null; setPending(false); });
+    await page.locator("#test-all-nodes").click();
+    await page.locator('#confirmation [value="continue"]').click();
+    await page.waitForFunction(() => !state.pathJob && state.pathSamples.size > 1);
     assert(await save.isEnabled());
   }
   const count = calls.length;
@@ -543,10 +574,16 @@ async function check(browser, {fixed, language, width}) {
         if (body.direction === "download" && body.exit === reserve) {
           return route.fulfill({status: 409, json: {ok: false, error: "overlapping-chain-endpoints"}});
         }
-        return route.fulfill({json: {ok: true, result: body.direction === "delay"
-          ? (body.exit === chainNodes[4].id ? {delay: null, reason: "timeout", fallback: true}
-            : {delay: 64, fallback: body.exit === chainNodes[5].id})
-          : {status: "ok", mbps: 24.25, setup_ms: 43}}}).catch(() => {});
+        if (body.direction !== "delay") {
+          return route.fulfill({json: {ok: true, result: {status: "ok", mbps: 24.25, setup_ms: 43}}}).catch(() => {});
+        }
+      }
+      if (body.action === "speed.measure" && body.direction === "delay") {
+        const delay = id => id === chainNodes[4].id ? {delay: null, reason: "timeout", fallback: true}
+          : {delay: 64, fallback: id === chainNodes[5].id};
+        const primary = body.exit || body.entry || body.id;
+        const result = body.more ? {results: [primary, ...body.more].map(delay)} : delay(primary);
+        return route.fulfill({json: {ok: true, result}}).catch(() => {});
       }
       if (body.action === "nodes.delay-group") {
         return route.fulfill({json: {ok: true, result: {delays: {Aurora: 41, Gemini: null}}}});
@@ -596,7 +633,8 @@ async function check(browser, {fixed, language, width}) {
     assert.equal(calls.length, 6);
     for (let i = 0; i < 6; i++) {
       const node = nodes[Math.floor(i / 2)];
-      assert.deepEqual(calls[i], {action: "speed.measure", generation: ids[0], sample: "batch",
+      const transfers = calls.filter(item => fixed ? item.id === node.id : item.name === node.name);
+      assert.deepEqual(transfers[i % 2], {action: "speed.measure", generation: ids[0], sample: "batch",
         direction: i % 2 ? "upload" : "download", ...(fixed ? {id: node.id, binding: ids[2]} : {name: node.name})});
     }
     assert.match(await first.innerText(), cn ? /超时/ : /Timed out/);
@@ -730,6 +768,40 @@ async function check(browser, {fixed, language, width}) {
       Object.assign(status, healthy);
       await page.evaluate(() => refresh());
     }
+    // Separate row actions can be in flight at the same time, even in C.
+    const beforeTests = {...status};
+    Object.assign(status, {mode: "blocked", ready: false, speed_binding: ids[2],
+      routing_requested: fixed ? "proxy-only" : "rules"});
+    await page.evaluate(() => refresh());
+    const offset = calls.length;
+    hold = new Promise(resolve => { release = resolve; });
+    await speed.click();
+    const next = page.locator("#node-list .data-row").nth(1);
+    await page.waitForFunction(() => state.speedJob?.busy.size === 1);
+    assert(await next.locator("button").first().isEnabled());
+    assert(await next.locator("button").nth(1).isEnabled());
+    await next.locator("button").first().click();
+    await page.waitForFunction(() => state.speedJob?.busy.size === 2);
+    release();
+    await page.waitForFunction(() => !state.speedJob);
+    assert.deepEqual(calls.slice(offset).map(item => item.direction).sort(), ["download","download","upload","upload"]);
+    if (fixed) {
+      await page.locator("#test-all-nodes").click();
+      await page.waitForFunction(() => !state.speedJob && state.exitDelays.size === 3);
+      assert.match(await first.innerText(), /64 ms/);
+    } else {
+      await picker.selectOption("");
+      await page.locator("#test-all-nodes").click();
+      await page.waitForFunction(() => !state.delayJob && state.delays.has("Aurora"));
+      assert.deepEqual(calls.at(-1), {action: "nodes.delay-group", group: "lf-remote", recovery: true});
+      await picker.selectOption(appGroup);
+    }
+    await page.locator('nav a[href="#overview"]').click();
+    await page.locator("#retry-route").click();
+    assert.match(await page.locator("#confirmation-copy").innerText(), /验证通过前|stay blocked/);
+    await page.locator('#confirmation [value="cancel"]').click();
+    Object.assign(status, beforeTests);
+    await page.evaluate(() => refresh());
     await checkOverview(page, fixed);
     if (!fixed && language === "en") await checkInstrumentMotion(page);
     await checkChain(page, calls, fixed, status, () => {

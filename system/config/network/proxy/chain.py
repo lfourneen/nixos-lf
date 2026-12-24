@@ -343,13 +343,13 @@ WAN_IP = {4: '10.255.252.6', 6: 'fd46:6c66:656e:1::2'}
 LOCAL = '10.255.252.1'
 
 
-def probe_sets(name, seconds):
-    return ''.join(f'set {name}{family} {{ type ipv{family}_addr . inet_service; flags timeout; timeout {seconds}s; size 1; }}\n'
+def probe_sets(name, seconds, size=1):
+    return ''.join(f'set {name}{family} {{ type ipv{family}_addr . inet_service; flags timeout; timeout {seconds}s; size {size}; }}\n'
                    for family in (4, 6))
 
 
 TRIAL_SETS = probe_sets('trial', 7)
-PREVIEW_SETS = probe_sets('preview', 24)
+PREVIEW_SETS = probe_sets('preview', 24, 48)
 
 
 def host_filter(settings, limits, strict, *, blocked=False):
@@ -369,23 +369,23 @@ def host_filter(settings, limits, strict, *, blocked=False):
                        f'oifname "{WAN}" iifname {uplinks} {reply} accept'])
         after.extend([f'iifname "{WAN}" oifname {uplinks} ct original {family} saddr {source} '
                       f'{family} daddr {ip} tcp dport {port}', f'oifname "{WAN}" iifname {uplinks} {reply}'])
-    # Recovery in C and explicit desktop measurements in B use disjoint
-    # sets. Replacing the table revokes the lease across either transition.
-    lease = 'trial' if blocked else 'preview'
+    # Autonomous trials never share their one slot with paired measurements.
+    # Replacing the table revokes all previews across either transition.
     sets = ''
     if limits['outer']:
-        sets = TRIAL_SETS if blocked else PREVIEW_SETS
-        for version, family in ((4, 'ip'), (6, 'ip6')):
-            source = WAN_IP[version]
-            forward = (f'{family} saddr {source} {family} daddr . tcp dport @{lease}{version}')
-            reverse = (f'ct direction reply ct state established ct original {family} saddr {source} '
-                       f'ct protocol tcp ct original {family} daddr . ct original proto-dst @{lease}{version}')
-            before.extend([f'iifname "{WAN}" {forward} meta mark set {mark} accept',
-                           f'iifname {uplinks} {reverse} meta mark set {mark} accept'])
-            checks.extend([f'iifname "{WAN}" oifname {uplinks} {forward} accept',
-                           f'oifname "{WAN}" iifname {uplinks} {reverse} accept'])
-            after.extend([f'iifname "{WAN}" oifname {uplinks} ct original {family} saddr {source} '
-                          f'{family} daddr . tcp dport @{lease}{version}', f'oifname "{WAN}" iifname {uplinks} {reverse}'])
+        sets = PREVIEW_SETS + (TRIAL_SETS if blocked else '')
+        for lease in (('preview', 'trial') if blocked else ('preview',)):
+            for version, family in ((4, 'ip'), (6, 'ip6')):
+                source = WAN_IP[version]
+                forward = (f'{family} saddr {source} {family} daddr . tcp dport @{lease}{version}')
+                reverse = (f'ct direction reply ct state established ct original {family} saddr {source} '
+                           f'ct protocol tcp ct original {family} daddr . ct original proto-dst @{lease}{version}')
+                before.extend([f'iifname "{WAN}" {forward} meta mark set {mark} accept',
+                               f'iifname {uplinks} {reverse} meta mark set {mark} accept'])
+                checks.extend([f'iifname "{WAN}" oifname {uplinks} {forward} accept',
+                               f'oifname "{WAN}" iifname {uplinks} {reverse} accept'])
+                after.extend([f'iifname "{WAN}" oifname {uplinks} ct original {family} saddr {source} '
+                              f'{family} daddr . tcp dport @{lease}{version}', f'oifname "{WAN}" iifname {uplinks} {reverse}'])
     before.append(f'iifname "{WAN}" counter drop')
     checks.extend([f'iifname "{WAN}" counter drop', f'oifname "{WAN}" counter drop'])
     if not limits['outer']:

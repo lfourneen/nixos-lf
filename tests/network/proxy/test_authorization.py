@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -70,6 +71,42 @@ class AuthorizationTests(unittest.TestCase):
         self.assertIsNone(generation())
         self.write('authorization.json', lease)
         (self.state / 'authorization-epoch').write_text('1')
+        self.assertIsNone(generation())
+
+    def test_blocked_measurement_generation_is_not_an_application_lease(self):
+        now = time.clock_gettime(time.CLOCK_BOOTTIME)
+        policy = dict(mode='blocked', policy_version=7, isolation_backend='microvm', routing_epoch=2,
+                      routing_policy_digest='policy', routing_requested='rules', routing_applied='rules',
+                      routing_phase='ready', boot_id='boot')
+        self.write('state.json', policy)
+        self.write('routing.json', policy)
+        (self.state / 'status').write_text('blocked')
+        (self.root / 'netsec').mkdir()
+        self.write('../netsec/state.json', dict(version=7, result='ok', detail='blocked', boot_id='boot', monotonic_seconds=now))
+        self.write('heartbeat.json', dict(mode='blocked', policy_version=7, monotonic_seconds=now))
+        self.write('source.json', dict(source_id='a', revision=1, boot_id='boot', snapshot='digest'))
+        def generation():
+            return authorization.speed_binding(self.root)
+        initial = generation()
+        self.assertTrue(initial)
+        self.assertEqual(initial, authorization.speed_binding(self.root, public_snapshot=True))
+        self.assertFalse((self.state / 'authorization.json').exists())
+        (self.state / 'authorization-epoch').write_text('2')
+        self.assertTrue(generation())
+        self.assertNotEqual(initial, generation())
+        for mismatch in (dict(routing_epoch=3), dict(routing_phase='preparing'), dict(boot_id='old'),
+                         dict(pending_comparison=True), dict(chain={'entry': 'other'})):
+            self.write('routing.json', policy | mismatch)
+            self.assertIsNone(generation())
+        self.write('routing.json', policy)
+        for name in ('../dns-policy/sleeping', '../netsec/failed', 'chain-stopping'):
+            (self.state / name).touch()
+            self.assertIsNone(generation())
+            (self.state / name).unlink()
+        (self.state / 'intent').write_text('direct')
+        self.assertIsNone(generation())
+        (self.state / 'intent').write_text('proxy')
+        self.write('heartbeat.json', dict(mode='blocked', policy_version=7, monotonic_seconds=now-121))
         self.assertIsNone(generation())
 
     def test_once_only_remaining_lifetime_and_fresh_recovery(self):

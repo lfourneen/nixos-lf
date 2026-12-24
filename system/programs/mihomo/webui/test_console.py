@@ -279,7 +279,7 @@ class ConsoleTests(unittest.TestCase):
                 thread.join()
                 server.server_close()
 
-    def test_speed_needs_pairing_ready_b_and_a_real_leaf(self):
+    def test_speed_needs_pairing_live_generation_and_a_real_leaf(self):
         request = dict(action="speed.measure", name="东京 · 01", direction="download",
                        sample="batch", generation=EGRESS_A)
         self.web.settings["authorization"] = "test"
@@ -297,9 +297,45 @@ class ConsoleTests(unittest.TestCase):
                             dict(name="missing"), dict(generation=EGRESS_B)):
                 self.assertGreaterEqual(self.request("/api/action", request | changes, headers=headers)[0], 400)
         for mode in ("direct", "blocked"):
-            with patch.object(console, "public_status", return_value=STATUS | dict(mode=mode, speed_binding=EGRESS_A)):
+            with patch.object(console, "public_status", return_value=STATUS | dict(mode=mode, speed_binding=None)):
                 self.assertEqual(self.request("/api/action", request, headers=headers)[0], 409)
         forward.assert_not_called()
+
+    def test_parallel_tickets_have_independent_ownership_and_cancellation(self):
+        _, headers = self.pair()
+        sessions = self.web.sessions
+        token = headers["Authorization"].split()[1]
+        with ExitStack() as stack:
+            tickets = [stack.enter_context(sessions.transfer(token)) for _ in range(3)]
+            with sessions.transfer(token) as last:
+                for ticket in [*tickets, last]:
+                    self.assertTrue(sessions.transferring(ticket, claim=True))
+                    self.assertFalse(sessions.transferring(ticket, claim=True))
+                with self.assertRaisesRegex(console.RequestError, "controller-busy"):
+                    stack.enter_context(sessions.transfer(token))
+            self.assertFalse(sessions.transferring(last))
+            self.assertTrue(all(sessions.transferring(ticket) for ticket in tickets))
+            sessions.revoke()
+            self.assertFalse(any(sessions.transferring(ticket) for ticket in tickets))
+
+    def test_blocked_batch_measurements_keep_order_and_reject_stale_results(self):
+        _, headers = self.pair()
+        request = dict(action="speed.measure", entry=EGRESS_A, more=[EGRESS_B], binding=EGRESS_B,
+                       generation=EGRESS_A, direction="delay", sample="batch")
+        current = STATUS | dict(mode="blocked", ready=False, speed_binding=EGRESS_A)
+        self.enterContext(patch.object(console, "public_status", return_value=current))
+        generation = self.enterContext(patch.object(console, "speed_binding", return_value=EGRESS_A))
+        self.enterContext(patch.object(console, "broker", return_value={"results": [
+            {"delay": 42, "private": SECRET_URL}, {"delay": None, "reason": "timeout", "attempts": 2}]}))
+        for mode in ("rules", "proxy-only"):
+            current["routing_requested"] = mode
+            code, _, body = self.request("/api/action", request, headers=headers)
+            self.assertEqual(code, 200)
+            self.assertEqual(body["result"]["results"], [{"delay": 42}, {"delay": None, "reason": "timeout", "fallback": True}])
+        for change in (dict(more=[]), dict(more=[EGRESS_B]*12), dict(more=[SECRET_URL]), dict(direction="upload")):
+            self.assertEqual(self.request("/api/action", request | change, headers=headers)[0], 400)
+        generation.return_value = EGRESS_B
+        self.assertEqual(self.request("/api/action", request, headers=headers)[0], 409)
 
     def test_speed_per_direction_ticket_and_generation(self):
         _, headers = self.pair()
@@ -323,7 +359,7 @@ class ConsoleTests(unittest.TestCase):
                     self.assertEqual(code, 200, body)
                     self.assertNotIn(SECRET_URL, str(body))
                     self.assertAlmostEqual(body["result"]["mbps"], mbps)
-                    self.assertIsNone(sessions.speed)
+                    self.assertFalse(sessions.transfers)
                 current.return_value = EGRESS_B
                 self.assertEqual(self.request("/api/action", request, headers=headers)[0], 409)
                 current.return_value = EGRESS_A
@@ -343,7 +379,7 @@ class ConsoleTests(unittest.TestCase):
         for invalid in (dict(name="unbound"), dict(id=EGRESS_A), dict(entry=SECRET_URL),
                         dict(sample="single"), dict(target=SECRET_URL), dict(generation=EGRESS_B)):
             self.assertGreaterEqual(self.request("/api/action", request | invalid, headers=headers)[0], 400)
-        for change in (dict(mode="direct"), dict(mode="blocked"), dict(ready=False)):
+        for change in (dict(mode="direct"), dict(mode="blocked", speed_binding=None), dict(ready=False)):
             with patch.dict(current, change):
                 self.assertEqual(self.request("/api/action", request, headers=headers)[0], 409)
         sent.assert_not_called()
@@ -417,7 +453,7 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(method, "GET")
             self.assertEqual(urlsplit(url).path, f"/group/{quote(group, safe='')}/delay")
             self.assertEqual(parse_qs(urlsplit(url).query),
-                             {"timeout": ["4500"], "url": [self.web.settings["delay_url"]]})
+                             {"timeout": ["2200"], "url": [self.web.settings["delay_url"]]})
 
             reply.status = 504
             reply.read.return_value = b'{"message":"all proxies timeout"}'

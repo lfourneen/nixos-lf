@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, contextmanager
 import fcntl
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -64,13 +65,82 @@ def preview_nodes(routing, record, catalog, request):
     return entry, exit_node
 
 
+def preview_lease(settings, chain, linked, blocked, endpoints, cleanup):
+    """Reference count exact tuples across workers. Never flush another job's set."""
+    if not endpoints:
+        return
+    state = Path(settings['state'])
+    tunnel = settings.get('ip_tunnel')
+    interfaces = [tunnel['policy']['device']] if tunnel else settings['uplinks']
+    records = {}
+    for family, address, protocol, port in endpoints:
+        if family == 6 and not settings['ipv6']:
+            continue
+        if linked:
+            records[('preview' + str(family), f'{address} . {port}')] = None
+        else:
+            prefix = 'recovery_probe' if blocked else 'exit_probe'
+            for dev in interfaces:
+                records[(prefix + str(family), f'{json.dumps(dev)} . {address} . {protocol} . {port}')] = None
+
+    def update(keys, add):
+        for guest in ([True, False] if add else [False, True]) if linked else [False]:
+            table = 'entry' if guest else 'lf_routing' if linked else 'lf_filter'
+            command = [settings['nft'], '-f', '-']
+            if guest:
+                command = [settings['chain']['ip'], 'netns', 'exec', chain.NS, *command]
+            script = ''
+            for name, value in keys:
+                item = f'element inet {table} {name} {{ {value} }}\n'
+                script += 'destroy ' + item
+                if add:
+                    script += 'add ' + item
+            if script:
+                subprocess.run(command, input=script, text=True, capture_output=True, check=True, timeout=2)
+
+    def release():
+        # A failed or cancelled job retains no ownership after closing its
+        # descriptor. Kernel timeouts bound even an interrupted cleanup.
+        with (state / 'preview.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            retired = []
+            for key, handle in records.items():
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    handle.close()
+                    continue
+                retired.append(key)
+                Path(handle.name).unlink(missing_ok=True)
+            update(retired, False)
+
+    with (state / 'preview.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for key in records:
+            digest = hashlib.sha256(repr(key).encode()).hexdigest()
+            handle = cleanup.enter_context((state / ('preview-' + digest + '.lock')).open('a'))
+            fcntl.flock(handle, fcntl.LOCK_SH)
+            records[key] = handle
+        cleanup.callback(release)
+        update(records, True)
+
+
 def chain_measurement(settings, request, peer, routing):
-    """One explicit path per paired session request. Never change the running selection."""
-    fields = {'entry', 'binding', 'generation', 'direction', 'sample'}
-    if (not isinstance(request, dict) or not fields <= request.keys() <= fields | {'exit'}
-            or any(not isinstance(request[k], str) or not DIGEST.fullmatch(request[k])
-                   for k in request.keys() - {'direction', 'sample'})
-            or request['sample'] != 'batch' or request['direction'] not in ('delay', 'download', 'upload')):
+    """One confirmed selection or a bounded group sharing a single catalog."""
+    if not isinstance(request, dict):
+        return {'error': 'invalid-request'}
+    fixed = 'id' in request
+    key = 'id' if fixed else 'exit' if 'exit' in request else 'entry'
+    fields = {'id' if fixed else 'entry', 'binding', 'generation', 'direction', 'sample'}
+    extra = request.get('more', [])
+    if (not fields <= request.keys() <= fields | {'more'} | (set() if fixed else {'exit'})
+            or not isinstance(extra, list) or len(extra) > 11
+            or any(not isinstance(v, str) or not DIGEST.fullmatch(v)
+                   for v in [*(request[k] for k in request.keys() - {'direction', 'sample', 'more'}), *extra])
+            or len(set([request[key], *extra])) != len(extra) + 1
+            or request['direction'] not in ('delay', 'download', 'upload')
+            or request['sample'] != 'batch' and not (fixed and request['sample'] == 'single')
+            or 'more' in request and (not extra or request['direction'] != 'delay')):
         return {'error': 'invalid-request'}
     state = Path(settings['state'])
     auth = routing.module(settings['authorization_tool'], 'preview_authorization')
@@ -81,43 +151,75 @@ def chain_measurement(settings, request, peer, routing):
     def active():
         return not poll.poll(0) and auth.speed_binding(state.parent) == request['generation']
 
-    if settings.get('ip_tunnel') or not active():
+    if (settings.get('ip_tunnel') and not fixed) or not active():
         return {'error': 'controller-denied'}
+    ids = [request[key], *extra]
+    started = time.monotonic()
+    paths, results = {}, {}
     with (state / 'exit-probe.lock').open('a') as job, ExitStack() as cleanup:
         try:
-            fcntl.flock(job, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(job, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             return {'error': 'controller-busy'}
         with routing.transition_locks(settings) as source:
             record = routing.binding(settings)
+            linked = bool(record.get('chain'))
+            blocked = (state / 'status').read_text().strip() == 'blocked'
             if not active():
                 return {'error': 'controller-denied'}
-            catalog = chain.catalog(routing, settings, source, record)
-            try:
-                entry, exit_node = preview_nodes(routing, record, catalog, request)
-            except ValueError as error:
-                if str(error) in ('chain-catalog-changed', 'chain-node-unavailable', 'overlapping-chain-endpoints'):
-                    return {'error': str(error)}
-                raise
-            linked = bool(record.get('chain'))
-            if linked and request['entry'] != record['chain']['entry']:
-                watch = routing.module(settings['chain']['watch'], 'preview_lease')
-                cleanup.enter_context(watch.trial(routing, settings, chain, entry, preview=True))
-            elif not linked:
-                first = chain.leaf(entry, 'lf-entry')
-                apply(settings, load_leases(settings, [(ipaddress.ip_address(first['server']).version,
-                                                      first['server'], 'tcp', first['port'])]))
-                cleanup.callback(apply, settings, FLUSH)
-        # Do not hold any transition lock while waiting on the network.
-        result = measure_path(settings, routing, chain, linked, entry, exit_node, request['direction'], active)
-        if not active():
-            return {'error': 'controller-denied'}
-        if request['direction'] == 'delay' and 'error' not in result:
-            return delay_report(result, bool(exit_node))
-        return result
+            if fixed:
+                if linked or record['routing_requested'] != 'proxy-only':
+                    return {'error': 'controller-denied'}
+                worker, nodes, binding = routing.egress_catalog(settings, source)
+                if request['binding'] != binding:
+                    return {'error': 'egress-selection-changed'}
+                approved = {worker.node_identity(node): node for node in nodes}
+                if not all(i in approved for i in ids):
+                    return {'error': 'egress-selection-changed'}
+                paths = {i: (approved[i], None) for i in ids}
+                endpoints = routing.node_endpoints([approved[i] for i in ids])
+            else:
+                catalog = chain.catalog(routing, settings, source, record)
+                if catalog[0]['binding'] != request['binding']:
+                    return {'error': 'chain-catalog-changed'}
+                endpoints = set()
+                for i in ids:
+                    item = request | {key: i}
+                    try:
+                        entry, last = preview_nodes(routing, record, catalog, item)
+                    except ValueError as error:
+                        if str(error) not in ('chain-node-unavailable', 'overlapping-chain-endpoints'):
+                            raise
+                        results[i] = {'error': str(error)}
+                        continue
+                    paths[i] = (entry, last)
+                    if not linked or item['entry'] != record['chain']['entry']:
+                        endpoints.add((ipaddress.ip_address(entry['server']).version,
+                                       entry['server'], 'tcp', entry['port']))
+            if not active():
+                return {'error': 'controller-denied'}
+            preview_lease(settings, chain, linked, blocked, endpoints, cleanup)
+
+        if paths:
+            pairs = list(paths.values())
+            result = measure_path(settings, routing, chain, linked, *pairs[0], request['direction'], active,
+                                  others=pairs[1:], blocked=blocked, fixed=fixed, sample=request['sample'])
+            if not active() or isinstance(result, dict) and result.get('error') == 'controller-denied':
+                return {'error': 'controller-denied'}
+            path = {'id': 'fixed', 'entry': 'entry', 'exit': 'pair'}[key]
+            print(f'node test path={path} mode={"C" if blocked else "B"} direction={request["direction"]} '
+                  f'count={len(paths)} elapsed_ms={round((time.monotonic() - started) * 1000)}', file=sys.stderr)
+            if request['direction'] != 'delay':
+                return result
+            values = [result] if len(paths) == 1 else result
+            if not isinstance(values, list) or len(values) != len(paths):
+                values = [{}] * len(paths)
+            for i, value in zip(paths, values):
+                results[i] = delay_report(value, key == 'exit', fixed=fixed)
+        return {'results': [results[i] for i in ids]} if extra else results[ids[0]]
 
 
-def delay_report(result, paired):
+def delay_report(result, paired, *, fixed=False):
     # Never forward raw adapter errors, peer addresses or URLs.
     attempts = result.get('attempts')
     attempts = attempts if type(attempts) is int and attempts in (1, 2) else 0
@@ -127,14 +229,16 @@ def delay_report(result, paired):
     reason = 'ok' if delay else result.get('reason', result.get('status'))
     if reason not in ('timeout', 'transport', 'tls-certificate', 'policy') and not delay:
         reason = 'failed'
-    path = 'pair' if paired else 'entry'
+    path = 'fixed' if fixed else 'pair' if paired else 'entry'
     print(f'chain delay path={path} attempts={attempts} result={reason}', file=sys.stderr)
     return dict(delay=delay, attempts=attempts, reason=reason)
 
 
-def measure_path(settings, routing, chain, linked, entry, exit_node, direction, active):
+def measure_path(settings, routing, chain, linked, entry, exit_node, direction, active, *,
+                 others=(), blocked=False, fixed=False, sample='batch'):
     probe, cfg = settings['exit_probe'], settings['chain']
-    policy = routing.read(settings['policies']['chain-proxy-only'])['lf-private-targets']
+    policy = routing.read(settings['policies']['proxy-only' if fixed else 'chain-proxy-only'])['lf-private-targets']
+    pairs = [(entry, exit_node), *others]
     base = dict(text=True, cwd='/', extra_groups=[],
                 env={'SSL_CERT_FILE': '/etc/ssl/certs/ca-certificates.crt', 'SKIP_SYSTEM_IPV6_CHECK': '1'})
     host = dict(base, user=probe['uid'], group=probe['gid'])
@@ -143,8 +247,11 @@ def measure_path(settings, routing, chain, linked, entry, exit_node, direction, 
     def inside(namespace):
         return [cfg['nsenter'], '--net=/run/netns/' + namespace, *credentials, *command]
 
-    payload = dict(hop=True, policy=policy, direction=direction)
-    if direction == 'delay':
+    payload = dict(hop=True, policy=policy, direction=direction, sample=sample)
+    if fixed and not blocked and direction != 'delay':
+        policy['local-dnssec'] = f'127.0.0.1:{settings["real_dns_port"]}'
+        return fixed_speed(command, host, dict(payload, hop=False, nodes=[entry]), active)
+    if direction == 'delay' or blocked:
         payload['resolvers'] = list(dict.fromkeys(cfg['resolvers']))[:2]
     else:
         # The host gateway is strict-mode only. Both policies have the
@@ -156,7 +263,7 @@ def measure_path(settings, routing, chain, linked, entry, exit_node, direction, 
         payload['speed_peer'] = str(ipaddress.ip_address(answer))
     outer = inside(chain.NS) if linked else command
     options = base if linked else host
-    first = dict(payload, nodes=[chain.leaf(entry, 'lf-entry')])
+    first = dict(payload, nodes=[node if fixed else chain.leaf(node, 'lf-entry') for node, _ in pairs])
     if not exit_node:
         return fixed_speed(outer, options, first, active)
     if not active():
@@ -168,17 +275,22 @@ def measure_path(settings, routing, chain, linked, entry, exit_node, direction, 
     # channel dials the pinned exit, including on a fallback attempt.
     with ExitStack() as stack:
         outside, inside_fds = [], []
-        for _ in range(len(payload['resolvers']) if direction == 'delay' else 1):
+        width = len(payload.get('resolvers', ())) + int(direction != 'delay')
+        for _ in range(width * len(pairs)):
             left, right = socket.socketpair()
             outside.append(stack.enter_context(left))
             inside_fds.append(stack.enter_context(right).fileno())
-        first.update(target=chain.endpoint(exit_node), streams=[item.fileno() for item in outside])
+        first['streams'] = [item.fileno() for item in outside]
+        if others:
+            first['targets'] = [chain.endpoint(last) for _, last in pairs]
+        else:
+            first['target'] = chain.endpoint(exit_node)
         with speed_child(outer, options, first, output=subprocess.DEVNULL) as (relay, data):
             for item in outside:
                 item.close()
             relay.stdin.write(data)
             relay.stdin.close()
-            second = dict(payload, nodes=[chain.leaf(exit_node, 'lf-chain-observer')], streams=inside_fds)
+            second = dict(payload, nodes=[chain.leaf(last, 'lf-chain-observer') for _, last in pairs], streams=inside_fds)
             return fixed_speed(inner, base, second, active)
 
 
@@ -195,19 +307,16 @@ def speed(settings, request, peer, routing):
     disconnect.register(peer, select.POLLIN | select.POLLHUP | select.POLLERR)
 
     def current():
-        return (not disconnect.poll(0) and authorization.speed_binding(directory.parent) == generation
-                and routing.view(settings)['routing_applied'] == target)
+        if disconnect.poll(0) or authorization.speed_binding(directory.parent) != generation:
+            return False
+        view = routing.view(settings)
+        return (view.get('routing_applied') or view.get('routing_requested')) == target and not view.get('chain')
 
-    if not current() or routing.view(settings).get('chain'):
+    if not current():
         return {'error': 'controller-denied'}
     if target == 'proxy-only':
         return measure(settings, request['binding'], request['id'], routing, speed=(transfer, current))
-    with (directory / 'exit-probe.lock').open('a') as job:
-        try:
-            fcntl.flock(job, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return {'error': 'controller-busy'}
-        return rules_speed(settings, request['name'], transfer, current)
+    return rules_speed(settings, request['name'], transfer, current)
 
 
 def rules_speed(settings, name, transfer, current):

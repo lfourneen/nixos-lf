@@ -210,9 +210,9 @@ func lfRecoveryDelay(w http.ResponseWriter, r *http.Request) {
 		work <- leaf
 	}
 	close(work)
-	// A shared batch cap leaves two of the eight slots for single requests.
+	// One recovery batch leaves eight slots for individual requests.
 	var lock sync.Mutex
-	for i := 0; i < 6 && i < len(leaves); i++ {
+	for i := 0; i < 24 && i < len(leaves); i++ {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()

@@ -1,6 +1,7 @@
 package lfguard
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -10,12 +11,14 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	C "github.com/metacubex/mihomo/constant"
+	D "github.com/miekg/dns"
 )
 
 const speedHost = "speed.cloudflare.com"
@@ -51,11 +54,111 @@ func MeasureHopSpeed(ctx context.Context, proxy C.Proxy, direction string, peer 
 	if p == nil || !p.Chain || !p.RequireProtectedTransport || !peer.IsValid() || p.unsafe(peer) || p.blocked(peer) {
 		return SpeedResult{Status: "failed"}
 	}
-	return speedTransfer(ctx, direction, "batch", nil, func(ctx context.Context) (net.Conn, error) {
+	return measureAt(ctx, proxy, direction, "batch", peer)
+}
+
+func measureAt(ctx context.Context, proxy C.Proxy, direction, sample string, peer netip.Addr) SpeedResult {
+	return speedTransfer(ctx, direction, sample, nil, func(ctx context.Context) (net.Conn, error) {
 		return proxy.DialContext(ctx, &C.Metadata{
 			NetWork: C.TCP, Type: C.INNER, DstIP: peer, DstPort: 443, LFRuleDNS: true, LFDelay: true,
 		})
 	})
+}
+
+// A blocked route can have a dead DNS upstream. Resolve just the built-in
+// speed service over authenticated DoH on the tested leaf. Never expose a
+// resolver to the desktop or consult the system resolver on failure.
+func MeasureRecoverySpeed(ctx context.Context, proxy C.Proxy, direction, sample string) SpeedResult {
+	p := current.Load()
+	if p == nil || !p.RequireProtectedTransport || !ManagedDelay() {
+		return SpeedResult{Status: "failed"}
+	}
+	for i, target := range p.sessionTargets {
+		if i >= 2 || ctx.Err() != nil {
+			break
+		}
+		check, ok := WithSessionCheck(ctx, target)
+		if !ok {
+			continue
+		}
+		attempt, stop := context.WithTimeout(check, 2500*time.Millisecond)
+		peer := recoverySpeedAddress(attempt, p, proxy, target)
+		stop()
+		if peer.IsValid() {
+			return measureAt(ctx, proxy, direction, sample, peer)
+		}
+	}
+	return SpeedResult{Status: "failed", Reason: "connect"}
+}
+
+func recoverySpeedAddress(ctx context.Context, p *policy, proxy C.Proxy, target string) netip.Addr {
+	var none netip.Addr
+	u, err := url.Parse(target)
+	if err != nil || !SessionCheck(ctx, target) {
+		return none
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err != nil || p.unsafe(ip) || p.blocked(ip) {
+		return none
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	endpoint, err := netip.ParseAddrPort(net.JoinHostPort(ip.String(), port))
+	if err != nil || endpoint.Port() == 0 {
+		return none
+	}
+	transport := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16384,
+		DialContext: func(_ context.Context, _, address string) (net.Conn, error) {
+			if address != net.JoinHostPort(u.Hostname(), port) || ctx.Err() != nil {
+				return nil, errors.New("invalid recovery resolver")
+			}
+			return proxy.DialContext(ctx, &C.Metadata{NetWork: C.TCP, Type: C.INNER, DstIP: ip, DstPort: endpoint.Port(), LFRuleDNS: true, LFDelay: true})
+		}}
+	defer transport.CloseIdleConnections()
+	query := new(D.Msg)
+	query.SetQuestion(D.Fqdn(speedHost), D.TypeA)
+	wire, err := query.Pack()
+	if err != nil {
+		return none
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(wire))
+	if err != nil {
+		return none
+	}
+	req.Header.Set("Content-Type", "application/dns-message")
+	req.Header.Set("Accept", "application/dns-message")
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return none
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/dns-message" {
+		return none
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	var answer D.Msg
+	if err != nil || len(body) > 65535 || answer.Unpack(body) != nil || !answer.Response || answer.Truncated ||
+		answer.Id != query.Id || answer.Rcode != D.RcodeSuccess || len(answer.Question) != 1 || answer.Question[0] != query.Question[0] {
+		return none
+	}
+	var peer netip.Addr
+	for _, rr := range answer.Answer {
+		a, ok := rr.(*D.A)
+		if !ok || a.Hdr.Name != query.Question[0].Name || a.Hdr.Class != D.ClassINET {
+			continue
+		}
+		addr, ok := netip.AddrFromSlice(a.A)
+		addr = addr.Unmap()
+		if !ok || !addr.Is4() || p.unsafe(addr) || p.blocked(addr) {
+			return none
+		}
+		if !peer.IsValid() {
+			peer = addr
+		}
+	}
+	return peer
 }
 
 type SpeedResult struct {
@@ -90,7 +193,11 @@ func speedTransfer(parent context.Context, direction, sample string, config *tls
 	if direction == "upload" {
 		size /= 2
 	}
-	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	budget := 20 * time.Second
+	if sample == "batch" {
+		budget = 6 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	// Keep the connection private to one direction on one leaf. No environment
 	// proxy, browser cookies, redirects or cross-node idle connection pool.

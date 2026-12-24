@@ -50,6 +50,7 @@ def transition(settings, action, root=Path("/run"), run=subprocess.run):
         if settings.get("source_recovery"):
             (root / "proxy-mode/source-recovery").unlink(missing_ok=True)
             revoke += "flush set inet lf_filter source_recovery4\nflush set inet lf_filter source_recovery6\n"
+            revoke += "flush set inet lf_filter recovery_probe4\nflush set inet lf_filter recovery_probe6\n"
         run([settings["nft"], "-f", "-"], input=revoke, text=True,
             capture_output=True, timeout=5, check=True)
         # A pre-sleep proof cannot be replayed after resume, even when kernel

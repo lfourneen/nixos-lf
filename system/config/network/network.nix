@@ -878,12 +878,15 @@ in
         }
         ${lib.concatMapStrings (family: ''
         set exit_probe${family} { type ifname . ipv${family}_addr . inet_proto . inet_service; flags timeout; timeout 40s; size 8192; }
+        set recovery_probe${family} { type ifname . ipv${family}_addr . inet_proto . inet_service; flags timeout; timeout 24s; size 512; }
         '') [ "4" "6" ]}
         chain lf_exit_probe_output {
           type filter hook output priority -199; policy accept;
           meta mark ${exitProbeConnmark} meta mark set 0
           meta skuid ${exitProbeUid} oifname "lo" ip daddr 127.0.0.1 tcp dport ${toString port.coreRealDns} meta nfproto @b_authorization return
           meta skuid ${exitProbeUid} ct direction original meta nfproto @b_authorization meta l4proto { tcp, udp } jump lf_exit_probe_grant
+          meta skuid ${exitProbeUid} ct direction original meta l4proto { tcp, udp } oifname . ip daddr . meta l4proto . th dport @recovery_probe4 ct mark set ${exitProbeConnmark} meta mark set ${exitProbeConnmark} accept
+          meta skuid ${exitProbeUid} ct direction original meta l4proto { tcp, udp } oifname . ip6 daddr . meta l4proto . th dport @recovery_probe6 ct mark set ${exitProbeConnmark} meta mark set ${exitProbeConnmark} accept
           meta skuid ${exitProbeUid} counter drop
           ct mark ${exitProbeConnmark} counter drop
         }
@@ -895,6 +898,8 @@ in
           type filter hook input priority -5; policy accept;
           meta mark ${exitProbeConnmark} meta mark set 0
           ct mark ${exitProbeConnmark} ct direction reply meta nfproto @b_authorization ct protocol { tcp, udp } jump lf_exit_probe_replies
+          ct mark ${exitProbeConnmark} ct direction reply ct protocol { tcp, udp } iifname . ct original ip daddr . ct protocol . ct original proto-dst @recovery_probe4 meta mark set ${exitProbeConnmark} accept
+          ct mark ${exitProbeConnmark} ct direction reply ct protocol { tcp, udp } iifname . ct original ip6 daddr . ct protocol . ct original proto-dst @recovery_probe6 meta mark set ${exitProbeConnmark} accept
           ct mark ${exitProbeConnmark} counter drop
         }
         chain lf_exit_probe_replies {

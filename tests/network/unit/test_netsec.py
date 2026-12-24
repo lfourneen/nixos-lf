@@ -2783,7 +2783,11 @@ class EventTests(unittest.TestCase):
         self.assertFalse(events.needs_wake('flush set inet lf_filter b_authorization'))
         self.assertFalse(events.needs_wake('add element inet lf_filter b_authorization { ipv4 timeout 30s }'))
         self.assertTrue(events.needs_wake('delete set inet lf_filter b_authorization'))
-        for name in ('exit_probe4', 'exit_probe6'):
+        for name in ('trial4', 'trial6', 'preview4', 'preview6'):
+            self.assertFalse(events.needs_wake(f'add element inet lf_routing {name} {{ fixture }}'))
+            self.assertFalse(events.needs_wake(f'delete element inet lf_routing {name} {{ fixture }}'))
+            self.assertTrue(events.needs_wake(f'delete set inet lf_routing {name}'))
+        for name in ('exit_probe4', 'exit_probe6', 'recovery_probe4', 'recovery_probe6'):
             self.assertFalse(events.needs_wake(f'add element inet lf_filter {name} {{ fixture }}'))
             self.assertFalse(events.needs_wake(f'delete element inet lf_filter {name} {{ fixture }}'))
             self.assertFalse(events.needs_wake(f'flush set inet lf_filter {name}'))
@@ -2890,6 +2894,20 @@ class RulesTests(unittest.TestCase):
             invalid = copy.deepcopy(element)
             invalid['elem']['val'] = value
             with self.assertRaises(ValueError): rules.lease_set(dict(definition, elem=[invalid]))
+
+    def test_blocked_diagnostics_accept_only_bounded_transport_tuples(self):
+        definition = dict(name='recovery_probe4', timeout=24000, size=512)
+        transport = ['wlo1', '8.8.8.8', 'tcp', 443]
+        def check(parts, timeout=24000):
+            return rules.lease_set(dict(definition, elem=[dict(elem=dict(val=dict(concat=parts), timeout=timeout))]))
+        self.assertEqual(check(transport), definition)
+        for index, value in enumerate(('', '::1', 'icmp', 0)):
+            invalid = list(transport)
+            invalid[index] = value
+            with self.assertRaises(ValueError):
+                check(invalid)
+        with self.assertRaises(ValueError):
+            check(transport, 24001)
 
     def test_only_bounded_dns_lease_elements_are_ignored(self):
         expected, actual = policy_document(), policy_document()

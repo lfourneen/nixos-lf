@@ -19,7 +19,7 @@ ROUTING_GUARD_CHAINS = {"lf_routing_clear_input", "lf_routing_require_input",
                         "lf_routing_clear_postrouting", "lf_routing_require_postrouting"}
 LEASE_SETS = {"dns_plaintext4": 4, "dns_split4": 4, "dns_split6": 6, "b_authorization": None,
               "source_recovery4": 4, "source_recovery6": 6, "magic_dns_link": None,
-              "exit_probe4": 4, "exit_probe6": 6}
+              "exit_probe4": 4, "exit_probe6": 6, "recovery_probe4": 4, "recovery_probe6": 6}
 
 
 def lease_set(obj):
@@ -47,10 +47,11 @@ def lease_set(obj):
             if address_value not in ('ipv4', 'ipv6', 2, 10):
                 raise ValueError('invalid authorization family')
             continue
-        if obj['name'].startswith(('source_recovery', 'exit_probe')):
+        if obj['name'].startswith(('source_recovery', 'exit_probe', 'recovery_probe')):
             parts = address_value.get('concat', []) if isinstance(address_value, dict) else []
-            probe = obj['name'].startswith('exit_probe')
-            if (len(parts) != 4 or timeout > (40000 if probe else 60000) or not isinstance(parts[0], str)
+            probe = obj['name'].startswith(('exit_probe', 'recovery_probe'))
+            maximum = 24000 if obj['name'].startswith('recovery_probe') else 40000 if probe else 60000
+            if (len(parts) != 4 or timeout > maximum or not isinstance(parts[0], str)
                     or not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,15}', parts[0])
                     or type(parts[3]) is not int or not 1 <= parts[3] <= 65535):
                 raise ValueError('invalid transport lease')

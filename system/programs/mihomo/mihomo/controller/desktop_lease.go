@@ -31,8 +31,8 @@ func desktopAuthority(root, snapshot string, now float64) (desktopGeneration, bo
 	return controllerAuthority(root, snapshot, now, false)
 }
 
-// Recovery has a separate cancellation domain. It never authorizes desktop
-// DNS, general delay tests, provider checks, or speed tests.
+// Recovery has a separate cancellation domain for approved leaves. Only
+// the paired broker can ask for a fixed-destination recovery transfer.
 func controllerAuthority(root, snapshot string, now float64, recovery bool) (desktopGeneration, bool) {
 	var want desktopGeneration
 	read := func(path string, dst any) bool {

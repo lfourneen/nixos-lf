@@ -28,6 +28,7 @@ func lfProbeExits() error {
 		Hop       bool             `json:"hop"`
 		Streams   []uintptr        `json:"streams"`
 		Target    string           `json:"target"`
+		Targets   []string         `json:"targets"`
 		Resolvers []string         `json:"resolvers"`
 		SpeedPeer string           `json:"speed_peer"`
 		CancelFD  uintptr          `json:"cancel_fd"`
@@ -52,7 +53,8 @@ func lfProbeExits() error {
 		return fmt.Errorf("fixed-exit probing requires a managed policy")
 	}
 	if request.Hop {
-		if !lfguard.Chain() {
+		if !lfguard.Chain() && (request.Direction == "" || request.Direction == "resolve-speed" ||
+			len(request.Streams) != 0 || request.Target != "" || len(request.Targets) != 0) {
 			return fmt.Errorf("missing chain policy")
 		}
 		if request.Direction == "resolve-speed" && len(request.Nodes) == 0 {
@@ -64,10 +66,42 @@ func lfProbeExits() error {
 			}
 			return json.NewEncoder(os.Stdout).Encode(peer)
 		}
-		if len(request.Nodes) != 1 {
+		if request.Direction == "delay" && len(request.Nodes) > 1 {
+			n, width := len(request.Nodes), len(request.Resolvers)
+			if n > 12 || width < 1 || width > 2 || request.Target != "" ||
+				(len(request.Streams) != 0 && len(request.Streams) != n*width) ||
+				(len(request.Targets) != 0 && (len(request.Targets) != n || len(request.Streams) == 0)) {
+				return fmt.Errorf("invalid preview batch")
+			}
+			results := make([]lfguard.HopSession, n)
+			var wg sync.WaitGroup
+			for i := range request.Nodes {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					var fds []uintptr
+					var target string
+					if len(request.Streams) != 0 {
+						fds = request.Streams[i*width : (i+1)*width]
+					}
+					if len(request.Targets) != 0 {
+						target = request.Targets[i]
+						if target == "" {
+							return
+						}
+					}
+					if err := lfProbeHop(request.Nodes[i], fds, target, request.Resolvers, "delay", "", "batch", i, &results[i]); err != nil {
+						results[i].Reason = "failed"
+					}
+				}(i)
+			}
+			wg.Wait()
+			return json.NewEncoder(os.Stdout).Encode(results)
+		}
+		if len(request.Nodes) != 1 || len(request.Targets) != 0 {
 			return fmt.Errorf("invalid chain observation")
 		}
-		return lfProbeHop(request.Nodes[0], request.Streams, request.Target, request.Resolvers, request.Direction, request.SpeedPeer)
+		return lfProbeHop(request.Nodes[0], request.Streams, request.Target, request.Resolvers, request.Direction, request.SpeedPeer, request.Sample, 0, nil)
 	}
 	proxies := make([]C.Proxy, 0, len(request.Nodes))
 	for _, node := range request.Nodes {
@@ -95,11 +129,17 @@ func lfProbeExits() error {
 // For an exit observation the coordinator starts one helper per namespace.
 // Only the entry helper can dial the physical network. Each inherited stream
 // can carry a single connection from the exit helper to one approved endpoint.
-func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []string, direction, peer string) error {
+func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []string, direction, peer, sample string, index int, result *lfguard.HopSession) error {
 	budget, count := 4*time.Second, 4+len(resolvers)
 	switch direction {
 	case "download", "upload":
 		budget, count = 20*time.Second, 1
+		if peer == "" {
+			if len(resolvers) < 1 || len(resolvers) > 2 {
+				return fmt.Errorf("missing recovery resolver")
+			}
+			count += len(resolvers)
+		}
 	case "delay":
 		if len(resolvers) < 1 || len(resolvers) > 2 {
 			return fmt.Errorf("invalid managed delay targets")
@@ -126,10 +166,11 @@ func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []s
 		defer conn.Close()
 		streams <- conn
 	}
-	node["name"] = "lf-entry"
+	node["name"] = fmt.Sprintf("lf-entry-%d", index)
 	if target == "" && len(fds) != 0 {
-		node["name"] = "lf-chain-observer"
-		lfguard.SetProbeStreams(streams)
+		name := fmt.Sprintf("lf-chain-observer-%d", index)
+		node["name"] = name
+		lfguard.SetProbeStreams(name, streams)
 	}
 	proxy, err := adapter.ParseProxy(node)
 	if err != nil {
@@ -137,9 +178,16 @@ func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []s
 	}
 	if target == "" {
 		if direction == "delay" {
+			if result != nil {
+				*result = lfguard.MeasureHopSession(ctx, proxy, resolvers, 1800*time.Millisecond)
+				return nil
+			}
 			return json.NewEncoder(os.Stdout).Encode(lfguard.MeasureHopSession(ctx, proxy, resolvers, 4*time.Second))
 		}
 		if direction != "" {
+			if peer == "" {
+				return json.NewEncoder(os.Stdout).Encode(lfguard.MeasureRecoverySpeed(ctx, proxy, direction, sample))
+			}
 			ip, err := netip.ParseAddr(peer)
 			if err != nil {
 				return err
