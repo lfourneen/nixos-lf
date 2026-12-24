@@ -9,6 +9,7 @@ Local overlays are registered in [packages.nix](packages.nix). AppImage and port
 | [bilibili-appimage.nix](bilibili-appimage.nix) | Desktop command replacement and Wayland launcher; verify desktop layout changes and sandbox flags |
 | [waywallen-appimage.nix](waywallen-appimage.nix) | Bundles the plugin browser helper, with the wrapper supplying WebKitGTK 4.1 and GIO TLS; verify helper availability and display recall with a missing saved wallpaper before retiring the startup fallback |
 | [wemeet-cursor-hook.nix](wemeet-cursor-hook.nix) | Pinned external cursor-hook library built from source; verify preload and cursor behavior after compositor updates |
+| [winc-appimage.nix](winc-appimage.nix) | Winc uses the upstream desktop entry and icon. After upgrades, check that `winc .` opens the current project and the integrated terminal starts through the bundled `winc-pty` helper. |
 
 The related Rime override lives in [layout.nix](../system/config/layout.nix) and sets Rime Ice's suggestion YAML as the default—keep an eye on upstream data filenames when upgrading.
 

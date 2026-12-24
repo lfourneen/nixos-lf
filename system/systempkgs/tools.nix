@@ -66,6 +66,7 @@
 
     # Editors
     neovim
+    winc
 
     # MCP
     context7-mcp
@@ -74,6 +75,10 @@
     pkgs.unstable.open-websearch
     pybibget
     python3Packages.arxiv2bib
+    
+    # LSP
+    gopls
+    basedpyright
 
     # Document
     poppler-utils

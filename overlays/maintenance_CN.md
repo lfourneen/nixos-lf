@@ -9,6 +9,7 @@
 | [bilibili-appimage.nix](bilibili-appimage.nix) | 替换桌面启动命令并包了一层 Wayland 启动器；升级后检查 desktop 布局和沙箱参数 |
 | [waywallen-appimage.nix](waywallen-appimage.nix) | AppImage 自带插件浏览器 helper，包装器补上了 WebKitGTK 4.1 和 GIO TLS；升级时检查 helper 是否可用，去掉启动回退前先拿失效的壁纸记录测一下自动恢复 |
 | [wemeet-cursor-hook.nix](wemeet-cursor-hook.nix) | 固定版本的外部 cursor hook，从源码编译；合成器升级后测一下 preload 和光标表现 |
+| [winc-appimage.nix](winc-appimage.nix) | Winc 沿用上游的桌面入口和图标。升级后检查 `winc .` 能否打开当前项目，以及内置终端能否通过随包附带的 `winc-pty` 启动。 |
 
 另外，Rime 的 override 写在 [layout.nix](../system/config/layout.nix) 里，用来把雾凇拼音（Rime Ice）的 suggestion YAML 设为默认，升级时顺便核对一下上游数据文件名有没有变。
 

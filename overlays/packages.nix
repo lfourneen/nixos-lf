@@ -7,4 +7,6 @@ final: _prev:
   waywallen = final.callPackage ./waywallen-appimage.nix { };
 
   wemeet-cursor-hook = final.callPackage ./wemeet-cursor-hook.nix { };
+
+  winc = final.callPackage ./winc-appimage.nix { };
 }

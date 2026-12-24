@@ -38,7 +38,7 @@
 - **动态壁纸。** [Waywallen](home/programs/waywallen.nix) 默认关闭。用 `systemctl --user start waywallen` 开启，`systemctl --user stop waywallen` 关闭，注销和重启都会保留上次的选择。用 `systemctl --user is-active waywallen` 查开关状态，用 `systemctl --user status waywallen-daemon` 查渲染进程。Noctalia 的桥接插件只负责让出背景层、同步配色和锁屏静帧。
 - **桌面更新。** Shell、Umbriel、Umbriel Portal、Greeter 和 Luciole 都跟踪各自的官方 `cachix` 分支，具体版本由 `flake.lock` 锁定。[Noctalia 官方二进制缓存](https://app.cachix.org/cache/noctalia)
 - **存储与持久化**：Disko 声明了基于 LUKS2 加密的 Btrfs 布局，每次开机重建根子卷，Impermanence 负责把指定的系统和应用数据留在 `/persist`。
-- **开发环境**：配好了 Brush、带 LSP 的 Neovim、VS Code 和 Zed，外加 rootless Docker、虚拟化工具，以及给传统 Linux 二进制准备的 FHS 环境。
+- **开发环境**包括多种 IDE 和编辑工具、rootless Docker、虚拟化工具及 FHS 环境。
 - **Firefox**：使用原生 Nix 包，内置锁定的隐私策略、外层文件系统沙箱、独立身份 profile 和临时门户浏览器，每次启动都会先核对网络状态。
 - **Hermes Agent**：agent、gateway、dashboard、MCP 集成和技能全部声明在 Nix 里，数据放在 `/var/lib/hermes`，容器工作负载使用独立账户和 Docker 后端。
 - **硬件与远程访问**：按作者本机配置了 AMD/NVIDIA 显卡、音频、蓝牙、USBGuard 和跑在 Tailscale 上的 Sunshine 串流。初次启用 USBGuard 和设备授权可以参考 [USBGuard 使用说明](scripts/README_CN.md#usbguard-策略)。
