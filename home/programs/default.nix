@@ -16,15 +16,15 @@
     ./firefox
 
     # Files
-    ./antigravity.nix
+    #./antigravity.nix
     ./brush.nix
     ./codex.nix
     ./easyeda-bridge.nix
     ./llm.nix
     ./opencode.nix
     ./onlyoffice.nix
-    ./vscode.nix
+    #./vscode.nix
     ./waywallen.nix
-    ./zed-editor.nix
+    #./zed-editor.nix
   ];
 }
