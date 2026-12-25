@@ -1,31 +1,19 @@
-"use strict";
+import {PointCloud, pointLayer, reticle} from "./points.js";
+import {TAU} from "./space-render.js";
 
 (() => {
   const root = document.documentElement;
-  const TAU = 2 * Math.PI;
 
-  // The pairing plate uses dark ink on the palette color. The overview
-  // instruments leave the card and its background visible through the lines.
-  function drawing(ctx, kind, weight) {
-    const style = getComputedStyle(root);
-    const color = name => style.getPropertyValue(name).trim();
-    const dark = root.dataset.appearance === "dark";
-    const relay = kind === "relay";
-    const ink = relay ? color("--accent-ink")
-      : dark && root.dataset.background === "space" ? "#bce8ff" : color("--sketch-line");
-    const detail = relay ? ink : color("--sketch-soft");
-    const signal = color("--accent-text");
-
-    // Only the fixed outlines use SVG path strings. Moving links and cables
-    // supply their own Path2D for the current pose.
+  // The pairing screen retains its printed satellite on the accent plate.
+  function drawRelay(ctx, ink, weight) {
     const paths = new Map();
     function geometry(path) {
       if (typeof path !== "string") return path;
       if (!paths.has(path)) paths.set(path, new Path2D(path));
       return paths.get(path);
     }
-    function wire(path, alpha = .64, width = 1, tint = ink) {
-      ctx.strokeStyle = tint;
+    function wire(path, alpha = .64, width = 1) {
+      ctx.strokeStyle = ink;
       ctx.lineWidth = width * weight;
       ctx.globalAlpha = alpha;
       ctx.stroke(geometry(path));
@@ -65,9 +53,9 @@
       draw();
       ctx.restore();
     }
-    function dot(x, y, size, alpha, tint = ink) {
+    function dot(x, y, size, alpha) {
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = tint;
+      ctx.fillStyle = ink;
       const side = size * weight;
       ctx.fillRect(x - side / 2, y - side / 2, side, side);
     }
@@ -79,194 +67,10 @@
         path.moveTo(x + c * radius, y + s * radius);
         path.lineTo(x + c * outer, y + s * outer);
       }
-      wire(path, alpha, .86, detail);
-    }
-
-    if (relay) return satellite;
-
-    const grid = new Path2D();
-    const size = 1.1 * weight;
-    for (let x = 10; x <= 250; x += 12) {
-      for (let y = 12; y <= 228; y += 12) grid.rect(x - size / 2, y - size / 2, size, size);
-    }
-    function registration() {
-      wire("M8 37V19H26M234 19H252V37M8 203V221H26M234 221H252V203", .33, 1, detail);
-      wire("M6 120H254M130 9V231", .15, .75, detail);
-      wire(ring(130, 120, 96), .16, .85, detail);
-      ticks(130, 120, 100, 100, .29);
-      wire(ring(130, 120, 108, 3.45, 4.14), .52);
-      wire(ring(130, 120, 108, -.45, .1), .52);
-      ctx.globalAlpha = .2;
-      ctx.fillStyle = detail;
-      ctx.fill(grid);
-    }
-
-    function bearing(x, y, radius, angle = 0) {
-      local(x, y, angle, () => {
-        ctx.scale(radius / 25, radius / 25);
-        outline(ring(0, 0, 25));
-        wire(ring(0, 0, 21), .52);
-        ticks(0, 0, 17, 30, .78);
-        wire(ring(0, 0, 15), .9, 1.25);
-        wire(ring(0, 0, 11, -.5, 2.6), 1, 1.6, signal);
-        wire(ring(0, 0, 11, 3.05, 5.7), .82);
-        wire("M-7 0L-3.5 -6H3.5L7 0L3.5 6H-3.5Z", .78);
-        dot(0, 0, 2.8, 1, signal);
-        for (const u of [-16, 16]) for (const v of [-16, 16]) dot(u, v, 2.1, 1);
-      });
-    }
-
-    function piston(x, y, u, v, sleeve) {
-      local(x, y, Math.atan2(v - y, u - x), () => {
-        const length = Math.hypot(u - x, v - y);
-        const pin = new Path2D();
-        pin.rect(0, -2.6, length, 5.2);
-        outline(pin, .68);
-        const barrel = new Path2D();
-        barrel.rect(0, -5.6, sleeve, 11.2);
-        outline(barrel);
-        const collars = new Path2D();
-        for (const h of [3, 6, sleeve - 7, sleeve - 3]) {
-          collars.moveTo(h, -6.5);
-          collars.lineTo(h, 6.5);
-        }
-        wire(collars, .75);
-        for (let i = 10; i < sleeve - 9; i += 3) dot(i, -2, 1.25, .82);
-        for (const h of [0, length]) outline(ring(h, 0, 4));
-      });
-    }
-
-    function turntable() {
-      // The mounting flange shares its projected axis with the turntable.
-      ellipse(175, 213, 59, 11, .62);
-      ellipse(175, 209, 59, 11, .42);
-      ellipse(175, 201, 59, 11, .9, 1.24);
-      wire("M116 201V213M234 201V213M122 200L128 185M227 200L222 185", .88, 1.2);
-      ellipse(175, 198, 52, 9, .73);
-      ellipse(175, 185, 47, 9, .8);
-      for (let i = 0; i < 31; i++) {
-        const a = Math.PI * i / 30;
-        dot(175 + 59 * Math.cos(a), 205 + 11 * Math.sin(a), 1.7, .8);
-      }
-      wire("M130 203Q167 211 197 207", .86, 1.5, signal);
-    }
-
-    function rotate(x, y, angle) {
-      const c = Math.cos(angle), s = Math.sin(angle);
-      return [x * c - y * s, x * s + y * c];
-    }
-
-    function arm(time) {
-      // Set the block down before opening the jaws. Retract vertically until
-      // they clear the block, move aside, then reverse the sequence.
-      const t = time % 10;
-      const ease = (a, b) => .5 - .5 * Math.cos(Math.PI * Math.max(0, Math.min(1, (t - a) / (b - a))));
-      const drop = 34 * (ease(0, 1.8) - ease(8.2, 10));
-      const open = ease(1.9, 2.5) - ease(7.5, 8.1);
-      const lift = 48 * (ease(2.55, 4.45) - ease(5.55, 7.45));
-      const x = 74 + 13 * (ease(3.75, 5) - ease(5, 6.25));
-      const y = 68 + drop - lift;
-
-      // Solve the two rigid links from the target wrist. Their rest pivots
-      // are (168,159), (202,58), (74,68) on the original drawing plane.
-      const upper = Math.hypot(34, -101), lower = Math.hypot(-128, 10);
-      const dx = x - 168, dy = y - 159, reach = Math.hypot(dx, dy);
-      const shoulder = Math.atan2(dy, dx) - Math.atan2(-101, 34)
-        + Math.acos((upper * upper + reach * reach - lower * lower) / (2 * upper * reach));
-      const [u, v] = rotate(34, -101, shoulder);
-      const ex = 168 + u, ey = 159 + v;
-      const forearm = Math.atan2(y - ey, x - ex) - Math.atan2(10, -128);
-
-      turntable();
-      outline("M136 185L144 153L168 138L194 146L211 185Q181 196 136 185Z");
-      wire("M144 185L167 159L193 187M190 160L202 185");
-      wire("M151 184L158 174L175 182L189 176L196 186M144 180Q176 189 205 180", .48);
-
-      const [sx, sy] = rotate(5, -100, shoulder);
-      const [fx, fy] = rotate(-91, 10, forearm);
-      piston(137, 163, 168 + sx, 159 + sy, 55);
-      piston(126, 139, ex + fx, ey + fy, 36);
-      for (const offset of [-4, 0, 4]) {
-        const cable = new Path2D();
-        cable.moveTo(197 + offset, 170);
-        cable.bezierCurveTo(244 + offset, 151, ex + 42 + offset, ey + 35, ex + 27 + offset, ey - 3);
-        cable.bezierCurveTo(ex + 8, ey - 51 - offset, ex - 30, ey - 34 - offset, ex - 65, ey - 24 - offset);
-        cable.bezierCurveTo(x + 28, ey - 14 - offset, x + 4, y - 46 - offset, x - 11 - offset, y - 8);
-        wire(cable, offset ? .55 : .85, offset ? 1 : 1.4);
-      }
-      local(ex, ey, 0, () => wire("M26 27L38 25M-65 -30V-18", .94, 1.8));
-      local(168, 159, shoulder, upperLink);
-      outline("M141 159L122 149L116 132L131 128L153 142Z");
-      wire(ring(126, 139, 4));
-      bearing(168, 159, 28, shoulder);
-      local(ex, ey, forearm, lowerLink);
-      bearing(ex, ey, 25, forearm);
-
-      // The tool stays level under the wrist, independent of elbow rotation.
-      block(drop);
-      local(x - 74, y - 68, 0, () => wrist(open));
-    }
-
-    function upperLink() {
-      ctx.translate(-168, -159);
-      outline("M145 156L154 119L173 87L177 51L205 38L225 63L211 101L207 137L193 169L164 176Z");
-      wire("M152 144L160 115L179 80L210 74L194 134L181 151M192 86L180 127L168 134L180 96Z");
-      wire("M177 82L211 101L160 115L194 134M210 74L206 112L191 155", .38);
-      wire("M164 114L174 94L183 90M186 133L196 99L202 97M181 138L192 142L199 136", .74);
-      wire("M201 121L205 104", .93, 1.7, signal);
-    }
-
-    function lowerLink() {
-      ctx.translate(-202, -58);
-      piston(181, 79, 86, 93, 50);
-      outline("M204 76L163 81L115 80L83 93L61 72L78 51L125 46L165 33L203 36Z");
-      wire("M79 57L126 49L164 37L194 44L180 62L111 71L82 81ZM110 71L125 49L159 65L164 37", .76);
-      wire("M86 88L116 75L167 69L181 62M83 81L86 88M115 71L115 80M167 65L163 81", .51);
-      wire("M91 60L103 57L114 60M131 55L153 45L155 53L133 62ZM169 45L176 46L168 56L164 57Z", .66);
-      wire("M110 63L137 57", 1, 1.65, signal);
-    }
-
-    function block(drop) {
-      ellipse(56, 207, 40, 7, .42);
-      ellipse(56, 207, 30, 5, .78);
-      ellipse(56, 207, 17, 2.5, .63);
-      local(0, drop, 0, () => {
-        const guide = new Path2D();
-        guide.moveTo(38, 167);
-        guide.lineTo(31, 207 - drop);
-        guide.moveTo(74, 167);
-        guide.lineTo(81, 207 - drop);
-        guide.moveTo(56, 177);
-        guide.lineTo(56, 211 - drop);
-        ctx.setLineDash([2, 4]);
-        wire(guide, .56);
-        wire("M38 167L56 157L74 167M56 157V136", .42);
-        ctx.setLineDash([]);
-        wire("M56 136L74 146V167L56 177L38 167V146ZM38 146L56 156L74 146M56 156V177", .98, 1.55);
-        wire("M42 153L52 159V170M60 170L70 164V153M50 144L56 141L66 146", .54);
-        for (const [x, y] of [[38,146], [56,156], [74,146], [56,177]]) dot(x, y, 3, 1, signal);
-      });
-    }
-
-    function wrist(open) {
-      outline("M60 60L87 79L67 108L44 103Z");
-      wire("M54 71L70 84L58 105M49 96L72 97");
-      wire("M56 82L52 93M60 84L57 93", .58);
-      bearing(74, 68, 18);
-      outline("M36 101H76L79 114L68 122H44L33 114Z");
-      wire("M36 105H76M35 111H77M38 116H74");
-      wire("M47 108H65", .95, 1.6, signal);
-      mirror(56, () => local(45, 122, open * .32, () => {
-        ctx.translate(-45, -122);
-        outline("M43 114L54 122L37 141V157L30 162L23 139L28 124Z");
-        wire("M29 128L42 118L48 122L33 139L34 155L29 145ZM24 139H37");
-        outline(ring(45, 122, 4.6));
-        dot(45, 122, 2, 1);
-      }));
+      wire(path, alpha, .86);
     }
 
     // Project rings and radial spars of a paraboloid onto the tilted aperture.
-    // The feed stays on the optical axis even when the whole assembly tilts.
     function reflector() {
       outline("M-90 0A90 41 0 0 1 90 0C90 26 48 58 0 58S-90 26 -90 0Z");
       for (let a = -75; a <= 75; a += 15) {
@@ -302,41 +106,7 @@
       ellipse(0, -60, 6, 3, .98);
       wire("M-6 -54Q0 -51 6 -54M-6 -50Q0 -47 6 -50M-9 -45Q0 -41 9 -45");
       wire("M0 -60V-69", 1, 1.6);
-      dot(0, -69, 3.5, 1, relay ? ink : signal);
-    }
-
-    function antenna(time) {
-      // Rotate the dish, feed and rod eye around the elevation bearing.
-      const scan = TAU * time / 9;
-      // Limit downward travel so the near rim clears the turntable.
-      const tilt = .1 * (1 - Math.cos(scan) + Math.sin(scan));
-      const [dx, dy] = rotate(66, -19, tilt);
-      local(-45, 0, 0, turntable);
-      outline("M85 186L95 169H165L175 186Q130 197 85 186Z");
-      ellipse(130, 169, 35, 7, .9);
-      wire("M89 182Q130 195 171 182M93 176Q130 189 167 176");
-      for (let x = 100; x <= 160; x += 6) dot(x, 184 - .005 * (x - 130) ** 2, 1.8, 1);
-      wire("M103 178C42 177 36 147 51 112Q61 92 88 92M99 174C43 169 42 140 55 113Q63 96 87 96", .85, 1.3);
-      wire("M45 136L53 137M71 173L74 164M54 159L60 154", .92, 2);
-      outline("M97 169L92 112L108 97L135 103L164 169Q128 181 97 169Z");
-      wire("M100 166L98 136L135 158L141 170M111 173L100 145L130 170M142 145L154 170");
-      piston(150, 170, 103 + dx, 124 + dy, 31);
-      local(103, 124, tilt, () => {
-        ctx.translate(31, -39);
-        ctx.rotate(.59);
-        outline("M-42 39L-27 68H27L42 39Z");
-        wire("M-33 56H33M-29 62H29M-20 55V68M19 55V68");
-        reflector();
-        for (let i = 0; i < 3; i++) {
-          const pulse = (time / 2.7 + (i + .5) / 3) % 1;
-          const alpha = Math.sin(Math.PI * pulse);
-          wire(ring(0, -65, 7 + pulse * 18, -2.28, -.86), alpha, 1.5, signal);
-        }
-      });
-      outline("M83 117L100 107L130 131L135 166L119 174L96 166Z");
-      wire("M93 134L102 162L118 169L128 163L122 133M113 146L121 151L123 161L114 158Z");
-      bearing(103, 124, 23, tilt);
-      bearing(150, 170, 12);
+      dot(0, -69, 3.5, 1);
     }
 
     function solarWing() {
@@ -422,10 +192,156 @@
       });
     }
 
-    const instrument = kind === "arm" ? arm : antenna;
-    return time => {
-      registration();
-      instrument(time);
+    satellite();
+  }
+
+  function mount(step) {
+    const base = new PointCloud(step, 100);
+    base.lathe([[179, 16], [179, 37], [184, 42], [190, 46], [196, 49],
+      [199, 58], [206, 58], [208, 55], [211, 58], [215, 58]]);
+    for (const [y, r] of [[180,37], [196,49], [200,58], [214,58]]) base.ring(y, r, 1.12);
+    for (let i = 0; i < 24; i++) {
+      const a = TAU * i / 24;
+      base.row([39 * Math.cos(a), 181, 39 * Math.sin(a)], [47 * Math.cos(a), 195, 47 * Math.sin(a)]);
+    }
+    return base;
+  }
+
+  function bearing(step, radius) {
+    const joint = new PointCloud(step, 101);
+    joint.lathe([[-23, radius - 4], [-19, radius], [19, radius], [23, radius - 4],
+      [23, 9], [26, 8], [26, 0]]);
+    joint.ring(22, radius - 2, 1.36);
+    joint.ring(24, radius - 7, 1.24);
+    joint.ring(27, 5, 1.1, true);
+    return joint;
+  }
+
+  function arm(step) {
+    const base = mount(step);
+    const shoulder = bearing(step, 26), elbow = bearing(step, 24), wrist = bearing(step, 17);
+    const upper = new PointCloud(step, 102), lower = new PointCloud(step, 103);
+    const tool = new PointCloud(step, 104), jaw = new PointCloud(step, 105);
+    const block = new PointCloud(step, 106), pad = new PointCloud(step, 107);
+    const view = new DOMMatrix().translate(44, 84).rotate(-12, 0, 0).translate(0, -204);
+    const table = view.rotate(0, 14, 0);
+    const reach = 117, liftArm = 106, forearm = 147;
+    base.lathe([[149, 17], [174, 33], [179, 34]]);
+    upper.shell(0, [[0,0,20,14], [27,0,21,17], [73,0,15,12], [liftArm,0,19,15]]);
+    lower.shell(0, [[0,0,18,14], [36,1,21,15], [106,0,12,11], [forearm,0,14,11]]);
+    // Hydraulic cylinders beside the links and bundled cables over the elbow.
+    upper.shell(0, [[0,-25,7,6], [10,-32,6,6], [56,-29,6,6], [60,-29,3,3], [96,-18,3,3]]);
+    lower.shell(0, [[10,-17,5,5], [82,-23,5,5], [85,-23,3,3], [142,-14,3,3]]);
+    for (const z of [-7, 0, 7]) {
+      for (let i = 0; i < 1; i += step / liftArm) {
+        upper.dot([i * liftArm, 18 + 16 * Math.sin(Math.PI * i * .85), z], null, 1.18);
+      }
+      for (let i = 0; i < 1; i += step / forearm) {
+        lower.dot([i * forearm, 15 + 17 * Math.sin(Math.PI * (i + .1)), z], null, 1.18);
+      }
+    }
+    for (let x = 34; x < 108; x += 12) {
+      lower.row([x, -9, 15], [x + 10, 9, 15], 1.2);
+    }
+    tool.lathe([[10, 12], [25, 13], [29, 22], [37, 22], [42, 16]]);
+    tool.ring(36, 22, 1.15);
+    jaw.shell(0, [[0,0,7,9], [11,9,7,9], [21,13,6,8], [42,11,5,8], [47,10,4,8]]);
+    jaw.row([31,6,7], [45,6,7], 1.3, true);
+    block.shell(0, [[-17,0,17,17], [17,0,17,17]]);
+    for (const x of [-17, 17]) {
+      block.row([x,-17,14], [x,17,14], 1.5);
+      block.row([x,-17,-14], [x,-17,14], 1.5);
+    }
+    pad.ring(204, 37);
+    pad.ring(204, 31);
+    pad.ring(204, 20);
+
+    return (draw, time) => {
+      // Lower the load, release, clear it vertically, then turn on the
+      // pedestal. The workpiece stays on its pad until the jaws close again.
+      const t = time % 10;
+      const ease = (a, b) => .5 - .5 * Math.cos(Math.PI * Math.max(0, Math.min(1, (t - a) / (b - a))));
+      const drop = 34 * (ease(0, 1.8) - ease(8.2, 10));
+      const open = ease(1.9, 2.5) - ease(7.5, 8.1);
+      const lift = 48 * (ease(2.55, 4.45) - ease(5.55, 7.45));
+      const turn = ease(3.75, 5) - ease(5, 6.25);
+      const spindle = table.rotate(0, 24 * turn, 0);
+      const x = -reach + 12 * turn, y = 67 + drop - lift;
+      const dy = y - 155, length = Math.hypot(x, dy);
+      const angle = Math.atan2(dy, x)
+        + Math.acos((liftArm ** 2 + length ** 2 - forearm ** 2) / (2 * liftArm * length));
+      const ex = liftArm * Math.cos(angle), ey = 155 + liftArm * Math.sin(angle);
+      const upperPose = spindle.translate(0, 155).rotate(angle * 360 / TAU);
+      const lowerPose = spindle.translate(ex, ey).rotate(Math.atan2(y - ey, x - ex) * 360 / TAU);
+      const grip = spindle.translate(x, y);
+
+      draw(base, view);
+      draw(pad, table.translate(-reach, 0));
+      draw(block, table.translate(-reach, 153 + drop));
+      draw(upper, upperPose);
+      draw(lower, lowerPose);
+      draw(tool, grip);
+      for (const side of [-1, 1]) {
+        draw(jaw, grip.translate(11 * side, 42).rotate(90 - side * open * 19).scale(1, -side, 1));
+      }
+      draw(shoulder, upperPose.rotate(90, 0, 0));
+      draw(elbow, lowerPose.rotate(90, 0, 0));
+      draw(wrist, grip.rotate(90, 0, 0));
+    };
+  }
+
+  function antenna(step) {
+    const view = new DOMMatrix().translate(0, 84).rotate(-12, 0, 0).translate(0, -204);
+    const base = mount(step), pivot = bearing(step, 21);
+    const fork = new PointCloud(step, 201), dish = new PointCloud(step, 202);
+    const pulse = new PointCloud(step, 203);
+    for (const z of [-15, 15]) {
+      fork.shell(z, [[0,0,15,6], [32,2,18,7], [58,0,23,8]]);
+    }
+    // The reflector opens along -Y. Its radius and focal length determine
+    // both the surface and the position of the receiver above its vertex.
+    const focus = 74, radius = 87;
+    const height = r => -(r * r) / (4 * focus);
+    const rim = height(radius);
+    const profile = Array.from({length: 15}, (_, i) => {
+      const r = radius * i / 14;
+      return [height(r), r];
+    });
+    dish.lathe(profile, .94);
+    dish.lathe([[rim, radius], [rim + 4, radius], [rim + 6, radius - 3]]);
+    dish.ring(rim, radius, 1.4);
+    for (const r of [14, 45, 69, 83]) dish.ring(height(r), r, .92);
+    for (let i = 0; i < 24; i++) {
+      const a = TAU * i / 24, c = Math.cos(a), s = Math.sin(a);
+      for (let r = 12; r < radius; r += step) {
+        dish.dot([r * c, height(r) + 4, r * s], null, i % 3 ? .8 : 1.3);
+      }
+      if (i % 6 === 0) {
+        dish.row([81 * c, height(81), 81 * s], [3 * c, -focus, 3 * s], 1.55);
+        dish.row([79 * c, height(79), 79 * s], [6 * c, -focus + 5, 6 * s]);
+      }
+    }
+    dish.lathe([[0, 33], [14, 24], [18, 20], [33, 18]]);
+    dish.lathe([[-focus - 8, 5], [-focus, 6], [-focus + 7, 10], [-focus + 10, 9]]);
+    dish.ring(-focus - 8, 5, 1.3, true);
+    dish.ring(-focus, 6, 1.1, true);
+    pulse.ring(0, 14, 1, true);
+
+    return (draw, time) => {
+      const scan = TAU * time / 9;
+      const turn = view.rotate(0, -30 + 24 * Math.sin(scan), 0);
+      const hinge = turn.translate(-27, 129);
+      const tilt = hinge.rotate(40 + 6 * Math.sin(scan * 2));
+      const bowl = tilt.translate(0, -38);
+      draw(base, view);
+      draw(fork, hinge.rotate(63));
+      draw(dish, bowl);
+      draw(pivot, tilt.rotate(90, 0, 0));
+      for (let i = 0; i < 2; i++) {
+        const t = (time / 2.7 + (i + .5) / 2) % 1;
+        const size = .48 + t;
+        draw(pulse, bowl.translate(0, -focus - 10 - 15 * t).scale(size, 1, size), .82 * Math.sin(Math.PI * t));
+      }
     };
   }
 
@@ -435,7 +351,6 @@
   const visible = new Set();
   let animation = 0, last = 0, time = 0;
 
-  // Rebuild the drawing plane only on layout or palette changes.
   function prepare(canvas) {
     const {width, height} = canvas.getBoundingClientRect();
     frames.delete(canvas);
@@ -450,20 +365,27 @@
     const scale = Math.min(canvas.width / w, canvas.height / h);
     ctx.setTransform(scale, 0, 0, scale, canvas.width / 2, canvas.height / 2);
     ctx.translate(-w / 2, -h / 2);
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    // Preserve thin linework when narrow cards shrink the drawing plane.
-    const paint = drawing(ctx, kind, Math.max(1, .68 * ratio / scale));
-    paint(time);
-    if (kind !== "relay") {
-      frames.set(canvas, seconds => {
-        ctx.save();
-        ctx.resetTransform();
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.restore();
-        paint(seconds);
-      });
+    const style = getComputedStyle(root);
+    const color = name => style.getPropertyValue(name).trim();
+    if (kind === "relay") {
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      drawRelay(ctx, color("--accent-ink"), Math.max(1, .68 * ratio / scale));
+      return;
     }
+
+    const ink = color("--point-ink");
+    const accent = color(root.dataset.appearance === "light" ? "--accent-line" : "--accent");
+    const step = Math.max(2.85, 2.2 * ratio / scale);
+    const instrument = kind === "arm" ? arm(step) : antenna(step);
+    const layer = pointLayer(ctx, {ink, accent, scale, radius: .77 * ratio + .22 * scale, depth: 80});
+    const paint = seconds => {
+      instrument(layer.draw, seconds);
+      layer.flush();
+      reticle(ctx, 130, 120, 110, ink);
+    };
+    frames.set(canvas, paint);
+    paint(time);
   }
 
   // Share one clock. A pause must not advance the pick-and-place cycle.

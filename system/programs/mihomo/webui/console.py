@@ -68,6 +68,7 @@ ASSETS = {
     "/space-planets.js": ("space-planets.js", "text/javascript; charset=utf-8"),
     "/space-clouds.js": ("space-clouds.js", "text/javascript; charset=utf-8"),
     "/space-remnants.js": ("space-remnants.js", "text/javascript; charset=utf-8"),
+    "/points.js": ("points.js", "text/javascript; charset=utf-8"),
     "/vessel.js": ("vessel.js", "text/javascript; charset=utf-8"),
     "/sketches.js": ("sketches.js", "text/javascript; charset=utf-8"),
     "/radar.js": ("radar.js", "text/javascript; charset=utf-8"),

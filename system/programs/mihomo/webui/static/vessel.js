@@ -1,23 +1,11 @@
-"use strict";
+import {PointCloud, pointLayer, reticle} from "./points.js";
+import {TAU} from "./space-render.js";
 
 (() => {
-  const TAU = Math.PI * 2;
   const root = document.documentElement;
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   const pageCanvas = document.querySelector(".vessel");
-
   const heroCanvas = document.querySelector(".hero-vessel");
-
-  function mulberry32(seed) {
-    let state = seed >>> 0;
-    return () => {
-      state = (state + 0x6D2B79F5) >>> 0;
-      let value = state;
-      value = Math.imul(value ^ (value >>> 15), value | 1);
-      value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-      return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
-    };
-  }
 
   function readPalette() {
     const style = getComputedStyle(root);
@@ -31,165 +19,35 @@
     };
   }
 
-  // Build the hull in sections along the keel. Keep vertices and hidden-line
-  // masks separate so the card shows through the finished line drawing.
-  function buildVessel(mode) {
-    const random = mulberry32(0x4f524249);
-    const vertices = [], parts = [];
-    function vertex(x, y, z) {
-      const v = {x, y, z, u: 0, v: 0};
-      vertices.push(v);
-      return v;
-    }
-    function part() {
-      const faces = [];
-      parts.push(faces);
-      return faces;
-    }
-    function face(part, rim = []) {
-      const lines = [[], [], [], []];
-      part.push({rim, lines});
-      const line = (a, b, style = 0) => lines[style].push(a, b);
-      for (let i = 0; i < rim.length; i++) line(rim[i], rim[(i + 1) % rim.length], 1);
-      return line;
-    }
+  // The ship uses X along the keel, Y up and Z across the two engines.
+  function buildVessel(mode, step) {
+    const ship = new PointCloud(step, 0x4f524249);
+    const hull = (z, stations) => ship.shell(z, stations);
 
-    // The outriders share the flagship's projection, at a smaller scale.
-    if (mode === "escort") {
-      const edge = face(part());
-      const nose = vertex(3, 0, 0), cabin = vertex(-.24, .64, 0), tail = vertex(-1.8, .1, 0);
-      edge(tail, cabin, 1);
-      edge(cabin, nose, 1);
-      for (const side of [-1, 1]) {
-        const intake = vertex(.25, -.12, side * .58);
-        const engine = vertex(-1.97, -.17, side * .68);
-        const wing = vertex(-2.32, .16, side * 1.82);
-        edge(nose, intake, 2);
-        edge(cabin, intake);
-        edge(engine, intake, 1);
-        edge(wing, intake, 1);
-        edge(wing, engine, 1);
-        edge(tail, engine, 1);
-        edge(tail, intake);
-        edge(engine, vertex(-2.46, -.17, side * .68), 2);
-        edge(engine, vertex(-4.83, -.17, side * .68));
-        edge(wing, vertex(-2.09, .18, side * 1.82), 3);
+    function thruster(y, z, radius, length) {
+      // A hot annulus at the nozzle, thinning to a spray of exhaust.
+      for (let i = 0; i < TAU * radius / step; i++) {
+        const a = i * step / radius;
+        ship.dot([-3.38, y + radius * Math.cos(a), z + radius * Math.sin(a)], null, 1.35, true);
       }
-      return {vertices, parts};
-    }
-
-    // Map seams, ribs and lit rows of windows onto each beveled panel.
-    function panel(part, a, b, c, d, side) {
-      const line = face(part, [a, b, c, d]);
-      const length = b.x - a.x;
-      if (length < .2 || side > 3) return;
-      function at(u, v) {
-        return vertex(a.x + length * u,
-          (a.y + v * (d.y - a.y)) * (1 - u) + (b.y + v * (c.y - b.y)) * u,
-          (a.z + v * (d.z - a.z)) * (1 - u) + (b.z + v * (c.z - b.z)) * u);
-      }
-      const bays = Math.ceil(length * 2.4);
-      const span = Math.hypot(d.y - a.y, d.z - a.z);
-      // Flecks of reflected light cluster along the upper bevels.
-      for (let i = 0; i < span * length * (side === 1 ? 146 : 35); i++) {
-        const p = at(random(), random() ** 2);
-        line(p, p, random() < .13 ? 2 : 1);
-      }
-      for (let i = 0; i < bays; i++) {
-        const left = (i + .07) / bays, right = (i + .93) / bays;
-        line(at(left, .06), at(left, .94));
-        line(at(left, .14), at(right, .14), side === 1 && random() > .66 ? 2 : 0);
-        line(at(right, .14), at(right, .86));
-        line(at(left, .86), at(right, .86));
-        if (side === 2) {
-          for (let j = 0; j < 7; j++) {
-            const x = left + j * (right - left) / 7;
-            line(at(x, .36), at(x + .06 / bays, .36), random() < .77 ? 2 : 0);
-          }
-          line(at(left, .62), at(right, .62), i % 4 === 1 ? 3 : 0);
-          if (span > .42) {
-            for (let j = 0; j < 11; j++) {
-              const x = left + j * (right - left) / 11;
-              if (random() < .7) line(at(x, .72), at(x + .035 / bays, .72), 1);
-            }
-          }
-        } else if (side === 0 && i % 2 === 0) {
-          for (let j = 1; j <= 4; j++) {
-            const x = left + j * .16 / bays;
-            line(at(x, .32), at(x + .06 / bays, .72));
-          }
-        }
-      }
-    }
-
-    // Each station gives longitudinal position, elevation and half extents.
-    function hull(z, stations) {
-      const body = part();
-      const section = [[1,-.65], [1,.65], [.55,1], [-.55,1], [-1,.65], [-1,-.65], [-.55,-1], [.55,-1]];
-      let aft;
-      for (const [x, y, h, w] of stations) {
-        const fore = section.map(([dy, dz]) => vertex(x, y + dy * h, z + dz * w));
-        if (aft) {
-          for (let i = 0; i < 8; i++) {
-            const j = (i + 1) % 8;
-            panel(body, aft[i], fore[i], fore[j], aft[j], i);
-          }
-        } else face(body, fore);
-        aft = fore;
-      }
-      const line = face(body, aft.slice().reverse());
-      const [x, y, h, w] = stations.at(-1);
-      for (const radius of [.56, .79]) {
-        const rim = section.map(([dy, dz]) => vertex(x, y + dy * h * radius, z + dz * w * radius));
-        for (let i = 0; i < 8; i++) line(rim[i], rim[(i + 1) % 8], i === 2 ? 3 : 0);
-      }
-      line(vertex(x, y, z - w * .44), vertex(x, y, z + w * .44), 2);
-    }
-
-    // Split the annulus at the midplane to pass the central spine through
-    // the drive. Each segment has two rims, a truss and a luminous rail.
-    function drive(x, radius, near) {
-      const line = face(part());
-      const start = near ? 0 : Math.PI;
-      const node = (a, dx, r) => vertex(x + dx, r * Math.cos(a), r * Math.sin(a));
-      for (let i = 0; i < 54; i++) {
-        const a = start + Math.PI * i / 54, b = a + Math.PI / 54;
-        const outer = radius + (i % 9 < 3 ? .045 : 0);
-        if (i % 9 === 0 || i % 9 === 3) {
-          for (const dx of [-.13, .13]) line(node(a, dx, radius), node(a, dx, radius + .045), 1);
-        }
-        for (const dx of [-.13, .13]) {
-          line(node(a, dx, outer), node(b, dx, outer), 1);
-          line(node(a, dx, radius - .14), node(b, dx, radius - .14), 1);
-          if (i % 3 === 0) line(node(a, dx, outer), node(a, dx, radius - .14));
-        }
-        line(node(a, -.13, outer), node(a, .13, outer), i % 3 ? 0 : 1);
-        line(node(a, .14, radius - .06), node(b, .14, radius - .06), i % 9 < 2 ? 3 : 2);
-        if (i % 9 === 0) {
-          line(node(a, -.13, radius), node(b, .13, radius - .14));
-          line(node(a, -.13, outer), node(b, .13, outer), 2);
-        }
-        if (i % 9 < 7) line(node(a, .08, radius - .21), node(b, .08, radius - .21), 0);
+      for (let i = 0; i < 1.2 * radius * length / step ** 2; i++) {
+        const a = ship.random() * TAU, t = ship.random() ** 1.5;
+        const r = radius * (.24 + .76 * ship.random()) * (1 + .22 * t);
+        ship.dot([-3.4 - length * t, y + r * Math.cos(a), z + r * Math.sin(a)], null, 1.2 * (1 - t), true);
       }
     }
 
     function outriggers(side) {
       const z = side * (mode === "direct" ? 1.16 : 1.36);
-      const link = face(part());
       const mounts = mode === "direct" ? [-1.89, -1.57, -.81] : [-1.89, -1.57, -.81, .82, 1.2, 1.64];
       for (const x of mounts) {
         const mount = side * (Math.abs(x) > 1.4 ? .67 : .45);
-        link(vertex(x, .16, mount), vertex(x - .42, -.12, z), 1);
-        link(vertex(x + .12, -.18, mount), vertex(x - .42, -.12, z));
-        link(vertex(x + .12, .16, mount), vertex(x - .31, -.12, z), 1);
-        link(vertex(x, .16, mount), vertex(x + .12, -.18, mount));
+        const a = [x, .16, mount], b = [x - .42, -.12, z];
+        ship.patch(a, b, [b[0] + .16, -.12, z], [x + .16, .16, mount]);
+        ship.row(a, b);
+        ship.row([x + .12, -.18, mount], b);
       }
-      const trails = face(part());
-      for (let i = 0; i < 38; i++) {
-        const a = random() * TAU, r = random() * .19;
-        const y = -.16 + r * Math.cos(a), offset = z + r * Math.sin(a);
-        trails(vertex(-3.25, y, offset), vertex(-3.5 - random() * 1.47, y, offset), i % 9 ? 0 : 2);
-      }
+      thruster(-.16, z, .18, 1.55);
       hull(z, [[-3.37,-.16,.23,.23], [-3.05,-.16,.19,.19], [-2.87,-.16,.28,.28],
         [-2.12,-.11,.35,.34], [-1.59,-.09,.35,.34], [-.92,-.09,.19,.19], [.34,-.12,.11,.14]]);
       hull(z, [[-2.64,.11,.06,.15], [-2.35,.28,.11,.19], [-1.55,.28,.11,.19], [-1.05,.12,.05,.13]]);
@@ -203,11 +61,9 @@
       }
     }
 
-    // Far-side engine, keel, observation decks, then the near-side engine.
-    // The camera stays in this quadrant as the ship banks.
-    const drives = mode === "direct" ? [-.65] : mode === "blocked" ? [-.92, .18, 1.26] : [.34];
-    for (const x of drives) drive(x, 1.59, false);
     outriggers(-1);
+    outriggers(1);
+    for (const z of [-.21, .21]) thruster(.03, z, .15, 1.3);
     hull(0, [[-3.34,.03,.27,.48], [-2.69,.04,.54,.72], [-1.87,.03,.57,.72],
       [-1.16,0,.39,.47], [.87,0,.4,.46], [1.47,.07,.58,.69], [2.27,.1,.53,.68],
       [3.35,.06,.21,.43], [3.75,.08,.15,.27]]);
@@ -219,81 +75,54 @@
     hull(0, [[1,1.12,.05,.38], [1.2,1.15,.08,.48], [1.74,1.15,.08,.46], [1.86,1.15,.04,.29]]);
     hull(.56, [[1.26,.18,.035,.17], [1.61,.21,.115,.26], [2.38,.23,.095,.25], [3.18,.16,.02,.11]]);
     hull(.42, [[2.23,.46,.05,.065], [2.53,.48,.075,.09], [3.1,.35,.02,.055]]);
-    const aerial = face(part());
+    // Portholes, deck seams, radiator vanes and antenna masts.
+    for (const side of [-1, 1]) {
+      const z = side * .47;
+      for (let i = 0; i < 28; i++) {
+        ship.dot([-1.13 + i * .07, .13, z], null, i % 7 === 0 ? .4 : 1.45);
+      }
+      for (const x of [-2.63, -2.33, -2.03, 1.5, 1.83, 2.16]) {
+        ship.row([x, -.24, side * .71], [x, .36, side * .71], 1.14);
+      }
+      for (let i = 0; i < 9; i++) {
+        const x = -2.57 + .115 * i;
+        ship.row([x, .4, side * .37], [x, .57, side * .52]);
+      }
+      ship.row([3.66, .14, side * .19], [4.06, .14, side * .19], 1.4);
+    }
     for (const [x, y, z, height] of [[1.24,1.22,0,.47], [1.34,1.22,0,.25], [1.68,1.22,.29,.15],
       [-2.17,.87,0,.35], [-1.94,.89,0,.26], [-1.65,-1,0,-.26]]) {
-      const tip = vertex(x, y + height, z);
-      aerial(vertex(x, y, z), tip, 1);
-      aerial(vertex(x + .09, y, z), vertex(x, y + height * .64, z));
-      aerial(tip, vertex(x, y + height + .023, z), 3);
+      ship.row([x,y,z], [x,y + height,z], 1.36);
+      ship.dot([x,y + height,z], null, 2);
     }
-    for (const z of [-.19, .19]) {
-      aerial(vertex(3.66, .14, z), vertex(4.03, .14, z), 1);
-      aerial(vertex(3.6, .18, z), vertex(3.93, .17, z));
-      aerial(vertex(4.03, .14, z), vertex(4.06, .14, z), 3);
+
+    const drive = new PointCloud(step, 0x72696e67);
+    drive.lathe([[-.13,1.45], [-.13,1.56], [-.09,1.59], [.09,1.59],
+      [.13,1.56], [.13,1.45], [.08,1.41], [-.08,1.41], [-.13,1.45]]);
+    for (const y of [-.13, .13]) drive.ring(y, 1.54, 1.25);
+    for (let i = 0; i < 36; i++) {
+      const a = i * TAU / 36;
+      drive.row([1.6 * Math.cos(a), -.12, 1.6 * Math.sin(a)], [1.6 * Math.cos(a), .12, 1.6 * Math.sin(a)]);
     }
-    for (const x of drives) drive(x, 1.59, true);
-    outriggers(1);
-    return {vertices, parts};
+    const drives = mode === "direct" ? [-.65] : mode === "blocked" ? [-.92, .18, 1.26] : [.34];
+    return {ship, drive, drives};
   }
 
-  function drawVessel(ctx, model, cx, cy, scale, time, hull, accent, fade) {
-    // Keep the stepped decks and both outriggers in view at every angle.
-    const yaw = .54 + .17 * Math.sin(time * .16);
-    const pitch = .36 + .09 * Math.sin(time * .12);
-    const roll = .225 + .036 * Math.cos(time * .18);
-    const cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
-    const cp = Math.cos(pitch), sp = Math.sin(pitch);
-    const cr = Math.cos(roll), sr = Math.sin(roll);
-    for (const p of model.vertices) {
-      const x = p.x * cyaw - p.z * syaw;
-      const depth = p.x * syaw + p.z * cyaw;
-      const y = p.y * cp - depth * sp;
-      const factor = scale * 11 / (11 - depth * cp - p.y * sp);
-      p.u = cx + (x * cr - y * sr) * factor;
-      p.v = cy - (x * sr + y * cr) * factor;
+  function buildEscort() {
+    const craft = new PointCloud(.3, 0x77696e67);
+    const nose = [3, 0, 0], cabin = [-.24, .64, 0], tail = [-1.8, .1, 0];
+    for (const side of [-1, 1]) {
+      const intake = [.25, -.12, side * .58], engine = [-1.97, -.17, side * .68];
+      const wing = [-2.32, .16, side * 1.82];
+      craft.patch(cabin, intake, engine, tail);
+      craft.patch(cabin, nose, intake, intake);
+      craft.patch(intake, wing, engine, engine);
+      for (const [a, b] of [[nose,cabin], [nose,intake], [intake,wing], [wing,engine], [engine,tail]]) {
+        craft.row(a, b, 1.35);
+      }
+      craft.row(engine, [-3.34, -.17, side * .68], 1, true);
     }
-
-    const weight = Math.min(1.2, Math.max(.66, scale / 85));
-    const styles = [[hull, .56, .7], [hull, .96, 1.06], ["#68dfff", 1, 1.57], [accent, 1, 1.7]];
-    for (const part of model.parts) {
-      const visible = [];
-      ctx.beginPath();
-      for (const surface of part) {
-        const {rim} = surface;
-        if (rim.length) {
-          const [a, b, c] = rim;
-          if ((b.u - a.u) * (c.v - a.v) <= (b.v - a.v) * (c.u - a.u)) continue;
-          ctx.moveTo(a.u, a.v);
-          for (let i = 1; i < rim.length; i++) ctx.lineTo(rim[i].u, rim[i].v);
-          ctx.closePath();
-        }
-        visible.push(surface);
-      }
-      if (part[0].rim.length) {
-        // Clear occluded wires, never fill the panels with a solid color.
-        ctx.globalCompositeOperation = "destination-out";
-        ctx.globalAlpha = 1;
-        ctx.fill();
-        ctx.globalCompositeOperation = "source-over";
-      }
-      for (let j = 0; j < styles.length; j++) {
-        ctx.beginPath();
-        for (const {lines} of visible) {
-          const edges = lines[j];
-          for (let i = 0; i < edges.length; i += 2) {
-            ctx.moveTo(edges[i].u, edges[i].v);
-            ctx.lineTo(edges[i + 1].u, edges[i + 1].v);
-          }
-        }
-        const [color, alpha, width] = styles[j];
-        ctx.strokeStyle = color;
-        ctx.globalAlpha = alpha * fade;
-        ctx.lineWidth = width * weight;
-        ctx.stroke();
-      }
-    }
-    ctx.globalAlpha = 1;
+    return craft;
   }
 
   function mountPage(canvas) {
@@ -510,83 +339,56 @@
     let palette = readPalette();
     let appear = 1;
     let vesselMode = "proxy";
-    let vessel, escort;
+    let vessel, escort, layer, scale;
+
+    function prepareLayer() {
+      if (!width || !height) return;
+      layer = pointLayer(context, {
+        ink: palette.hull, accent: palette.accent, scale: scale * ratio, radius: ratio * Math.min(1.38, .74 + .0038 * scale),
+        depth: 2.8, distance: 11,
+      });
+    }
 
     function measure() {
       const rect = stage.getBoundingClientRect();
-      width = Math.max(0, rect.width);
-      height = Math.max(0, rect.height);
+      width = rect.width;
+      height = rect.height;
       if (width < 1 || height < 1) return;
       ratio = Math.min(2, Math.max(1.5, window.devicePixelRatio));
       canvas.width = Math.ceil(width * ratio);
       canvas.height = Math.ceil(height * ratio);
+      scale = Math.min(width / 9.95, height / 4.3);
+      prepareLayer();
       if (reduced.matches) draw(performance.now());
     }
 
     function draw(now) {
-      if (width < 1 || height < 1) return;
+      if (!width || !height) return;
       const started = performance.now();
       const time = reduced.matches ? .6 : now * .001;
       appear = Math.min(1, appear + (reduced.matches ? 1 : .08));
-      const space = root.dataset.background === "space";
-      const hull = space ? "#bce8ff" : palette.hull;
-      const tick = space ? "#9edaff" : palette.tick;
-      const cx = width * .518;
-      const cy = height * .515 + Math.sin(time * .37) * 1.4;
-      const scale = Math.min(width / 9.55, height / 4.06);
-
-      context.resetTransform();
-      context.clearRect(0, 0, canvas.width, canvas.height);
-      context.scale(ratio, ratio);
-      context.lineCap = "round";
-
-      // Reticle behind the vessel.
-      const reticle = height * .79;
-      context.strokeStyle = tick;
-      context.lineWidth = 1;
-      context.globalAlpha = .22;
-      context.beginPath();
-      context.arc(cx, cy, reticle, -.9, 1.3);
-      context.stroke();
-      context.beginPath();
-      context.arc(cx, cy, reticle, 2.1, 4.2);
-      context.stroke();
-      context.globalAlpha = .14;
-      context.beginPath();
-      context.arc(cx, cy, reticle + 21, 1.5, 5.8);
-      context.stroke();
-      context.globalAlpha = .27;
-      context.beginPath();
-      for (let index = 0; index < 48; index += 1) {
-        const angle = time * .012 + index / 48 * TAU;
-        const long = index % 6 === 0;
-        const inner = reticle + 5;
-        const outer = reticle + (long ? 17 : 11);
-        context.moveTo(cx + Math.cos(angle) * inner, cy + Math.sin(angle) * inner);
-        context.lineTo(cx + Math.cos(angle) * outer, cy + Math.sin(angle) * outer);
-      }
-      context.stroke();
-      context.globalAlpha = .30;
-      context.lineWidth = 4;
-      context.beginPath();
-      context.arc(cx, cy, reticle - 2, -1.55, -1.28);
-      context.stroke();
-      context.beginPath();
-      context.arc(cx, cy, reticle - 2, 1.65, 1.92);
-      context.stroke();
-      context.lineWidth = 1;
-      context.globalAlpha = 1;
-
-      vessel ??= buildVessel(vesselMode);
-      drawVessel(context, vessel, cx, cy, scale, time, hull, palette.accent, appear);
+      const cx = width * .534;
+      const cy = height * .5 + Math.sin(time * .37) * 1.4;
+      const yaw = 29 + 16 * Math.sin(time * .235);
+      const pitch = 20 + 5 * Math.sin(time * .33);
+      const roll = 11 + 4 * Math.cos(time * .28);
+      const pose = (x, y) => new DOMMatrix().translate((cx - width / 2) / scale + x, (cy - height / 2) / scale + y)
+        .rotate(-roll).rotate(-pitch, 0, 0).rotate(0, -yaw, 0).scale(1, -1, 1);
+      const step = scale < 45 ? .08 : scale < 62 ? .059 : .045;
+      if (vessel?.ship.step !== step) vessel = buildVessel(vesselMode, step);
+      const keel = pose(0, 0);
+      layer.draw(vessel.ship, keel, appear);
+      for (const x of vessel.drives) layer.draw(vessel.drive, keel.translate(x, 0).rotate(-90), appear);
       if (width > 480) {
-        escort ??= buildVessel("escort");
+        escort ??= buildEscort();
         const bank = Math.sin(time * .12);
-        drawVessel(context, escort, cx + 3.2 * scale, cy + (1.55 + .17 * bank) * scale,
-          scale * .15, time, hull, palette.accent, appear);
-        drawVessel(context, escort, cx + 3.95 * scale, cy + (1.04 + .19 * bank) * scale,
-          scale * .088, time, hull, palette.accent, appear * .85);
+        layer.draw(escort, pose(3.2, 1.55 + .17 * bank).scale(.15, .15, .15), appear);
+        layer.draw(escort, pose(3.95, 1.04 + .19 * bank).scale(.088, .088, .088), appear * .85);
       }
+      layer.flush();
+
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      reticle(context, width * .7, height / 2, Math.min(height * .46, width * .27), palette.tick, .032 * time);
 
       const cost = performance.now() - started;
       interval = Math.min(1000 / 12, Math.max(1000 / 24, cost * 2.6));
@@ -641,6 +443,7 @@
     updateVesselMode();
     new MutationObserver(() => {
       palette = readPalette();
+      prepareLayer();
       if (reduced.matches) draw(performance.now());
     }).observe(root, {attributes: true, attributeFilter: ["data-palette", "data-appearance", "data-background"]});
     reduced.addEventListener("change", () => {

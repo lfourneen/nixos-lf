@@ -72,7 +72,7 @@ async function checkOverview(page, fixed) {
       const labels = [...panel.querySelectorAll("h2,dt,dd,a,p:not([hidden])")];
       const {data} = art.getContext("2d").getImageData(0, 0, art.width, art.height);
       // Long source names add vertical padding. Measure the drawing plane
-      // alone and reject both missing outlines and large painted faces.
+      // alone and reject both sparse clouds and large painted faces.
       const scale = Math.min(art.width / 260, art.height / 240);
       const pixels = 260 * 240 * scale * scale;
       let visible = 0, opaque = 0;
@@ -109,11 +109,59 @@ async function checkOverview(page, fixed) {
     drawn: true, fullWidth: true, behindTitle: true, fits: true});
 }
 
+async function checkPointClouds(page) {
+  // Repaint the same pose in both palettes. Strong pixels should be neutral
+  // except for a few signal points, including the exhaust at the left.
+  const original = await page.getAttribute("html", "data-palette");
+  for (const palette of [original === "valley" ? "wuling" : "valley", original]) {
+    await page.evaluate(value => { document.documentElement.dataset.palette = value; }, palette);
+    const colors = await page.locator(".hero-vessel, .card-draft").evaluateAll((canvases, yellow) =>
+      canvases.map(canvas => {
+        const {width, height} = canvas;
+        const {data} = canvas.getContext("2d").getImageData(0, 0, width, height);
+        let neutral = 0, signal = 0, stray = 0, left = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i + 3] < 128) continue;
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          if (Math.max(r, g, b) - Math.min(r, g, b) < 14) neutral++;
+          else if ((yellow ? Math.min(r, g) - b : Math.min(g, b) - r) > 100) {
+            signal++;
+            if ((i >> 2) % width < width * .3) left++;
+          } else stray++;
+        }
+        return {neutral, signal, stray, left};
+      }), palette === "valley");
+    assert.ok(colors[0].left > 10, JSON.stringify(colors[0]));
+    for (const sample of colors) {
+      assert.ok(sample.neutral > 8 * sample.signal && sample.signal > 10 && sample.stray < .01 * sample.neutral,
+        JSON.stringify({palette, sample}));
+    }
+  }
+
+  // Keep a point on the rotation axis. Its brightness must change even
+  // though its screen position, depth and distance from other points do not.
+  const [lit, shaded, again] = await page.evaluate(async () => {
+    const {PointCloud, pointLayer} = await import("/points.js");
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 16;
+    const ctx = canvas.getContext("2d");
+    const layer = pointLayer(ctx, {ink: "#ffffff", accent: "#fff500", scale: 1, radius: 2, depth: 1});
+    const part = new PointCloud(1, 42);
+    part.dot([0, 0, 0], [0, -.8, .6]);
+    return [0, 180, 0].map(angle => {
+      layer.draw(part, new DOMMatrix().rotate(angle));
+      layer.flush();
+      return ctx.getImageData(8, 8, 1, 1).data[3];
+    });
+  });
+  assert.ok(lit > shaded * 2 && lit === again, JSON.stringify({lit, shaded, again}));
+}
+
 async function checkInstrumentMotion(page) {
   const cards = page.locator(".card-draft");
   await page.locator("#view-overview .panels").scrollIntoViewIfNeeded();
   // Hash the linkage separately from its fixed mount, excluding the signal
-  // arcs. A blinking indicator alone should not count as mechanical motion.
+  // pulses. A blinking indicator alone should not count as mechanical motion.
   const sample = () => cards.evaluateAll(items => items.map(canvas => {
     const scale = Math.min(canvas.width / 260, canvas.height / 240);
     const digest = (x, y, w, h) => {
@@ -803,6 +851,7 @@ async function check(browser, {fixed, language, width}) {
     Object.assign(status, beforeTests);
     await page.evaluate(() => refresh());
     await checkOverview(page, fixed);
+    if (language === "en") await checkPointClouds(page);
     if (!fixed && language === "en") await checkInstrumentMotion(page);
     await checkChain(page, calls, fixed, status, () => {
       let resume;

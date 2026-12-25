@@ -102,8 +102,7 @@ html[data-appearance="light"] {
   --terrain-bank: #315b66;
   --terrain-roof: #d5d9c5;
   --terrain-wall: #9aaa9b;
-  --sketch-line: #33423c;
-  --sketch-soft: #4b5b54;
+  --point-ink: #191919;
   --orbit-line: #375b47b8;
   --orbit-line-soft: #34514366;
 }
@@ -193,8 +192,7 @@ html[data-appearance="dark"] {
   --terrain-bank: #8eb6bb;
   --terrain-roof: #7d9a89;
   --terrain-wall: #48665b;
-  --sketch-line: #ced8d2;
-  --sketch-soft: #a8b5ae;
+  --point-ink: #f5f5f5;
   --orbit-line: #c8dcc8a6;
   --orbit-line-soft: #b0c8b05c;
 }
@@ -243,8 +241,6 @@ html[data-palette="wuling"][data-appearance="light"] {
   --main-shade: #d2e0de;
   --contour-major: #175c56d9;
   --contour-minor: #14524da6;
-  --sketch-line: #294c49;
-  --sketch-soft: #406662;
   --orbit-line: #175c56b8;
   --orbit-line-soft: #14524d66;
   --tag-bg: #eef4f3;
@@ -312,8 +308,6 @@ html[data-palette="wuling"][data-appearance="dark"] {
   --main-shade: #0a0d0d;
   --contour-major: #b8e8e0a6;
   --contour-minor: #98ccc46b;
-  --sketch-line: #c9dfdc;
-  --sketch-soft: #a1c3bf;
   --orbit-line: #b8e8e0a6;
   --orbit-line-soft: #98ccc45c;
   --tag-bg: #202727;
