@@ -6,11 +6,10 @@
   <meta name="color-scheme" content="light dark">
   <title>Mihomo Console</title>
   <link rel="stylesheet" href="/console.css">
-  <script src="/terrain.js" defer></script>
+  <script src="/terrain.js" type="module"></script>
   <script src="/space.js" type="module"></script>
   <script src="/vessel.js" type="module"></script>
   <script src="/sketches.js" type="module"></script>
-  <script src="/radar.js" defer></script>
   <script src="/console.js" defer></script>
 </head>
 <body>
@@ -59,31 +58,19 @@
           <canvas class="space-scene"></canvas>
         </div>
         <canvas class="terrain"></canvas>
-        <canvas class="vessel"></canvas>
-        <canvas class="radar"></canvas>
+        <canvas class="survey"></canvas>
+        <div class="radar" hidden>
+          <svg class="radar-range" fill="none">
+            <circle cx="50%" cy="50%" r="50%"/>
+          </svg>
+          <svg class="radar-antenna" viewBox="18 18 60 60" fill="none" stroke-linejoin="round" stroke-linecap="round">
+            <path d="M33 75h34m-30 0 4-6h18l4 6M44 69l4-15h5l4 15M46 60l9 8"/>
+            <path d="M26 45a23 23 0 0 0 41-20zM33 42l6-18 19 6m-19-6 9 18"/>
+            <circle cx="39" cy="24" r="3" fill="currentColor"/>
+          </svg>
+          <span>R-07</span>
+        </div>
       </div>
-      <div class="draft-layer" aria-hidden="true">
-        <span class="draft-frame"></span>
-        <span class="draft-zone draft-zone-bottom"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span></span>
-        <span class="draft-zone draft-zone-left"><span>A</span><span>B</span><span>C</span><span>D</span></span>
-        <span class="draft-zone draft-zone-right"><span>A</span><span>B</span><span>C</span><span>D</span></span>
-        <span class="draft-notes-block">
-          <span class="draft-notes">
-            <span class="draft-notes-title">ELEVATION</span>
-            <span class="draft-elevation-ramp"></span>
-            <span class="draft-elevation-labels"><span>180 m</span><span>790 m</span></span>
-          </span>
-        </span>
-        <span class="draft-title-block">
-          <span class="draft-title">
-            <span class="draft-title-name">MIHOMO / LOCAL TERRAIN</span>
-            <span class="draft-title-label">LAYER</span><span class="draft-title-value">TOPOGRAPHY</span>
-            <span class="draft-title-label">CONTOUR INT.</span><span class="draft-title-value">100 m</span>
-            <span class="draft-title-label">LIGHT</span><span class="draft-title-value">NW</span>
-          </span>
-        </span>
-      </div>
-      <span class="ghost-word" aria-hidden="true">MIHOMO</span>
       <header class="mast">
         <div class="mast-inner">
           <div>
@@ -334,7 +321,7 @@
               <div class="settings-grid">
                 <fieldset class="theme-fieldset">
                   <legend>配色</legend>
-                  <p class="hint">强调色与轨道标线会一起切换。</p>
+                  <p class="hint">界面和点云模型的强调色会一起切换。</p>
                   <div class="theme-options">
                     <label class="theme-option">
                       <input type="radio" name="palette" value="valley">
@@ -370,7 +357,7 @@
                   <div class="theme-options">
                     <label class="theme-option">
                       <input type="radio" name="background" value="terrain">
-                      <span class="theme-swatch swatch-terrain" aria-hidden="true"></span>
+                      <span class="theme-swatch swatch-terrain" aria-hidden="true"><canvas class="terrain-preview" width="176" height="108"></canvas></span>
                       <span class="theme-copy"><strong>等高线</strong></span>
                     </label>
                     <label class="theme-option">

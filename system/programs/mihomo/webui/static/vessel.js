@@ -4,15 +4,12 @@ import {TAU} from "./space-render.js";
 (() => {
   const root = document.documentElement;
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const pageCanvas = document.querySelector(".vessel");
   const heroCanvas = document.querySelector(".hero-vessel");
 
   function readPalette() {
     const style = getComputedStyle(root);
     const read = (variable, fallback) => style.getPropertyValue(variable).trim() || fallback;
     return {
-      line: read("--orbit-line", "#375b47a6"),
-      soft: read("--orbit-line-soft", "#34514355"),
       accent: read("--accent", "#fff500"),
       hull: read("--hero-ink", "#f5f5f0"),
       tick: read("--hero-muted", "#c8c8c1"),
@@ -123,202 +120,6 @@ import {TAU} from "./space-render.js";
       craft.row(engine, [-3.34, -.17, side * .68], 1, true);
     }
     return craft;
-  }
-
-  function mountPage(canvas) {
-    if (!canvas) return;
-    const context = canvas.getContext("2d", {alpha: true});
-    if (!context) return;
-    const stage = canvas.closest(".vessel-stage") || canvas;
-    let width = 0;
-    let height = 0;
-    let ratio = 1;
-    let visible = true;
-    let scheduled = 0;
-    let lastFrame = 0;
-    let interval = 1000 / 20;
-    let running = false;
-    let stopped = false;
-    let scrollOffset = window.scrollY || 0;
-    let palette = readPalette();
-
-    function measure() {
-      if (root.dataset.background === "space") {
-        width = height = 0;
-        canvas.width = canvas.height = 1;
-        stop();
-        return;
-      }
-      const rect = stage.getBoundingClientRect();
-      width = Math.max(0, rect.width);
-      height = Math.max(0, rect.height);
-      if (width < 1 || height < 1) return;
-      ratio = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.ceil(width * ratio);
-      canvas.height = Math.ceil(height * ratio);
-      if (reduced.matches) draw(performance.now());
-    }
-
-    function draw(now) {
-      if (width < 1 || height < 1) return;
-      const started = performance.now();
-      const time = reduced.matches ? 2.4 : now * .001;
-      const line = palette.line;
-      const soft = palette.soft;
-      const accent = palette.accent;
-      const cx = width * .43;
-      const cy = height * .36 - (reduced.matches ? 0 : scrollOffset * .028);
-      const unit = Math.min(width, height);
-      const base = unit * .52;
-      const spin = reduced.matches ? .18 : time * .022;
-
-      context.setTransform(ratio, 0, 0, ratio, 0, 0);
-      context.clearRect(0, 0, width, height);
-      context.globalAlpha = 1;
-
-      const radar = window.MIHOMO_RADAR;
-      if (radar) {
-        context.save();
-        context.globalAlpha = .55;
-        context.strokeStyle = accent;
-        context.lineWidth = 1.3;
-        context.setLineDash([4, 10]);
-        context.beginPath();
-        context.arc(radar.beamX, radar.beamY, radar.radius, 0, TAU);
-        context.stroke();
-        context.restore();
-      }
-
-      // Broken orbital arcs, drawn as drafting construction circles.
-      context.strokeStyle = line;
-      context.lineWidth = 1;
-      context.globalAlpha = .5;
-      const arcs = [
-        [spin + .05, 1.52],
-        [spin + 1.95, 1.20],
-        [spin + 3.60, 1.35],
-      ];
-      for (const [start, span] of arcs) {
-        context.beginPath();
-        context.arc(cx, cy, base, start, start + span);
-        context.stroke();
-      }
-      context.globalAlpha = .24;
-      context.strokeStyle = soft;
-      context.beginPath();
-      context.arc(cx, cy, base + unit * .085, spin + 2.5, spin + 5.2);
-      context.stroke();
-
-      // Heavy clamps at opposite sides of the ring.
-      context.strokeStyle = line;
-      context.globalAlpha = .36;
-      context.lineWidth = 5;
-      for (const [start, span] of [[spin + .62, .25], [spin + 3.78, .21]]) {
-        context.beginPath();
-        context.arc(cx, cy, base + 3, start, start + span);
-        context.stroke();
-      }
-      context.lineWidth = 1;
-
-      // Fine radial ticks. Long ticks every fifth mark and one accent datum.
-      const tickOuter = base + unit * .038;
-      for (let index = 0; index < 112; index += 1) {
-        const angle = spin * .75 + index / 112 * TAU;
-        const long = index % 5 === 0;
-        const inner = base + (long ? 9 : 15);
-        const outer = tickOuter + (long ? 7 : 0);
-        context.globalAlpha = long ? .4 : .23;
-        context.strokeStyle = soft;
-        context.beginPath();
-        context.moveTo(cx + Math.cos(angle) * inner, cy + Math.sin(angle) * inner);
-        context.lineTo(cx + Math.cos(angle) * outer, cy + Math.sin(angle) * outer);
-        context.stroke();
-      }
-      context.globalAlpha = .55;
-      context.strokeStyle = accent;
-      const datum = spin * .75 + 2.36;
-      context.beginPath();
-      context.moveTo(cx + Math.cos(datum) * (base + 8), cy + Math.sin(datum) * (base + 8));
-      context.lineTo(cx + Math.cos(datum) * (base + unit * .062), cy + Math.sin(datum) * (base + unit * .062));
-      context.stroke();
-
-      // Sparse orbital dust.
-      for (let index = 0; index < 46; index += 1) {
-        const angle = spin * 1.7 + index * 2.399;
-        const radius = base * (1.03 + (index % 7) * .045);
-        const x = cx + Math.cos(angle) * radius;
-        const y = cy + Math.sin(angle) * radius;
-        context.globalAlpha = .10 + (index % 5) * .028;
-        context.fillStyle = line;
-        context.fillRect(x, y, index % 9 === 0 ? 2 : 1, 1);
-      }
-      context.globalAlpha = 1;
-
-      const cost = performance.now() - started;
-      interval = Math.min(1000 / 15, Math.max(1000 / 30, cost * 3));
-    }
-
-    function frame(now) {
-      if (stopped) {
-        running = false;
-        return;
-      }
-      scheduled = requestAnimationFrame(frame);
-      if (!visible || document.hidden || reduced.matches) return;
-      if (now - lastFrame < interval) return;
-      lastFrame = now;
-      draw(now);
-    }
-
-    function start() {
-      if (running || stopped || root.dataset.background === "space") return;
-      running = true;
-      lastFrame = 0;
-      scheduled = requestAnimationFrame(frame);
-    }
-
-    function stop() {
-      running = false;
-      cancelAnimationFrame(scheduled);
-      scheduled = 0;
-    }
-
-    function resize() {
-      measure();
-      if (!reduced.matches) start();
-    }
-    new ResizeObserver(resize).observe(canvas);
-    new MutationObserver(resize).observe(root, {attributes: true, attributeFilter: ["data-background"]});
-    if ("IntersectionObserver" in window) {
-      new IntersectionObserver((entries) => {
-        visible = entries.some((entry) => entry.isIntersecting);
-      }, {rootMargin: "140px"}).observe(stage);
-    }
-    new MutationObserver(() => {
-      palette = readPalette();
-      if (reduced.matches) draw(performance.now());
-    }).observe(root, {attributes: true, attributeFilter: ["data-palette", "data-appearance"]});
-    reduced.addEventListener("change", () => {
-      if (reduced.matches) {
-        stop();
-        draw(performance.now());
-      } else {
-        start();
-      }
-    });
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && !reduced.matches) start();
-    });
-    window.addEventListener("scroll", () => {
-      scrollOffset = window.scrollY || 0;
-    }, {passive: true});
-    window.addEventListener("pagehide", () => {
-      stopped = true;
-      stop();
-    }, {once: true});
-
-    measure();
-    if (!reduced.matches) start();
   }
 
   function mountHero(canvas) {
@@ -466,6 +267,5 @@ import {TAU} from "./space-render.js";
     if (!reduced.matches) start();
   }
 
-  mountPage(pageCanvas);
   mountHero(heroCanvas);
 })();

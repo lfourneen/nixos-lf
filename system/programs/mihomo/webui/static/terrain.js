@@ -1,780 +1,595 @@
-"use strict";
+import {TAU, fractal, noiseFrom, randomFrom} from "./space-render.js";
+import {placeRadar, radarSite} from "./radar.js";
 
-(() => {
-  const canvas = document.querySelector(".terrain");
-  const context = canvas?.getContext("2d");
-  if (!context) return;
-  const stage = canvas.closest(".vessel-stage");
-  const root = document.documentElement;
-  const TAU = Math.PI * 2;
-  const INTERVAL = 100;
-  const STEP_HEIGHT = .44 * INTERVAL;
-  const PITCH = Math.PI / 3;
-  const GROUND_SCALE = Math.cos(PITCH);
-  const ELEVATIONS = [
-    [180, [26, 59, 100]], [310, [38, 100, 121]], [425, [76, 132, 77]],
-    [545, [200, 170, 84]], [675, [141, 85, 57]], [790, [168, 63, 52]],
-  ];
-  const RADAR = {box: {x: -60, y: -115, w: 120, h: 149}, dish: {x: 2, y: -79}};
-  const seed = window.crypto?.getRandomValues(new Uint32Array(1))[0] ?? Date.now();
+const root = document.documentElement;
+const stage = document.querySelector(".vessel-stage");
+const terrain = stage.querySelector(".terrain");
+const survey = stage.querySelector(".survey");
+const radar = stage.querySelector(".radar");
+const preview = document.querySelector(".terrain-preview");
+const seed = window.crypto?.getRandomValues(new Uint32Array(1))[0] ?? Date.now();
+const INTERVAL = 50;
+const GRID = 100;
+const INSET = 10;
+const id = n => String(n).padStart(2, "0");
+const smooth = t => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
 
-  function randomFrom(seed) {
-    let state = seed >>> 0;
-    return () => {
-      state = (state + 0x6D2B79F5) >>> 0;
-      let bit = Math.imul(state ^ (state >>> 15), state | 1);
-      bit ^= bit + Math.imul(bit ^ (bit >>> 7), bit | 61);
-      return ((bit ^ (bit >>> 14)) >>> 0) / 4294967296;
-    };
-  }
+function channel(width, height, header, noise) {
+  const phase = TAU * noise(0, 0);
+  const midline = Math.max(height * .59, (height + Math.min(header, height * .65)) / 2);
+  const amplitude = Math.min((height - midline) / 3, width * .105);
+  const center = x => midline + amplitude * (
+    .94 * Math.sin(x / width * TAU * 1.08 + phase) + .29 * Math.sin(x / width * TAU * 2.51 - phase)
+    + .14 * (noise(x / width * 9, 4) - .5));
+  const slope = x => (center(x + 2) - center(x - 2)) / 4;
+  const half = Math.min(10, width * .011, height * .016);
+  const bank = x => half * (.49 + .41 * x / width + .24 * noise(x / 66, 7)) * Math.hypot(1, slope(x));
+  return {center, slope, bank};
+}
 
-  function elevationField(random) {
-    const phase = random() * TAU;
-    const center = x => .53 + .16 * Math.sin(x * TAU * .94 + phase)
-      + .046 * Math.sin(x * TAU * 2.25 - phase);
-    const summits = Array.from({length: 12}, (_, index) => ({
-      x: random(), y: random(),
-      spanX: .08 + random() * .16, spanY: .085 + random() * .15,
-      rise: (index % 4 === 0 ? -1 : 1) * (35 + random() * 140),
-    }));
+// Each bank has its own floodplain. Widen it into a low alluvial fan at
+// each settlement, including the street plan and its label. The entire
+// graded channel stays between two levels, even at the head of the valley.
+function landform({width, height, center, slope, bank, cities}, noise) {
+  const depth = Math.max(65, Math.min(height * .21, 260));
+  const plains = cities.map(city => {
+    const extent = Math.max(city.radius, 15);
+    return x => 1 - smooth((Math.abs(x - city.x) - extent) / (1.6 * extent + 50));
+  });
 
-    // Carve a valley around a graded bed. Both flanks rise from the same
-    // downstream profile, so the contour bends and the river agree.
-    const valleyHeight = (x, y) => {
-      let land = 95 + 11 * Math.sin(29 * x + 13 * y + phase)
-        + 8 * Math.sin(17 * x - 35 * y - phase);
-      for (const summit of summits) {
-        const dx = (x - summit.x) / summit.spanX;
-        const dy = (y - summit.y) / summit.spanY;
-        land += summit.rise * Math.exp(-.5 * (dx * dx + dy * dy));
-      }
-      const crossSection = (y - center(x)) / .107;
-      const flank = 1 - Math.exp(-crossSection * crossSection);
-      const bed = 420 - 235 * x;
-      return bed + flank * (Math.max(48, land) + 150 * x);
-    };
-    // Blend in broad upland benches where a whole structure can fit on one
-    // contour band, including on narrow maps. The benches sit above the valley.
-    const benches = [.17, .87].map(y => {
-      const x = .28 + random() * .44;
-      const elevation = (Math.floor(valleyHeight(x, y) / INTERVAL) + .5) * INTERVAL;
-      return {x, y, elevation};
+  function column(x) {
+    const axis = center(x), half = bank(x);
+    const shores = cities.map(({y, h, side}, i) => {
+      const edge = half + 16 + 30 * noise(x / 93, 11 + side);
+      const fan = (y - axis) * side + h + 32 + 12 * noise(x / 54, 17 + side);
+      return edge + Math.max(0, fan - edge) * plains[i](x);
     });
-    const heightAt = (x, y) => {
-      let height = valleyHeight(x, y);
-      for (const bench of benches) {
-        const dx = x - bench.x;
-        const dy = y - bench.y;
-        if (Math.abs(dy) >= .12) continue;
-        const distance = Math.hypot(dx / .34, dy / .12);
-        if (distance >= 1) continue;
-        const t = Math.min(1, (1 - distance) / .42);
-        height += (bench.elevation + 16 * dx - height) * t * t * (3 - 2 * t);
-      }
-      // Ease the uplands into broad contour bands without flattening the riverbed.
-      const t = Math.min(1, Math.max(0, (Math.abs(y - center(x)) - .11) / .085));
-      const land = t * t * (3 - 2 * t);
-      return height + land * INTERVAL * .115 * Math.sin(height * TAU / INTERVAL);
-    };
-    return {center, heightAt, benches};
-  }
+    const bed = 135 - 17 * x / width;
+    const scale = depth * Math.hypot(1, .65 * slope(x));
+    return y => {
+      const distance = Math.abs(y - axis);
+      const plain = bed + Math.min(3, Math.max(0, distance - half) * .012);
+      const run = distance - shores[y > axis ? 0 : 1];
+      if (run <= 0) return plain;
 
-  function sampleGround(width, depth, heightAt, margin) {
-    const columns = Math.ceil(width / 6);
-    const rows = Math.ceil((depth + 2 * margin) / 6);
-    const dx = width / columns;
-    const dy = (depth + 2 * margin) / rows;
-    const values = Array.from({length: rows + 1}, (_, row) => Float32Array.from(
-      {length: columns + 1}, (_, column) => heightAt(column / columns, (row * dy - margin) / depth),
-    ));
-    return {columns, rows, dx, dy, values, top: -margin};
-  }
-
-  function terrainProjection(ground) {
-    let steepest = 0;
-    for (let row = 1; row <= ground.rows; row += 1) {
-      for (let col = 0; col <= ground.columns; col += 1) {
-        steepest = Math.max(steepest, (ground.values[row][col] - ground.values[row - 1][col]) / ground.dy);
-      }
-    }
-    // Project the height field around the X axis. Limit vertical exaggeration
-    // on steep maps so the foreground cannot fold over and hide the channel.
-    const lift = Math.min(.34 * Math.sin(PITCH), .86 * GROUND_SCALE / steepest);
-    return (depth, elevation) => depth * GROUND_SCALE - (elevation - 400) * lift;
-  }
-
-  function projectGround(ground, height, project) {
-    const {columns, dx, values, dy: step, top} = ground;
-    const rows = Math.ceil(height / 4);
-    const dy = height / rows;
-    const projected = Array.from({length: rows + 1}, () => new Float32Array(columns + 1));
-    for (let col = 0; col <= columns; col += 1) {
-      let source = 0;
-      let y1 = project(top, values[0][col]);
-      let y2 = project(top + step, values[1][col]);
-      for (let row = 0; row <= rows; row += 1) {
-        const y = row * dy;
-        while (y > y2 && source < ground.rows - 1) {
-          source += 1;
-          y1 = y2;
-          y2 = project(top + (source + 1) * step, values[source + 1][col]);
-        }
-        const t = Math.max(0, Math.min(1, (y - y1) / (y2 - y1)));
-        const z = values[source][col];
-        projected[row][col] = z + (values[source + 1][col] - z) * t;
-      }
-    }
-    return {columns, rows, dx, dy, values: projected};
-  }
-
-  function contourLevels(ground, project) {
-    const {columns, rows, dx, dy, top, values} = ground;
-    const levels = new Map();
-    for (let row = 0; row < rows; row += 1) {
-      for (let col = 0; col < columns; col += 1) {
-        const a = values[row][col];
-        const b = values[row][col + 1];
-        const c = values[row + 1][col + 1];
-        const d = values[row + 1][col];
-        const low = Math.min(a, b, c, d);
-        const high = Math.max(a, b, c, d);
-        const first = Math.ceil(low / INTERVAL) * INTERVAL;
-        if (first > high) continue;
-        const corners = [[col, row, a], [col + 1, row, b], [col + 1, row + 1, c], [col, row + 1, d]];
-        for (let elevation = first; elevation <= high; elevation += INTERVAL) {
-          const crossings = [];
-          for (let i = 0; i < 4; i += 1) {
-            const [x1, y1, z1] = corners[i];
-            const [x2, y2, z2] = corners[(i + 1) % 4];
-            if ((z1 < elevation) === (z2 < elevation)) continue;
-            const t = (elevation - z1) / (z2 - z1);
-            crossings.push([(x1 + t * (x2 - x1)) * dx, top + (y1 + t * (y2 - y1)) * dy]);
-          }
-          if (crossings.length === 0) continue;
-          if (!levels.has(elevation)) levels.set(elevation, {segments: [], path: new Path2D(), face: new Path2D()});
-          const {segments, path, face} = levels.get(elevation);
-          const saddle = (a + b + c + d) / 4;
-          if (crossings.length === 4 && (saddle >= elevation) !== (a >= elevation)) crossings.unshift(crossings.pop());
-          for (let i = 0; i < crossings.length; i += 2) {
-            const from = crossings[i];
-            const to = crossings[i + 1];
-            const start = [from[0], project(from[1], elevation)];
-            const end = [to[0], project(to[1], elevation)];
-            segments.push([start, end]);
-            path.moveTo(...start);
-            path.lineTo(...end);
-
-            // Only the downhill-facing edge exposes the vertical face.
-            const u = (from[0] + to[0]) / (2 * dx) - col;
-            if ((d - a) * (1 - u) + (c - b) * u >= 0) continue;
-            const bottom = elevation - STEP_HEIGHT;
-            const [left, right] = from[0] <= to[0] ? [from, to] : [to, from];
-            face.moveTo(left[0], project(left[1], elevation));
-            face.lineTo(right[0], project(right[1], elevation));
-            face.lineTo(right[0], project(right[1], bottom));
-            face.lineTo(left[0], project(left[1], bottom));
-            face.closePath();
-          }
-        }
-      }
-    }
-    return [...levels].sort(([a], [b]) => a - b).map(([elevation, level]) => ({
-      ...level, elevation, major: elevation % (2 * INTERVAL) === 0,
-    }));
-  }
-
-  function riverChannel(width, height, field, project) {
-    const count = Math.max(64, Math.ceil(width / 7));
-    // Keep the banks inside the tightest bends on tall viewports.
-    const half = Math.min(11, width * .027, height * .025, width * width / (21 * height));
-    const extension = Math.ceil(half * count / width) + 1;
-    const plan = Array.from({length: count + 2 * extension + 1}, (_, i) => {
-      const x = (i - extension) / count;
-      return [x * width, field.center(x) * height];
-    });
-    const surface = (x, y) => [x, project(y / GROUND_SCALE, field.heightAt(x / width, y / height))];
-    const points = plan.map(([x, y]) => surface(x, y));
-    const banks = [[], []];
-    let bankReach = half;
-    const cross = plan.map(([x, y], i) => {
-      const from = Math.max(0, i - 1);
-      const to = Math.min(points.length - 1, i + 1);
-      const planAngle = Math.atan2(plan[to][1] - plan[from][1], plan[to][0] - plan[from][0]);
-      const progress = Math.min(1, Math.max(0, (i - extension) / count));
-      const bank = half * (.49 + .51 * progress);
-      const nx = -Math.sin(planAngle) * bank;
-      const ny = Math.cos(planAngle) * bank;
-      const left = surface(x + nx, y + ny);
-      const right = surface(x - nx, y - ny);
-      banks[0].push(left);
-      banks[1].push(right);
-      const [, screenY] = points[i];
-      bankReach = Math.max(bankReach, Math.hypot(left[0] - x, left[1] - screenY), Math.hypot(right[0] - x, right[1] - screenY));
-      const angle = Math.atan2(points[to][1] - points[from][1], points[to][0] - points[from][0]);
-      const across = Math.atan2(left[1] - right[1], left[0] - right[0]);
-      const span = Math.hypot(left[0] - right[0], left[1] - right[1]) / 2;
-      return {x, y: screenY, angle, across, span};
-    });
-    const path = new Path2D();
-    path.moveTo(...banks[0][0]);
-    for (const point of banks[0].slice(1)) path.lineTo(...point);
-    for (const point of banks[1].slice().reverse()) path.lineTo(...point);
-    path.closePath();
-    return {points, plan, cross: cross.slice(extension, -extension), path, half: bankReach};
-  }
-
-  function boxAt(x, y, w, h) {
-    return {x: x - w / 2, y: y - h / 2, w, h};
-  }
-
-  function intersects(box, other, gap) {
-    return box.x - gap < other.x + other.w && box.x + box.w + gap > other.x
-      && box.y - gap < other.y + other.h && box.y + box.h + gap > other.y;
-  }
-
-  function reserve(map, box, gap) {
-    if (box.x < 8 || box.y < 8 || box.x + box.w > map.width - 8 || box.y + box.h > map.height - 8
-      || map.occupied.some(other => intersects(box, other, gap))) return false;
-    map.occupied.push(box);
-    return true;
-  }
-
-  function dryLot(river, box, gap) {
-    const x = box.x + box.w / 2;
-    const y = box.y + box.h / 2;
-    const radius = river.half + Math.hypot(box.w, box.h) / 2 + gap;
-    for (let i = 1; i < river.points.length; i += 1) {
-      const [ax, ay] = river.points[i - 1];
-      const [bx, by] = river.points[i];
-      if (bx < x - radius || ax > x + radius) continue;
-      const dx = bx - ax;
-      const dy = by - ay;
-      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)));
-      if (Math.hypot(x - ax - t * dx, y - ay - t * dy) < radius) return false;
-    }
-    return true;
-  }
-
-  function terrace(map, box) {
-    const {clearance} = map;
-    if (!dryLot(map.river, box, 8)) return false;
-    const {dx, dy, columns, rows, values} = map.ground;
-    const left = Math.max(0, Math.floor((box.x - clearance) / dx));
-    const right = Math.min(columns, Math.ceil((box.x + box.w + clearance) / dx));
-    const top = Math.max(0, Math.floor((box.y - clearance) / dy));
-    const bottom = Math.min(rows, Math.ceil((box.y + box.h + clearance) / dy));
-    let low = Infinity;
-    let high = -Infinity;
-    for (let row = top; row <= bottom; row += 1) {
-      for (let col = left; col <= right; col += 1) {
-        low = Math.min(low, values[row][col]);
-        high = Math.max(high, values[row][col]);
-      }
-    }
-    // Test every contour cell touched by the padded footprint, including its corners.
-    return Math.floor(low / INTERVAL) === Math.floor(high / INTERVAL) && high - low < 32;
-  }
-
-  function buildingPosition(map, random, attempt) {
-    const band = attempt % 7;
-    if (band >= 5) {
-      const [x, y] = map.benches[band - 5];
-      return [x + (random() - .5) * map.width * .24, y + (random() - .5) * map.height * .10];
-    }
-    const x = band === 0 ? .045 + random() * .17 : band === 1 ? .785 + random() * .17 : .08 + random() * .84;
-    const y = band === 2 ? .77 + random() * .16 : .145 + random() * .77;
-    return [x * map.width, y * map.height];
-  }
-
-  function locateRadar(map, random) {
-    const nominal = Math.min(.60, Math.max(.49, map.height / 1950), map.width / 730);
-    for (const scale of [nominal, nominal * .83, nominal * .68]) {
-      for (let i = 0; i < 150; i += 1) {
-        const [x, base] = buildingPosition(map, random, i);
-        const box = {x: x + RADAR.box.x * scale, y: base + RADAR.box.y * scale, w: RADAR.box.w * scale, h: RADAR.box.h * scale};
-        if (!terrace(map, box) || !reserve(map, box, 9)) continue;
-        const radius = Math.max(240, Math.min(680, Math.min(map.width, map.height) * .56));
-        return {x, base, scale, radius, box, beamX: x + RADAR.dish.x * scale, beamY: base + RADAR.dish.y * scale};
-      }
-    }
-    return null;
-  }
-
-  const siteTypes = [
-    {name: "Warehouse", code: "W"}, {name: "Operations", code: "O"}, {name: "Tank farm", code: "T"},
-  ];
-
-  function createMap(width, height, seed, occupied) {
-    const random = randomFrom(seed);
-    const field = elevationField(random);
-    const surface = sampleGround(width, height / GROUND_SCALE, field.heightAt, 160 / GROUND_SCALE);
-    const project = terrainProjection(surface);
-    const ground = projectGround(surface, height, project);
-    const river = riverChannel(width, height, field, project);
-    const benches = field.benches.map(({x, y}) => [x * width, project(y * height / GROUND_SCALE, field.heightAt(x, y))]);
-    const clearance = Math.max(6, Math.ceil(project(0, 0) - project(0, STEP_HEIGHT) + 1));
-    const land = new Path2D();
-    land.rect(0, 0, width, height);
-    land.addPath(river.path);
-    const map = {width, height, river, ground, land, benches, clearance, levels: contourLevels(surface, project), occupied: occupied.slice()};
-    map.radar = locateRadar(map, random);
-    for (const fraction of [.63, .49, .74, .35]) {
-      const bridge = river.cross[Math.round(fraction * (river.cross.length - 1))];
-      const size = 2 * bridge.span + 28;
-      if (reserve(map, boxAt(bridge.x, bridge.y, size, size), 8)) {
-        map.bridge = bridge;
-        break;
-      }
-    }
-
-    const compact = width < 640;
-    const target = Math.round(Math.min(14, Math.max(3, width * height / 82000)));
-    map.buildings = [];
-    for (let i = 0; i < 500 && map.buildings.length < target; i += 1) {
-      const [x, y] = buildingPosition(map, random, i);
-      const size = (compact ? 28 : 46) + random() * (compact ? 10 : 20);
-      const box = boxAt(x, y, size, size);
-      if (!terrace(map, box) || !reserve(map, box, 14)) continue;
-      const number = map.buildings.length;
-      map.buildings.push({x, y, size, box, type: number % siteTypes.length, id: 1 + Math.floor(number / siteTypes.length)});
-    }
-    return map;
-  }
-
-  function readPalette() {
-    const css = getComputedStyle(root);
-    const value = name => css.getPropertyValue(name).trim();
-    return {
-      shadowStroke: `rgb(${value("--terrain-shadow")})`,
-      major: value("--contour-major"), minor: value("--contour-minor"),
-      water: value("--terrain-water"), bank: value("--terrain-bank"),
-      line: value("--sketch-line"), base: value("--base"),
-      roof: value("--terrain-roof"), wall: value("--terrain-wall"),
+      // Warp the valley flanks at several scales before contouring. Nearby
+      // levels share the same spurs and gullies, down to the rocky edges.
+      const spur = noise(x / 148, y / 208, 5) - .5;
+      const rock = fractal(noise, x / 56, y / 56, 13, 4) - .5;
+      const climb = run / scale * (1 + .7 * spur + .52 * rock);
+      const ridge = 142 + 148 * noise(x / 240, y / 193, 2) + 29 * rock;
+      return plain + ridge * (1 - Math.exp(-climb * climb));
     };
   }
 
-  function drawRelief(ctx, map) {
-    const {columns, rows, dx, dy, values} = map.ground;
-    const relief = document.createElement("canvas");
-    relief.width = columns + 1;
-    relief.height = rows + 1;
-    const raster = relief.getContext("2d");
-    const image = raster.createImageData(relief.width, relief.height);
-    for (let row = 0; row <= rows; row += 1) {
-      const up = Math.max(0, row - 1);
-      const down = Math.min(rows, row + 1);
-      for (let col = 0; col <= columns; col += 1) {
-        const left = Math.max(0, col - 1);
-        const right = Math.min(columns, col + 1);
-        const gx = (values[row][right] - values[row][left]) / ((right - left) * dx);
-        const gy = (values[down][col] - values[up][col]) / ((down - up) * dy);
-        const illumination = (.45 * gx + .55 * gy + .64) / Math.hypot(gx, gy, 1);
-        const elevation = values[row][col];
-        let high = 1;
-        while (high < ELEVATIONS.length - 1 && elevation > ELEVATIONS[high][0]) high += 1;
-        const [lowZ, lowColor] = ELEVATIONS[high - 1];
-        const [highZ, highColor] = ELEVATIONS[high];
-        const t = Math.max(0, Math.min(1, (elevation - lowZ) / (highZ - lowZ)));
-        const light = .85 + .28 * illumination;
-        const offset = (row * relief.width + col) * 4;
-        for (let channel = 0; channel < 3; channel += 1) {
-          image.data[offset + channel] = (lowColor[channel] + (highColor[channel] - lowColor[channel]) * t) * light;
+  // Marching squares and site surveys both sample whole columns.
+  let lastX, sample;
+  return (x, y) => {
+    if (x !== lastX) {
+      lastX = x;
+      sample = column(x);
+    }
+    return sample(y);
+  };
+}
+
+// Survey the footprint of a site, including the space occupied by its ID.
+// A point at the centre alone can miss a steep bank or a bend in the river.
+function relief(map, x, y, w, h) {
+  const nx = Math.ceil(w / 10), ny = Math.ceil(h / 10);
+  let low = Infinity, high = -Infinity;
+  for (let i = 0; i <= nx; i++) {
+    const u = x - w / 2 + w * i / nx;
+    if (Math.abs(map.center(u) - y) < h / 2 + map.bank(u) + 6) return null;
+    for (let j = 0; j <= ny; j++) {
+      const z = map.elevation(u, y - h / 2 + h * j / ny);
+      low = Math.min(low, z);
+      high = Math.max(high, z);
+    }
+  }
+  return {low, high, range: high - low};
+}
+
+function isFlat(ground) {
+  return ground && ground.range < 6 && Math.floor((ground.low - 2) / INTERVAL) === Math.floor((ground.high + 2) / INTERVAL);
+}
+
+// Cache sparse marginal codes with the terrain. Scrolling and changing
+// palettes must not generate new text or move it to another patch of land.
+function fieldCodes(map, seed) {
+  const {gutter, width, height, header, center, station} = map;
+  const columns = Math.floor((gutter - INSET) / 56);
+  if (columns < 1) return [];
+  const random = randomFrom(seed);
+  const pick = chars => chars[Math.floor(random() * chars.length)];
+  const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const scan = station?.scan;
+  const landmarks = map.cities.map(c => box(c.x, c.y + c.side * 10, c.radius * 2, c.h * 2 + 20));
+  if (station) landmarks.push(box(station.x, station.y, station.w, station.h));
+  const codes = [];
+  for (const city of map.cities) {
+    const sites = [];
+    const roadOffset = city.y - center(city.x);
+    for (let i = 0; i < columns; i++) {
+      const inset = INSET + (i + .5) * (gutter - INSET) / columns;
+      const x = Math.round(city.side > 0 ? inset : width - inset);
+      for (let y = header + 64; y < height - 36; y += 14) {
+        if (Math.abs(y - center(x) - roadOffset) < 22) continue;
+        if (scan && Math.abs(Math.hypot(x - scan.x, y - scan.y) - scan.radius) < 22) continue;
+        const slot = box(x, y, 36, 28);
+        if (landmarks.some(zone => overlaps(slot, zone, 12))) continue;
+        if (!isFlat(relief(map, x, y, 36, 16))) continue;
+        sites.push({x, y, priority: random()});
+      }
+    }
+    sites.sort((a, b) => b.priority - a.priority);
+    let count = 0;
+    for (const {x, y} of sites) {
+      if (codes.some(c => Math.hypot(c.x - x, c.y - y) < 200)) continue;
+      const tag = pick(letters) + pick("123456789") + (codes.length % 2 ? "*" : "_") +
+        pick(letters + "_") + pick("0123456789");
+      codes.push({x, y, tag});
+      if (++count >= Math.min(3, Math.ceil(gutter / 160))) break;
+    }
+  }
+  return codes;
+}
+
+// Grade the least sloping dry site into a bench before deriving any
+// contour lines. Taper its shoulders out into the surrounding hillside.
+function stationBench(map) {
+  const {x, y, w, h, ground, margin} = map.station;
+  const mid = (ground.low + ground.high) / 2;
+  const base = Math.floor(mid / INTERVAL) * INTERVAL;
+  // A site abutting the valley extends the low plain. A hillside site
+  // blends out above the valley floor so its contours cannot cut the bank.
+  const lowland = ground.low < 165;
+  const level = lowland ? Math.min(mid, 142) : Math.max(base + 8, Math.min(mid, base + INTERVAL - 8));
+  const original = map.elevation;
+  return (u, v) => {
+    const z = original(u, v);
+    const dx = Math.max(0, Math.abs(u - x) - w / 2);
+    const dy = Math.max(0, Math.abs(v - y) - h / 2);
+    if (dx > margin || dy > margin) return z;
+    const weight = lowland ? smooth((Math.abs(map.center(u) - v) - map.bank(u)) / 6) : smooth((z - 140) / 20);
+    return z + (level - z) * weight * (1 - smooth((Math.hypot(dx, dy) - 6) / (margin - 6)));
+  };
+}
+
+// March a single height field so adjacent contours never intersect.
+function contours({width, height, elevation}) {
+  const levels = new Map();
+  const step = Math.max(4, Math.sqrt(width * height / 200000));
+  const cols = Math.ceil(width / step), rows = Math.ceil(height / step);
+  const dx = width / cols, dy = height / rows;
+  const sample = col => Float32Array.from({length: rows + 1}, (_, j) => elevation(col * dx, j * dy));
+  let left = sample(0);
+  for (let i = 0; i < cols; i++) {
+    const right = sample(i + 1);
+    for (let j = 0; j < rows; j++) {
+      const a = left[j], b = right[j], c = right[j + 1], d = left[j + 1];
+      const low = Math.floor(Math.min(a, b, c, d) / INTERVAL) * INTERVAL;
+      const high = Math.max(a, b, c, d);
+      for (let z = low + INTERVAL; z <= high; z += INTERVAL) {
+        const x = i * dx, y = j * dy;
+        const hits = [];
+        if ((a < z) !== (b < z)) hits.push([x + dx * (z - a) / (b - a), y]);
+        if ((b < z) !== (c < z)) hits.push([x + dx, y + dy * (z - b) / (c - b)]);
+        if ((d < z) !== (c < z)) hits.push([x + dx * (z - d) / (c - d), y + dy]);
+        if ((a < z) !== (d < z)) hits.push([x, y + dy * (z - a) / (d - a)]);
+        if (hits.length === 4 && ((a + b + c + d) / 4 >= z) !== (a >= z)) hits.unshift(hits.pop());
+        if (!levels.has(z)) levels.set(z, new Path2D());
+        const path = levels.get(z);
+        for (let k = 0; k < hits.length; k += 2) {
+          path.moveTo(...hits[k]);
+          path.lineTo(...hits[k + 1]);
         }
-        image.data[offset + 3] = 255;
       }
     }
-    raster.putImageData(image, 0, 0);
-    ctx.drawImage(relief, -dx / 2, -dy / 2, map.width + dx, map.height + dy);
+    left = right;
   }
+  return levels;
+}
 
-  function drawContours(ctx, map, palette) {
-    ctx.save();
-    ctx.clip(map.land, "evenodd");
-    drawRelief(ctx, map);
-    for (const level of map.levels) {
-      ctx.fillStyle = palette.shadowStroke;
-      ctx.globalAlpha = .44;
-      ctx.fill(level.face);
-      ctx.lineWidth = level.major ? 1.35 : .95;
-      ctx.strokeStyle = level.major ? palette.major : palette.minor;
-      ctx.globalAlpha = level.major ? .94 : .82;
-      ctx.stroke(level.path);
+export function createMap(width, height, gutter, seed, header = 0) {
+  const noise = noiseFrom(seed);
+  const map = {width, height, gutter, header, ...channel(width, height, header, noise)};
+  const {center, slope, bank} = map;
+  const edge = (x, side) => center(x) + side * bank(x);
+  const river = new Path2D();
+  river.moveTo(-2, edge(-2, -1));
+  for (let x = 0; x < width; x += 4) river.lineTo(x, edge(x, -1));
+  river.lineTo(width + 2, edge(width + 2, -1));
+  for (let x = width + 2; x > 0; x -= 4) river.lineTo(x, edge(x, 1));
+  river.lineTo(-2, edge(-2, 1));
+  river.closePath();
+  map.river = river;
+
+  // A crossing on a straight reach connects two cities on opposite banks.
+  let bridgeX = width / 2;
+  for (let x = width * .32; x < width * .68; x += 8) {
+    if (Math.abs(slope(x)) < Math.abs(slope(bridgeX))) bridgeX = x;
+  }
+  const inset = gutter >= 28 ? (gutter + INSET) / 2 : width * .2;
+  const radius = gutter >= 60 ? Math.min(78, height * .067, (gutter - INSET) * .41) : 0;
+  map.bridge = {x: bridgeX, y: center(bridgeX), half: bank(bridgeX)};
+  map.cities = [inset, width - inset].map((x, i) => {
+    const side = i ? -1 : 1;
+    const angle = Math.atan(slope(x)) * .75;
+    const h = Math.max(6, radius * (.64 + .5 * Math.abs(Math.sin(angle))));
+    // The outside of a bend can run much closer to a corner of the
+    // street plan than to its centre. Set back the entire settlement.
+    const extent = Math.max(6, radius);
+    let offset = h + 27;
+    for (let u = x - extent; u <= x + extent + 2; u += 2) {
+      offset = Math.max(offset, (edge(u, side) - center(x)) * side + h + 12);
     }
+    const y = center(x) + side * offset;
+    return {x, y, side, angle, radius, h, code: "C-" + id(i + 1)};
+  });
+  map.elevation = landform(map, noise);
+  map.station = radarSite(map, relief);
+  if (map.station && !isFlat(map.station.ground)) {
+    map.elevation = stationBench(map);
+  }
+  map.codes = fieldCodes(map, seed);
+  map.levels = contours(map);
+  return map;
+}
+
+function stroke(ctx, path, alpha, width = 1) {
+  ctx.globalAlpha = alpha;
+  ctx.lineWidth = width;
+  ctx.stroke(path);
+}
+
+function grid(ctx, {width, height}) {
+  const minor = new Path2D(), major = new Path2D(), marks = new Path2D();
+  for (let x = INSET; x < width; x += GRID / 5) {
+    const lines = (x - INSET) % GRID ? minor : major;
+    lines.moveTo(x, 0);
+    lines.lineTo(x, height);
+  }
+  for (let y = height - INSET; y > 0; y -= GRID / 5) {
+    const lines = (height - INSET - y) % GRID ? minor : major;
+    lines.moveTo(0, y);
+    lines.lineTo(width, y);
+  }
+  for (let x = INSET; x < width; x += GRID) {
+    for (let y = height - INSET; y > 0; y -= GRID) {
+      marks.moveTo(x - 3, y);
+      marks.lineTo(x + 3, y);
+      marks.moveTo(x, y - 3);
+      marks.lineTo(x, y + 3);
+    }
+  }
+  stroke(ctx, minor, .034, .7);
+  stroke(ctx, major, .073, 1);
+  stroke(ctx, marks, .22);
+}
+
+function water(ctx, map) {
+  const {river, width, center, slope} = map;
+  ctx.save();
+  ctx.globalAlpha = .065;
+  ctx.fill(river);
+  stroke(ctx, river, .33, 1.1);
+  ctx.clip(river);
+  const flow = new Path2D();
+  for (let x = 0; x <= width; x += 4) flow.lineTo(x, center(x));
+  ctx.setLineDash([5, 5]);
+  stroke(ctx, flow, .29, .85);
+  ctx.setLineDash([]);
+  for (let x = 75; x < width; x += 160) {
+    ctx.save();
+    ctx.translate(x, center(x));
+    ctx.rotate(Math.atan(slope(x)));
+    stroke(ctx, new Path2D("M-5 -2.5L1 0L-5 2.5"), .43);
     ctx.restore();
   }
+  ctx.restore();
+}
 
-  function polygon(ctx, points, fill) {
-    ctx.beginPath();
-    ctx.moveTo(...points[0]);
-    for (const point of points.slice(1)) ctx.lineTo(...point);
-    ctx.closePath();
-    ctx.fillStyle = fill;
-    ctx.fill();
-    ctx.stroke();
+function road(ctx, {cities, bridge, center}) {
+  const path = new Path2D();
+  for (const city of cities) {
+    const {x, y, side} = city;
+    const offset = y - center(x);
+    path.moveTo(x, y);
+    const turn = Math.min(Math.abs(offset) * .68, Math.abs(bridge.x - x) * .25);
+    const approach = bridge.x - side * turn;
+    for (let u = x; (approach - u) * side > 12; u += side * 12) {
+      path.lineTo(u, center(u) + offset);
+    }
+    path.lineTo(approach, center(approach) + offset);
+    path.quadraticCurveTo(bridge.x, bridge.y + offset, bridge.x, bridge.y + side * bridge.half);
   }
-
-  const iso = (x, y, z = 0) => [x - y, (x + y) * .47 - z + 6];
-
-  function walls(ctx, w, d, h, palette) {
-    polygon(ctx, [iso(-w, d), iso(w, d), iso(w, d, h), iso(-w, d, h)], palette.wall);
-    polygon(ctx, [iso(w, -d), iso(w, d), iso(w, d, h), iso(w, -d, h)], palette.shadowStroke);
+  ctx.save();
+  ctx.setLineDash([8, 3, 2, 3]);
+  stroke(ctx, path, .48, 1.1);
+  ctx.setLineDash([]);
+  ctx.translate(bridge.x, bridge.y);
+  const r = bridge.half + 5;
+  const span = new Path2D();
+  span.rect(-3, -r, 6, 2 * r);
+  for (const end of [-r, r]) {
+    span.moveTo(-6, end);
+    span.lineTo(6, end);
   }
+  stroke(ctx, span, .6, 1.35);
+  ctx.restore();
+}
 
-  function warehouse(ctx, palette) {
-    walls(ctx, 16, 11, 13, palette);
-    polygon(ctx, [iso(16, 11, 13), iso(16, 0, 23), iso(16, -11, 13)], palette.wall);
-    polygon(ctx, [iso(-17, 12, 12), iso(17, 12, 12), iso(17, 0, 23), iso(-17, 0, 23)], palette.roof);
+// On the river's broad bank the road follows a ring plan. The opposite
+// bank has a narrower, rectilinear network. Both share a center symbol.
+const plans = [
+  {
+    boundary: "M-72 -11L-45 -38H-19L-11 -46H21L32 -35H50L68 -17V13L37 44H9L-4 31H-34L-53 12H-72Z",
+    avenues: "M-80 0H80M-39 38L41 -42M-50 -50L50 50M-30 -10L-17 -23H20L32 -11V10L18 24H-16L-30 10Z",
+    streets: "M-54 -26V18M-42 -42V34M-19 -45V40M-9 -17V16M0 -50V48M21 -44V50M43 -36V41M54 -28V30M-45 -32H64M-62 -13H70M-49 12H66M-34 23H58M0 32H47",
+  },
+  {
+    boundary: "M-74 -17H-58V-30H-16L-6 -40H25V-21H54L71 -4V26H51V41H10V32H-34V14H-57V1H-74Z",
+    avenues: "M-80 -15H-30L0 0H80M-42 36L42 -36M15 -50V16L44 45M-17 -35V17H72",
+    streets: "M-50 -38V20M-38 -36V24M-28 -33V35M-6 -43V34M5 -40V42M27 -38V44M38 -34V48M51 -25V39M62 -20V30M-67 -23H25M-77 -6H77M-45 6H75M-35 24H72M13 32H52",
+  },
+].map(plan => ({boundary: new Path2D(plan.boundary), avenues: new Path2D(plan.avenues), streets: new Path2D(plan.streets)}));
+
+function cityPlan(ctx, {x, y, radius, angle, side}, paper) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.fillStyle = paper;
+  if (radius) {
     ctx.save();
-    ctx.globalAlpha *= .52;
-    ctx.strokeStyle = palette.shadowStroke;
-    ctx.beginPath();
-    for (const x of [-9, 0, 9]) {
-      ctx.moveTo(...iso(x, 1, 22));
-      ctx.lineTo(...iso(x, 11, 13));
-    }
-    ctx.stroke();
-    ctx.restore();
-    for (const x of [-12, 0]) {
-      polygon(ctx, [iso(x, 11), iso(x + 8, 11), iso(x + 8, 11, 8), iso(x, 11, 8)], palette.shadowStroke);
-      polygon(ctx, [iso(x - 1, 11, 8), iso(x + 9, 11, 8), iso(x + 9, 14, 7), iso(x - 1, 14, 7)], palette.roof);
-    }
-    polygon(ctx, [iso(16, 1, 5), iso(16, -6, 5), iso(16, -6, 9), iso(16, 1, 9)], palette.wall);
-  }
-
-  function operations(ctx, palette) {
-    walls(ctx, 13, 10, 22, palette);
-    polygon(ctx, [iso(-13, -10, 22), iso(13, -10, 22), iso(13, 10, 22), iso(-13, 10, 22)], palette.roof);
-    polygon(ctx, [iso(-5, 4, 22), iso(5, 4, 22), iso(5, 4, 27), iso(-5, 4, 27)], palette.wall);
-    polygon(ctx, [iso(5, -3, 22), iso(5, 4, 22), iso(5, 4, 27), iso(5, -3, 27)], palette.shadowStroke);
-    polygon(ctx, [iso(-5, -3, 27), iso(5, -3, 27), iso(5, 4, 27), iso(-5, 4, 27)], palette.roof);
-    for (const h of [7, 14]) {
-      polygon(ctx, [iso(-9, 10, h), iso(10, 10, h), iso(10, 10, h + 3), iso(-9, 10, h + 3)], palette.base);
-      ctx.beginPath();
-      for (const x of [-3, 4]) {
-        ctx.moveTo(...iso(x, 10, h));
-        ctx.lineTo(...iso(x, 10, h + 3));
-      }
-      ctx.stroke();
-    }
-    polygon(ctx, [iso(-4, 10), iso(3, 10), iso(3, 10, 4), iso(-4, 10, 4)], palette.base);
-    for (const h of [7, 14]) {
-      polygon(ctx, [iso(13, -6, h), iso(13, 5, h), iso(13, 5, h + 3), iso(13, -6, h + 3)], palette.wall);
-    }
-  }
-
-  function tank(ctx, x, y, radius, height, palette) {
-    const rim = radius * .38;
-    const wall = ctx.createLinearGradient(x - radius, 0, x + radius, 0);
-    wall.addColorStop(0, palette.wall);
-    wall.addColorStop(.4, palette.wall);
-    wall.addColorStop(1, palette.shadowStroke);
-    ctx.beginPath();
-    ctx.moveTo(x - radius, y - height);
-    ctx.lineTo(x - radius, y);
-    ctx.ellipse(x, y, radius, rim, 0, Math.PI, 0, true);
-    ctx.lineTo(x + radius, y - height);
-    ctx.closePath();
-    ctx.fillStyle = wall;
-    ctx.fill();
-    ctx.stroke();
-    ctx.save();
-    ctx.globalAlpha *= .58;
-    ctx.beginPath();
-    ctx.ellipse(x, y - height * .36, radius, rim, 0, 0, Math.PI);
-    ctx.stroke();
-    ctx.restore();
-    ctx.beginPath();
-    ctx.ellipse(x, y - height, radius, rim, 0, 0, TAU);
-    ctx.fillStyle = palette.roof;
-    ctx.fill();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.ellipse(x, y - height, radius * .62, rim * .62, 0, 0, TAU);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.ellipse(x - 1, y - height - 1, 2.5, 1.4, 0, 0, TAU);
-    ctx.fillStyle = palette.wall;
-    ctx.fill();
-  }
-
-  function drawBuilding(ctx, building, palette) {
-    ctx.save();
-    ctx.translate(building.x, building.y);
-    ctx.scale(building.size / 72, building.size / 72);
-    ctx.lineWidth = 1.3;
-    ctx.strokeStyle = palette.shadowStroke;
-    ctx.globalAlpha = .42;
-    polygon(ctx, [[-27, 11], [2, -4], [31, 11], [4, 26]], palette.shadowStroke);
-    ctx.strokeStyle = palette.line;
-    ctx.globalAlpha = .88;
-    if (building.type === 0) warehouse(ctx, palette);
-    else if (building.type === 1) operations(ctx, palette);
-    else {
-      ctx.beginPath();
-      ctx.moveTo(-7, 12);
-      ctx.lineTo(2, 12);
-      ctx.lineTo(7, 8);
-      ctx.lineTo(12, 8);
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      ctx.lineWidth = 1.3;
-      tank(ctx, 11, 4, 13, 19, palette);
-      tank(ctx, -12, 12, 12, 15, palette);
-    }
-    ctx.restore();
-  }
-
-  function drawRadarStation(ctx, {x, base, scale}, palette) {
-    ctx.save();
-    ctx.translate(x, base);
+    const scale = radius / 75;
+    const plan = plans[side > 0 ? 0 : 1];
     ctx.scale(scale, scale);
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.lineWidth = 1.7;
-    ctx.strokeStyle = palette.line;
-
-    function block(left, back, right, front, bottom, top) {
-      polygon(ctx, [iso(left, front, bottom), iso(right, front, bottom), iso(right, front, top), iso(left, front, top)], palette.wall);
-      polygon(ctx, [iso(right, back, bottom), iso(right, front, bottom), iso(right, front, top), iso(right, back, top)], palette.shadowStroke);
-      polygon(ctx, [iso(left, back, top), iso(right, back, top), iso(right, front, top), iso(left, front, top)], palette.roof);
-    }
-
-    block(-31, -19, 28, 21, 0, 3);
-    block(-28, 1, -15, 16, 3, 17);
-    polygon(ctx, [iso(-25, 16, 3), iso(-19, 16, 3), iso(-19, 16, 12), iso(-25, 16, 12)], palette.shadowStroke);
-
-    // Tapered tower with a solid front, side bracing and a bearing at the top.
-    polygon(ctx, [iso(-14, 12, 3), iso(14, 12, 3), iso(8, 7, 52), iso(-8, 7, 52)], palette.wall);
-    polygon(ctx, [iso(14, -12, 3), iso(14, 12, 3), iso(8, 7, 52), iso(8, -7, 52)], palette.shadowStroke);
-    polygon(ctx, [iso(-7, 12, 7), iso(7, 12, 7), iso(4, 7, 48), iso(-4, 7, 48)], palette.roof);
-    for (const [z, w, y] of [[12, 5.9, 11], [25, 5, 9.7], [38, 4.3, 8.4]]) {
-      const front = y + 1.1;
-      polygon(ctx, [iso(-w, front, z), iso(w, front, z), iso(w, front, z + 4), iso(-w, front, z + 4)], palette.shadowStroke);
-    }
-    block(-10, -9, 10, 9, 50, 57);
-    block(-5, -5, 7, 5, 57, 72);
-
-    // The rim, scooped reflector, ribs and feed horn share the dish's tilt.
-    ctx.save();
-    ctx.translate(RADAR.dish.x, RADAR.dish.y);
-    ctx.rotate(-.29);
-    const shell = ctx.createLinearGradient(-45, 0, 45, 0);
-    shell.addColorStop(0, palette.wall);
-    shell.addColorStop(.35, palette.wall);
-    shell.addColorStop(1, palette.shadowStroke);
-    ctx.beginPath();
-    ctx.moveTo(-45, 0);
-    ctx.bezierCurveTo(-38, 17, -21, 32, 0, 32);
-    ctx.bezierCurveTo(20, 32, 38, 17, 45, 0);
-    ctx.closePath();
-    ctx.fillStyle = shell;
-    ctx.fill();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 45, 19, 0, 0, TAU);
-    ctx.fillStyle = palette.roof;
-    ctx.fill();
-    ctx.stroke();
-
-    const basin = ctx.createLinearGradient(0, -16, 0, 17);
-    basin.addColorStop(0, palette.shadowStroke);
-    basin.addColorStop(.65, palette.wall);
-    basin.addColorStop(1, palette.roof);
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 40, 15.5, 0, 0, TAU);
-    ctx.fillStyle = basin;
-    ctx.fill();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(-32, -8);
-    ctx.quadraticCurveTo(-18, 12, 1, 11);
-    ctx.moveTo(31, -9);
-    ctx.quadraticCurveTo(16, 13, 1, 11);
-    ctx.moveTo(-7, -15);
-    ctx.quadraticCurveTo(-7, 2, 1, 11);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(-28, 4);
-    ctx.lineTo(1, -27);
-    ctx.lineTo(29, 5);
-    ctx.moveTo(1, -27);
-    ctx.lineTo(1, 11);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.ellipse(1, -27, 5, 3.8, 0, 0, TAU);
-    ctx.fillStyle = palette.roof;
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
+    ctx.globalAlpha = .88;
+    ctx.fill(plan.boundary);
+    stroke(ctx, plan.boundary, .44, 1 / scale);
+    ctx.clip(plan.boundary);
+    if (radius > 36) stroke(ctx, plan.streets, .26, .8 / scale);
+    stroke(ctx, plan.avenues, .56, 1.15 / scale);
     ctx.restore();
   }
+  const mark = new Path2D();
+  mark.arc(0, 0, radius > 36 ? 5 : 3.5, 0, TAU);
+  ctx.globalAlpha = 1;
+  ctx.fill(mark);
+  stroke(ctx, mark, .76, 1.3);
+  ctx.restore();
+}
 
-  function radarWithArtwork(radar, palette, ratio) {
-    const {box} = radar;
-    const artwork = document.createElement("canvas");
-    artwork.width = Math.ceil(box.w * ratio);
-    artwork.height = Math.ceil(box.h * ratio);
-    const ctx = artwork.getContext("2d");
-    ctx.setTransform(ratio, 0, 0, ratio, -box.x * ratio, -box.y * ratio);
-    drawRadarStation(ctx, radar, palette);
-    return {...radar, artwork, pixelRatio: ratio};
+function drawMap(ctx, map, palette) {
+  ctx.save();
+  ctx.strokeStyle = ctx.fillStyle = palette.ink;
+  ctx.lineJoin = ctx.lineCap = "round";
+  grid(ctx, map);
+  const land = new Path2D();
+  land.rect(0, 0, map.width, map.height);
+  land.addPath(map.river);
+  ctx.save();
+  ctx.clip(land, "evenodd");
+  for (const [z, path] of map.levels) {
+    const major = z % (2 * INTERVAL) === 0;
+    stroke(ctx, path, major ? .25 : .14, major ? 1.2 : .9);
   }
+  ctx.restore();
+  water(ctx, map);
+  road(ctx, map);
+  ctx.restore();
+}
 
-  function drawWater(ctx, map, palette) {
-    ctx.fillStyle = palette.water;
-    ctx.fill(map.river.path);
-    ctx.strokeStyle = palette.bank;
-    ctx.lineWidth = 1.1;
-    ctx.stroke(map.river.path);
-    ctx.save();
-    ctx.clip(map.river.path);
-    ctx.globalAlpha = .58;
-    for (let i = 8; i < map.river.cross.length - 3; i += 13) {
-      const {x, y, angle} = map.river.cross[i];
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(angle);
-      ctx.beginPath();
-      ctx.moveTo(-6, 0);
-      ctx.lineTo(5, 0);
-      ctx.moveTo(2, -2.6);
-      ctx.lineTo(5, 0);
-      ctx.lineTo(2, 2.6);
-      ctx.stroke();
-      ctx.restore();
-    }
-    ctx.restore();
-    if (!map.bridge) return;
-    const {x, y, across, span} = map.bridge;
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(across);
-    ctx.fillStyle = palette.roof;
-    ctx.strokeStyle = palette.line;
-    ctx.lineWidth = 1.15;
-    ctx.fillRect(-span - 8, -3.5, 2 * span + 16, 7);
-    ctx.strokeRect(-span - 8, -3.5, 2 * span + 16, 7);
-    ctx.fillStyle = palette.wall;
-    for (const end of [-span - 7, span + 7]) {
-      ctx.fillRect(end - 1.75, -5, 3.5, 10);
-      ctx.strokeRect(end - 1.75, -5, 3.5, 10);
-    }
-    ctx.restore();
+function box(x, y, width, height) {
+  return {left: x - width / 2, right: x + width / 2, top: y - height / 2, bottom: y + height / 2};
+}
+
+function overlaps(a, b, gap) {
+  return a.left < b.right + gap && a.right > b.left - gap && a.top < b.bottom + gap && a.bottom > b.top - gap;
+}
+
+const mast = document.querySelector(".mast");
+const rail = document.querySelector(".rail");
+const workspace = document.querySelector(".workspace");
+const panels = document.querySelectorAll(".panel, .pair-art, .hero, .section-heading, .metrics, #notice");
+
+function foreground(rect) {
+  const nav = rail.getBoundingClientRect();
+  const top = Math.ceil(Math.max(0, mast.getBoundingClientRect().bottom, nav.right > rect.left + 1 ? nav.bottom : 0));
+  const occupied = [];
+  let heading;
+  for (const el of panels) {
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    // Account for the short slide up into the final layout on view changes.
+    const slide = el.matches(".view-enter > *") ? getComputedStyle(el).transform : "none";
+    const lift = slide === "none" ? 0 : new DOMMatrixReadOnly(slide).m42;
+    const bounds = {left: r.left - rect.left, right: r.right - rect.left, top: r.top - lift, bottom: r.bottom};
+    occupied.push(bounds);
+    if (el.matches(".section-heading")) heading = bounds;
   }
+  return {top, occupied, heading};
+}
 
-  function mapLabel(ctx, map, occupied, text, x, y, angle, color, palette) {
-    const w = ctx.measureText(text).width + 8;
-    const h = 13;
-    const sin = Math.abs(Math.sin(angle));
-    const cos = Math.abs(Math.cos(angle));
-    const box = boxAt(x, y, w * cos + h * sin, h * cos + w * sin);
-    if (box.x < 8 || box.y < 8 || box.x + box.w > map.width - 8 || box.y + box.h > map.height - 8
-      || !dryLot(map.river, box, 2) || occupied.some(other => intersects(box, other, 4))) return false;
-    occupied.push(box);
+function annotate(ctx, map, rect, palette) {
+  const {width, height, center, bank, gutter, bridge} = map;
+  const {top, occupied, heading} = foreground(rect);
+  const bottom = height - INSET;
+  ctx.fillStyle = ctx.strokeStyle = palette.ink;
+  ctx.font = '500 10px "IBM Plex Mono", "JetBrains Mono", monospace';
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "center";
+  ctx.lineJoin = "round";
+
+  function reserve(x, y, w, h, gap = 5) {
+    const slot = box(x, y, w, h);
+    if (slot.left < INSET + 1 || slot.right > width - INSET - 1 || slot.top < top + 4 || slot.bottom > bottom - 3
+      || occupied.some(other => overlaps(slot, other, gap))) return false;
+    occupied.push(slot);
+    return true;
+  }
+  function text(value, x, y, alpha, angle = 0) {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(angle);
-    ctx.strokeStyle = palette.base;
-    ctx.lineWidth = 2.4;
-    ctx.strokeText(text, 0, 0);
-    ctx.fillStyle = color;
-    ctx.fillText(text, 0, 0);
-    ctx.restore();
-    return true;
-  }
-
-  function waterLabel(ctx, map, occupied, label, station, clearance, color, palette) {
-    const distance = map.river.half + Math.hypot(ctx.measureText(label).width + 8, 13) / 2 + clearance;
-    const nx = -Math.sin(station.angle);
-    const ny = Math.cos(station.angle);
-    for (const offset of [distance, -distance, distance + 12, -distance - 12]) {
-      if (mapLabel(ctx, map, occupied, label, station.x + nx * offset, station.y + ny * offset, 0, color, palette)) return true;
-    }
-    return false;
-  }
-
-  function lotLabel(ctx, map, occupied, label, box, palette) {
-    const x = box.x + box.w / 2;
-    return mapLabel(ctx, map, occupied, label, x, box.y + box.h + 12, 0, palette.line, palette)
-      || mapLabel(ctx, map, occupied, label, x, box.y - 12, 0, palette.line, palette);
-  }
-
-  function drawLabels(ctx, map, palette) {
-    ctx.save();
-    ctx.font = '600 9px "Noto Sans Mono", "DejaVu Sans Mono", monospace';
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    const occupied = map.occupied.slice();
-    for (const fraction of [.33, .22, .44]) {
-      const station = map.river.cross[Math.round(fraction * (map.river.cross.length - 1))];
-      if (waterLabel(ctx, map, occupied, "River", station, 4, palette.bank, palette)) break;
-    }
-    if (map.bridge) waterLabel(ctx, map, occupied, "Bridge", map.bridge, 17, palette.line, palette);
-    const compact = map.width < 640;
-    if (map.radar) lotLabel(ctx, map, occupied, compact ? "R-07" : "Radar R-07", map.radar.box, palette);
-    for (const building of map.buildings) {
-      const {name, code} = siteTypes[building.type];
-      const id = code + "-" + String(building.id).padStart(2, "0");
-      if (compact || !lotLabel(ctx, map, occupied, name + " " + id, building.box, palette)) {
-        lotLabel(ctx, map, occupied, id, building.box, palette);
-      }
-    }
-    let labels = 0;
-    const limit = compact ? 4 : 7;
-    for (const level of map.levels.filter(level => level.major)) {
-      const half = Math.floor(level.segments.length / 2);
-      for (let i = 0; i < level.segments.length && labels < limit; i += 11) {
-        const [[x1, y1], [x2, y2]] = level.segments[(half + i) % level.segments.length];
-        let angle = Math.atan2(y2 - y1, x2 - x1);
-        if (angle > Math.PI / 2) angle -= Math.PI;
-        if (angle < -Math.PI / 2) angle += Math.PI;
-        if (mapLabel(ctx, map, occupied, level.elevation + " m", (x1 + x2) / 2, (y1 + y2) / 2, angle, palette.major, palette)) {
-          labels += 1;
-          break;
-        }
-      }
-    }
+    ctx.strokeStyle = palette.paper;
+    ctx.lineWidth = 3;
+    ctx.globalAlpha = .94;
+    ctx.strokeText(value, 0, 0);
+    ctx.globalAlpha = alpha;
+    ctx.fillText(value, 0, 0);
     ctx.restore();
   }
 
-  let map;
-  function render() {
-    if (root.dataset.background === "space") {
-      window.MIHOMO_RADAR = null;
-      return;
+  for (const city of map.cities) {
+    const {x, y, radius, h, side, code} = city;
+    const w = Math.max(12, 2 * radius);
+    if (!isFlat(relief(map, x, y, w, 2 * h)) || !reserve(x, y, w, 2 * h, 3)) continue;
+    cityPlan(ctx, city, palette.paper);
+    const vertical = gutter >= 28 && gutter < 46;
+    const length = ctx.measureText(code).width + 4;
+    const labelW = vertical ? 12 : length, labelH = vertical ? length : 13;
+    for (const direction of [side, -side]) {
+      const cy = y + direction * (h + labelH / 2 + 6);
+      if (!isFlat(relief(map, x, cy, labelW, labelH)) || !reserve(x, cy, labelW, labelH, 3)) continue;
+      text(code, x, cy, .74, vertical ? -side * Math.PI / 2 : 0);
+      break;
     }
-    const rect = stage.getBoundingClientRect();
-    if (rect.width < 1 || rect.height < 1) return;
-    if (!map || rect.width !== map.width || rect.height !== map.height) {
-      const fixed = [".draft-title", ".draft-notes", ".ghost-word"].flatMap(selector => {
-        const box = document.querySelector(selector)?.getBoundingClientRect();
-        return box?.width ? [{x: box.left - rect.left, y: box.top - rect.top, w: box.width, h: box.height}] : [];
-      });
-      map = createMap(rect.width, rect.height, seed, fixed);
+  }
+  placeRadar(radar, map, reserve);
+
+  // Registration corners leave the edges clear of rulers and coordinates.
+  const corners = new Path2D();
+  for (const side of [1, -1]) {
+    const x = side > 0 ? INSET : width - INSET;
+    for (const edge of [1, -1]) {
+      const y = edge > 0 ? top + 12 : bottom;
+      corners.moveTo(x, y + edge * 16);
+      corners.lineTo(x, y);
+      corners.lineTo(x + side * 16, y);
     }
-    const ratio = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.ceil(map.width * ratio);
-    canvas.height = Math.ceil(map.height * ratio);
-    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    context.lineCap = "round";
-    context.lineJoin = "round";
-    const palette = readPalette();
-    window.MIHOMO_RADAR = map.radar && radarWithArtwork(map.radar, palette, ratio);
-    drawContours(context, map, palette);
-    drawWater(context, map, palette);
-    for (const building of map.buildings) drawBuilding(context, building, palette);
-    drawLabels(context, map, palette);
+  }
+  stroke(ctx, corners, .35);
+
+  // Mark the A–A′ section through the valley at the open horizontal
+  // strip next to the heading.
+  if (heading) {
+    const y = (heading.top + heading.bottom) / 2;
+    const start = heading.right + 26, end = width - gutter - 12;
+    if (end - start > 125 && reserve((start + end) / 2, y, end - start + 24, 26)) {
+      ctx.save();
+      const cut = new Path2D();
+      cut.moveTo(start + 10, y);
+      if (Math.abs(bridge.y - y) < bridge.half + 10 && bridge.x > start + 20 && bridge.x < end - 20) {
+        cut.lineTo(bridge.x - 10, y);
+        cut.moveTo(bridge.x + 10, y);
+      }
+      cut.lineTo(end - 10, y);
+      ctx.setLineDash([12, 4, 2, 4]);
+      stroke(ctx, cut, .34);
+      ctx.setLineDash([]);
+      text("A", start, y, .71);
+      text("A′", end, y, .71);
+      for (let x = INSET; x < end - 50; x += GRID) {
+        if (x < start + 44 || Math.abs(center(x) - y) < bank(x) + 14) continue;
+        ctx.fillStyle = palette.ink;
+        ctx.globalAlpha = .54;
+        ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
+      }
+      ctx.restore();
+    }
   }
 
-  new ResizeObserver(render).observe(stage);
-  new MutationObserver(render).observe(root, {attributes: true, attributeFilter: ["data-palette", "data-appearance", "data-background"]});
-  const legend = document.querySelector(".draft-elevation-ramp");
-  if (legend) {
-    const low = ELEVATIONS[0][0];
-    const high = ELEVATIONS[ELEVATIONS.length - 1][0];
-    const stops = ELEVATIONS.map(([elevation, rgb]) => `rgb(${rgb.join(" ")}) ${100 * (elevation - low) / (high - low)}%`);
-    legend.style.backgroundImage = `linear-gradient(to right, ${stops.join(", ")})`;
+  for (const {x, y, tag} of map.codes) {
+    if (reserve(x, y, 36, 28, 9)) text(tag, x, y, .48);
   }
-  render();
-})();
+
+  // At most one control point per wide margin, on open, level ground.
+  if (gutter < 180) return;
+  const cross = new Path2D("M-5 0H5M0 -5V5");
+  cross.moveTo(2, 0);
+  cross.arc(0, 0, 2, 0, TAU);
+  const leader = new Path2D("M4 -3L14 -13H52");
+  for (const [index, city] of map.cities.entries()) {
+    const x = city.x - 23;
+    for (let y = map.header + 88; y < bottom - 32; y += 36) {
+      if (!isFlat(relief(map, x + 24, y - 10, 66, 36)) || !reserve(x + 24, y - 10, 66, 36, 36)) continue;
+      ctx.save();
+      ctx.translate(x, y);
+      stroke(ctx, cross, .56);
+      stroke(ctx, leader, .35);
+      text("P-" + id(index + 1), 33, -21, .56);
+      ctx.restore();
+      break;
+    }
+  }
+}
+
+function drawing(canvas, width, height, ratio) {
+  const w = Math.ceil(width * ratio), h = Math.ceil(height * ratio);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  return ctx;
+}
+
+let map, palette, ratio;
+function render() {
+  const style = getComputedStyle(root);
+  const ink = style.getPropertyValue("--point-ink").trim();
+  const paper = style.getPropertyValue("--sheet").trim();
+  const changed = palette?.ink !== ink || palette.paper !== paper;
+  if (changed) {
+    palette = {ink, paper};
+    // Crop around a crossing so the fine lines survive at swatch size.
+    const {width, height} = preview;
+    const sample = createMap(width * 2, height * 2, 0, 42);
+    const ctx = drawing(preview, width, height, 1);
+    ctx.translate(width / 2 - sample.bridge.x, height / 2 - sample.bridge.y);
+    drawMap(ctx, sample, palette);
+  }
+  if (root.dataset.background === "space") {
+    radar.hidden = true;
+    if (map) {
+      terrain.width = terrain.height = survey.width = survey.height = 1;
+      map = null;
+    }
+    return;
+  }
+
+  const rect = stage.getBoundingClientRect();
+  const {width, height} = rect;
+  if (!width || !height) return;
+  const area = workspace.getBoundingClientRect();
+  const header = Math.round(area.top + scrollY);
+  const gutter = Math.round(area.left - rect.left + parseFloat(getComputedStyle(workspace).paddingLeft));
+  const dpr = Math.min(devicePixelRatio, 2, Math.sqrt(8388608 / (width * height)));
+  const resized = !map || map.width !== width || map.height !== height || map.gutter !== gutter || map.header !== header;
+  if (resized) map = createMap(width, height, gutter, seed, header);
+  if (resized || changed || ratio !== dpr) {
+    ratio = dpr;
+    drawMap(drawing(terrain, width, height, ratio), map, palette);
+  }
+  annotate(drawing(survey, width, height, ratio), map, rect, palette);
+}
+
+let pending;
+function schedule() {
+  if (pending) return;
+  pending = requestAnimationFrame(() => {
+    pending = 0;
+    render();
+  });
+}
+const resize = new ResizeObserver(schedule);
+for (const el of [stage, rail, mast, workspace, ...panels]) resize.observe(el);
+new MutationObserver(schedule).observe(root, {attributes: true, attributeFilter: ["data-appearance", "data-background"]});
+window.addEventListener("scroll", () => { if (map) schedule(); }, {passive: true});
+window.addEventListener("resize", schedule);
+workspace.addEventListener("animationend", event => { if (event.animationName === "view-sweep") schedule(); });
+render();

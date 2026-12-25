@@ -364,7 +364,7 @@ const english = {
   "界面设置": "Interface settings",
   "界面偏好保存在本机。": "Preferences are saved on this device.",
   "配色": "Palette",
-  "强调色与轨道标线会一起切换。": "Change the accent and orbit colors.",
+  "界面和点云模型的强调色会一起切换。": "The interface and point clouds share the same accent color.",
   "谷地黄": "Valley Yellow",
   "武陵青": "Wuling Cyan",
   "外观": "Appearance",

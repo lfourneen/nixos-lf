@@ -1,141 +1,66 @@
-"use strict";
-
-(() => {
-  const TAU = Math.PI * 2;
-  const canvas = document.querySelector(".radar");
-  if (!canvas) return;
-  const context = canvas.getContext("2d", {alpha: true});
-  if (!context) return;
-  const stage = canvas.closest(".vessel-stage") || canvas;
-  const root = document.documentElement;
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-  let width = 0;
-  let height = 0;
-  let ratio = 1;
-  let visible = true;
-  let running = false;
-  let stopped = false;
-  let scheduled = 0;
-  let lastFrame = 0;
-  let interval = 1000 / 24;
-  let accent = readAccent();
-
-  function readAccent() {
-    return getComputedStyle(root).getPropertyValue("--accent").trim() || "#fff500";
+// Survey both margins before picking a station. Keep it fixed on the
+// sheet while scrolling, and include its number in the surveyed area.
+export function radarSite(map, relief) {
+  const {width, height, gutter, header, cities} = map;
+  let best;
+  function consider(left, top, size, compact = false) {
+    const w = compact ? size + 42 : size;
+    const h = compact ? size : size + 17;
+    const margin = compact ? 28 : 66;
+    const x = left + w / 2, y = top + h / 2;
+    if (left < 11 || left + w > width - 11 || top + h > height - 13) return;
+    if (cities.some(city => Math.abs(x - city.x) < Math.max(16, city.radius) + w / 2 + margin &&
+      Math.abs(y - city.y) < city.h + h / 2 + margin + 24)) return;
+    const ground = relief(map, x, y, w, h);
+    if (!ground) return;
+    const score = ground.range + (112 - size) * .8;
+    if (!best || score < best.score) best = {x, y, w, h, size, compact, margin, ground, score};
   }
 
-  function measure() {
-    const rect = stage.getBoundingClientRect();
-    width = Math.max(0, rect.width);
-    height = Math.max(0, rect.height);
-    if (width < 1 || height < 1) return;
-    ratio = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.ceil(width * ratio);
-    canvas.height = Math.ceil(height * ratio);
-    if (reduced.matches) draw(performance.now());
-  }
-
-  function drawSweep(time, {beamX, beamY, radius}) {
-    const angle = reduced.matches ? Math.PI : time * .55;
-    const trail = .95;
-    const slices = 42;
-    const lead = .2;
-    context.save();
-    context.translate(beamX, beamY);
-    context.rotate(angle);
-    context.fillStyle = accent;
-    for (let index = 0; index < slices; index += 1) {
-      const from = -trail * (index + 1) / slices;
-      const to = -trail * index / slices;
-      context.beginPath();
-      context.moveTo(0, 0);
-      context.arc(0, 0, radius, from, to);
-      context.closePath();
-      context.globalAlpha = lead * Math.pow(1 - index / slices, 1.35);
-      context.fill();
+  for (const size of [112, 90, 66, 48, 42]) {
+    if (size + 26 > gutter) continue;
+    const start = (gutter + 10 - size) / 2;
+    const offsets = start > 52 ? [start, 24, gutter - size - 14] : [start];
+    for (const offset of offsets) {
+      for (const left of [offset, width - offset - size]) {
+        for (let y = header + 42; y + size + 30 <= height; y += 22) {
+          consider(Math.round(left), y, size);
+        }
+      }
     }
-    context.globalAlpha = .28;
-    context.strokeStyle = accent;
-    context.lineWidth = 1;
-    context.beginPath();
-    context.moveTo(0, 0);
-    context.lineTo(radius, 0);
-    context.stroke();
-    context.restore();
+    if (best?.ground.range < 16) break;
   }
-
-  function draw(now) {
-    if (width < 1 || height < 1) return;
-    const started = performance.now();
-    const time = reduced.matches ? 1.2 : now * .001;
-    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    context.clearRect(0, 0, width, height);
-    const radar = window.MIHOMO_RADAR;
-    if (radar) {
-      drawSweep(time, radar);
-      const {artwork, box, pixelRatio} = radar;
-      context.drawImage(artwork, box.x, box.y, artwork.width / pixelRatio, artwork.height / pixelRatio);
+  if (!best) {
+    for (let x = width - 106; x >= 28; x -= 24) {
+      consider(x, header + 7, 32, true);
     }
-    const cost = performance.now() - started;
-    interval = Math.min(1000 / 15, Math.max(1000 / 30, cost * 3));
   }
-
-  function frame(now) {
-    if (stopped) {
-      running = false;
-      return;
-    }
-    scheduled = requestAnimationFrame(frame);
-    if (!visible || document.hidden || reduced.matches) return;
-    if (now - lastFrame < interval) return;
-    lastFrame = now;
-    draw(now);
+  if (best) {
+    best.scan = {
+      x: best.x + (best.size - best.w) / 2,
+      y: best.y + (best.size - best.h) / 2,
+      radius: Math.max(240, Math.min(680, Math.min(width, height) * .56)),
+    };
   }
+  return best;
+}
 
-  function start() {
-    if (running || stopped || root.dataset.background === "space") return;
-    running = true;
-    lastFrame = 0;
-    scheduled = requestAnimationFrame(frame);
+export function placeRadar(element, map, reserve) {
+  const site = map.station;
+  if (!site || !reserve(site.x, site.y, site.w, site.h)) {
+    element.hidden = true;
+    return;
   }
-
-  function stop() {
-    running = false;
-    cancelAnimationFrame(scheduled);
-    scheduled = 0;
-  }
-
-  new ResizeObserver(() => {
-    measure();
-    if (!reduced.matches) start();
-  }).observe(canvas);
-  if ("IntersectionObserver" in window) {
-    new IntersectionObserver((entries) => {
-      visible = entries.some((entry) => entry.isIntersecting);
-    }, {rootMargin: "80px"}).observe(stage);
-  }
-  new MutationObserver(() => {
-    accent = readAccent();
-    if (root.dataset.background === "space") stop();
-    else if (reduced.matches) draw(performance.now());
-    else start();
-  }).observe(root, {attributes: true, attributeFilter: ["data-palette", "data-appearance", "data-background"]});
-  reduced.addEventListener("change", () => {
-    if (reduced.matches) {
-      stop();
-      draw(performance.now());
-    } else {
-      start();
-    }
-  });
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && !reduced.matches) start();
-  });
-  window.addEventListener("pagehide", () => {
-    stopped = true;
-    stop();
-  }, {once: true});
-
-  measure();
-  if (!reduced.matches) start();
-})();
+  const {scan, size, compact} = site;
+  element.style.left = scan.x - size / 2 + "px";
+  element.style.top = scan.y - size / 2 + "px";
+  element.style.setProperty("--site", size + "px");
+  element.style.setProperty("--range", scan.radius + "px");
+  // Start the original 0.55 rad/s sweep facing into the map. Reduced
+  // motion keeps this same in-frame bearing.
+  const direction = compact ? (scan.x > map.width / 2 ? Math.PI : 0) :
+    Math.atan2(map.height * .62 - scan.y, map.width / 2 - scan.x);
+  element.style.setProperty("--bearing", direction + Math.PI / 2 + .36 + "rad");
+  element.classList.toggle("compact", compact);
+  element.hidden = false;
+}

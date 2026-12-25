@@ -157,6 +157,137 @@ async function checkPointClouds(page) {
   assert.ok(lit > shaded * 2 && lit === again, JSON.stringify({lit, shaded, again}));
 }
 
+async function checkTerrain(page) {
+  const original = page.viewportSize();
+  await page.setViewportSize({width: 1920, height: 1080});
+  const sheet = await page.evaluate(async () => {
+    scrollTo(0, 0);
+    // Read the actual CAD labels without depending on font rasterization.
+    const overlay = document.querySelector(".survey").getContext("2d");
+    const labels = new Set();
+    const draw = overlay.fillText;
+    overlay.fillText = function (value, ...args) {
+      labels.add(value);
+      draw.call(this, value, ...args);
+    };
+    document.documentElement.dataset.background = "terrain";
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    delete overlay.fillText;
+    const canvas = document.querySelector(".terrain");
+    const {width, height} = canvas;
+    const {data} = canvas.getContext("2d").getImageData(0, 0, width, height);
+    let lines = 0, colored = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 24) continue;
+      lines++;
+      if (data[i] !== data[i + 1] || data[i] !== data[i + 2]) colored++;
+    }
+    return {labels: [...labels], colored, coverage: lines / (width * height)};
+  });
+  assert.equal(sheet.colored, 0);
+  assert.ok(sheet.coverage > .005 && sheet.coverage < .25, JSON.stringify(sheet));
+  for (const label of ["C-01", "C-02", "A", "A′"]) assert.ok(sheet.labels.includes(label), JSON.stringify(sheet));
+  const codes = sheet.labels.filter(label => !/^(?:[CP]-0[12]|A′?)$/.test(label));
+  assert.ok(codes.length <= 4 && codes.every(code => /^[A-Z]\d[_*][A-Z_]\d$/.test(code)), JSON.stringify(codes));
+
+  const land = await page.evaluate(async () => {
+    const {createMap} = await import("/terrain.js");
+    const map = createMap(1694, 1080, 283, 42, 176);
+    const levels = [...map.levels.keys()];
+    const first = Math.min(...levels);
+    let previous = Infinity;
+    for (let x = 0; x < map.width; x += 3) {
+      const y = map.center(x), z = map.elevation(x, y);
+      if (z >= previous) return "uphill channel";
+      previous = z;
+      for (const side of [-1, 1]) {
+        // Masking the channel alone would leave contours running straight
+        // into the water. Both banks must stay below the first contour.
+        if (map.elevation(x, y + side * (map.bank(x) + 12)) >= first) return "contour at bank";
+      }
+    }
+    const sites = map.cities.map(({x, y, radius, h}) => ({x, y, w: 2 * radius, h: 2 * h}));
+    if (!map.station) return "missing radar station";
+    if (!map.codes.length) return "missing field codes";
+    const {scan} = map.station;
+    for (const {x, y} of map.codes) {
+      if (Math.abs(Math.hypot(x - scan.x, y - scan.y) - scan.radius) < 22) return "code on range ring";
+      sites.push({x, y, w: 36, h: 16});
+    }
+    for (const {x, y, w, h} of [...sites, map.station]) {
+      const heights = [];
+      for (let i = -5; i <= 5; i++) for (let j = -5; j <= 5; j++) {
+        const u = x + i * w / 10, v = y + j * h / 10;
+        if (Math.abs(map.center(u) - v) <= map.bank(u)) return "site in water";
+        heights.push(map.elevation(u, v));
+      }
+      const min = Math.min(...heights), max = Math.max(...heights);
+      if (max - min > 6 || levels.some(z => z >= min && z <= max)) return "site on slope";
+    }
+    return levels.length > 1 && levels.every(z => z % 50 === 0);
+  });
+  assert.equal(land, true);
+
+  const radar = page.locator(".radar");
+  const originalPalette = await page.getAttribute("html", "data-palette");
+  for (const palette of ["valley", "wuling", originalPalette]) {
+    const beam = await radar.evaluate((station, value) => {
+      document.documentElement.dataset.palette = value;
+      const style = getComputedStyle(station, "::before");
+      return {paint: style.backgroundImage, animation: style.animationName};
+    }, palette);
+    assert.equal(beam.animation, "none");
+    assert.ok(beam.paint.includes(palette === "valley" ? "rgb(255, 245, 0)" : "rgb(20, 208, 208)"), beam.paint);
+  }
+  await page.emulateMedia({reducedMotion: "no-preference"});
+  const start = await radar.evaluate(el => getComputedStyle(el, "::before").transform);
+  await page.waitForFunction(angle =>
+    getComputedStyle(document.querySelector(".radar"), "::before").transform !== angle, start);
+  await page.emulateMedia({reducedMotion: "reduce"});
+
+  for (const [width, height] of [[1920, 1080], [1440, 900], [1024, 768], [375, 810], [360, 544]]) {
+    await page.setViewportSize({width, height});
+    for (const scrolled of [false, true]) {
+      const fits = await page.evaluate(async down => {
+        scrollTo(0, down ? document.body.scrollHeight : 0);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const radar = document.querySelector(".radar");
+        if (radar.hidden) return down && innerWidth < 1160;
+        const r = radar.getBoundingClientRect();
+        const stage = document.querySelector(".vessel-stage").getBoundingClientRect();
+        const radius = Math.max(240, Math.min(680, Math.min(stage.width, stage.height) * .56));
+        if (Math.abs(parseFloat(getComputedStyle(radar, "::before").width) / 2 - radius) > 1) return false;
+        const antenna = radar.querySelector(".radar-antenna");
+        const dish = antenna.getBoundingClientRect();
+        const ring = radar.querySelector(".radar-range circle");
+        const edge = ring.getBoundingClientRect();
+        const line = getComputedStyle(ring);
+        if (line.strokeDasharray === "none" || parseFloat(line.strokeWidth) >= 1 ||
+          Math.abs(edge.width / 2 - radius) > 1 || Math.abs(edge.height / 2 - radius) > 1 ||
+          Math.abs(edge.left + radius - dish.left - dish.width / 2) > 1 ||
+          Math.abs(edge.top + radius - dish.top - dish.height / 2) > 1) return false;
+        const site = parseFloat(getComputedStyle(radar).getPropertyValue("--site"));
+        if (Math.abs(antenna.getScreenCTM().a * 100 - site * 2 / 3) > .1 ||
+          antenna.querySelector('circle:not([fill="currentColor"])')) return false;
+        const cards = document.querySelectorAll(".rail, .mast, .hero, .metrics, .panel, .section-heading");
+        return r.width > 0 && r.left >= stage.left && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
+          [...cards].every(card => {
+            const b = card.getBoundingClientRect();
+            return !b.width || r.right <= b.left || r.left >= b.right || r.bottom <= b.top || r.top >= b.bottom;
+          });
+      }, scrolled);
+      assert.ok(fits, JSON.stringify({width, height, scrolled}));
+    }
+  }
+  await page.setViewportSize(original);
+  await page.evaluate(() => {
+    scrollTo(0, 0);
+    document.documentElement.dataset.background = "space";
+  });
+  await page.waitForFunction(() => document.querySelector(".radar").hidden &&
+    [...document.querySelectorAll(".terrain, .survey")].every(canvas => canvas.width === 1));
+}
+
 async function checkInstrumentMotion(page) {
   const cards = page.locator(".card-draft");
   await page.locator("#view-overview .panels").scrollIntoViewIfNeeded();
@@ -852,6 +983,7 @@ async function check(browser, {fixed, language, width}) {
     await page.evaluate(() => refresh());
     await checkOverview(page, fixed);
     if (language === "en") await checkPointClouds(page);
+    if (language === "en" && width === 1440) await checkTerrain(page);
     if (!fixed && language === "en") await checkInstrumentMotion(page);
     await checkChain(page, calls, fixed, status, () => {
       let resume;
