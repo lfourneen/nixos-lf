@@ -27,7 +27,7 @@
       "pins": [],
       "flake": {
         "input": "nixpkgs",
-        "rev": "1fbe61b5b2777efca71359c92e61e1a638760997"
+        "rev": "a70507a5bf7d2cf17e49402ec3da4471a4d2867d"
       }
     },
     {
@@ -46,7 +46,7 @@
       "pins": [],
       "flake": {
         "input": "nixpkgs-unstable",
-        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6"
+        "rev": "cdaea047fcab9e534ffff5011e32872ec500665d"
       }
     },
     {
@@ -84,7 +84,7 @@
       "pins": [],
       "flake": {
         "input": "llm-agents",
-        "rev": "e74d995463b46319bf3099c232e768a1316e562c"
+        "rev": "5e4913b73623c8c07ac9a52f55744527f7d4e636"
       }
     },
     {
@@ -103,7 +103,7 @@
       "pins": [],
       "flake": {
         "input": "noctalia",
-        "rev": "454e206ebf0303e69e9ad491cd95cf00dbd01055"
+        "rev": "4990542c2812b4edc6da6148cc95446eeb444096"
       }
     },
     {
@@ -122,7 +122,7 @@
       "pins": [],
       "flake": {
         "input": "umbriel",
-        "rev": "6290de3d7139ea18f082d043b81ceafe4a7bfc0d"
+        "rev": "216291dead49ee9c192d0807d668ee4cf1eddb85"
       }
     },
     {
@@ -179,7 +179,7 @@
       "pins": [],
       "flake": {
         "input": "luciole",
-        "rev": "189bbed63c163d1bd0071fe9e38699856abacaff"
+        "rev": "a464c8ffe9d1814eccd499f53a93901bef4ddc02"
       }
     },
     {
@@ -217,7 +217,7 @@
       "pins": [],
       "flake": {
         "input": "disko",
-        "rev": "3e14a26897708a94c42a5ffdf1a5b5b20a46138f"
+        "rev": "2e99380b326b8007a24c3ab27551a9de8c652e1c"
       }
     },
     {
@@ -293,7 +293,7 @@
       "pins": [],
       "flake": {
         "input": "mcp-nixos",
-        "rev": "12760b8e928839be51a807ec4f64de874bc4f83d"
+        "rev": "3bd6ecd0f3c1ac44da4d4b4b02f0d9bd3ebdada3"
       }
     },
     {
@@ -685,5 +685,5 @@
       "network_ref": "browser-isolation"
     }
   ],
-  "lock_graph_sha256": "8c2d7159b09967e0ce48312f599b8285a4aea4a59457d589f99c771f30cf9a0c"
+  "lock_graph_sha256": "3b1bdd28231b4950f613e3d8cde86f11bf1b20762bff3d92a8ee165eb54210dd"
 }

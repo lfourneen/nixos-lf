@@ -26,10 +26,10 @@
       "recipe": "e02d7c3ac191f72aac78d816c76583d92ccab499dd1de279965ad6cf241e9b36"
     },
     "firefox": {
-      "version": "162.0.1",
-      "source": "1346b00738c3e6ec2fc21203b1b82df9855b1642923cc05ac840d3af3d5301aba6ea44e1f85fd3bb21d6bfebe723a84415e748b93a993b4302820ec2b4ab5f1a",
+      "version": "162.0.2",
+      "source": "312432a0453baa759c94f2470a2b3010a87e3b6ade026dc24eb3488b0872c233308c12c9a65ea04776f89393531259e90de2fa153fdf8146a295a625db8e8bb7",
       "dependencies": null,
-      "recipe": "ef72d5f270bd74660bfc44e9b4498c1c8badb28197b106f7f152cfb8a3dbc1c5"
+      "recipe": "246344c380a19e6a4fbaa86b919516b8593aba33f1ef9792b6f3ef13c3c6137d"
     },
     "gost": {
       "version": "3.3.3",
@@ -68,10 +68,10 @@
       "recipe": "edde35a704d080e1e67c0084aff0b057589222fc6302cc2c4d37af84322c5d4f"
     },
     "tailscale": {
-      "version": "1.106.5",
-      "source": "sha256-A8aF0VnBCGVS4tUPtZhesNIFZhhA/Yy6vyNmVWJBV3I=",
-      "dependencies": "sha256-NCb6McDN52eo4QAeLyMTg7U7pNPeX91yy85LGv9sNJA=",
-      "recipe": "f0996226f33e83bc4a0448834853e89f4cf2c7c14d547e961a2dcf89e795d1b5"
+      "version": "1.106.6",
+      "source": "sha256-9FwvTcQmyuQhXzEMC9PjOkUShcbxQOZ1Bntwi40AAtg=",
+      "dependencies": "sha256-PDsbDN69ydj47TglvkmNDVDIqYGZP3FRLUtTd4ou+kk=",
+      "recipe": "c304f8e3a86b02dd5960639cccc1c59241cf94926985a094d757cb6bd7210d31"
     },
     "unbound": {
       "version": "1.26.2",
