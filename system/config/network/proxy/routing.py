@@ -262,7 +262,8 @@ def begin(settings, target, egress_id=None, prepared=None):
             if chained:
                 if not current.get('chain'):
                     record['single_egress'] = current.get('egress_requested')
-                record.update(chain=chained, identity_preference=chained['identity'])
+                record.update(chain=chained, identity_preference=chained['identity'],
+                              identity_entry_preference=chained.get('identity_entry'))
             else:
                 record.pop('chain', None)
                 record.pop('chain_snapshot', None)
@@ -699,7 +700,7 @@ def view(settings):
     except (OSError, ValueError, KeyError, TypeError):
         return dict(routing_schema=1, routing_requested='unknown', routing_applied='unknown',
                     routing_epoch=None, routing_policy_digest=None, routing_phase='unknown')
-    return {key: record[key] for key in (*FIELDS, 'isolation_backend', 'chain', 'identity_preference', 'single_egress')
+    return {key: record[key] for key in (*FIELDS, 'isolation_backend', 'chain', 'identity_preference', 'identity_entry_preference', 'single_egress')
             if key in record} | {'routing_schema': 1}
 
 
@@ -753,6 +754,7 @@ def main():
                 public = chain_tool(settings).catalog(sys.modules[__name__], settings, source, record)[0]
                 public.update(mode=record['routing_requested'], chain=record.get('chain'),
                               identity_preference=record.get('identity_preference'),
+                              identity_entry_preference=record.get('identity_entry_preference'),
                               single_egress=record.get('single_egress', record.get('egress_requested')))
                 print(json.dumps(public))
             else:

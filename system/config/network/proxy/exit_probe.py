@@ -138,7 +138,8 @@ def chain_measurement(settings, request, peer, routing):
             or any(not isinstance(v, str) or not DIGEST.fullmatch(v)
                    for v in [*(request[k] for k in request.keys() - {'direction', 'sample', 'more'}), *extra])
             or len(set([request[key], *extra])) != len(extra) + 1
-            or request['direction'] not in ('delay', 'download', 'upload')
+            or request['direction'] not in ('delay', 'web-delay', 'download', 'upload')
+            or fixed and request['direction'] == 'web-delay'
             or request['sample'] != 'batch' and not (fixed and request['sample'] == 'single')
             or 'more' in request and (not extra or request['direction'] != 'delay')):
         return {'error': 'invalid-request'}
@@ -165,7 +166,7 @@ def chain_measurement(settings, request, peer, routing):
             record = routing.binding(settings)
             linked = bool(record.get('chain'))
             blocked = (state / 'status').read_text().strip() == 'blocked'
-            if not active():
+            if not active() or blocked and request['direction'] == 'web-delay':
                 return {'error': 'controller-denied'}
             if fixed:
                 if linked or record['routing_requested'] != 'proxy-only':
@@ -193,7 +194,7 @@ def chain_measurement(settings, request, peer, routing):
                         results[i] = {'error': str(error)}
                         continue
                     paths[i] = (entry, last)
-                    if not linked or item['entry'] != record['chain']['entry']:
+                    if not linked or item['entry'] not in (record['chain']['entry'], record['chain'].get('identity_entry')):
                         endpoints.add((ipaddress.ip_address(entry['server']).version,
                                        entry['server'], 'tcp', entry['port']))
             if not active():
@@ -209,17 +210,18 @@ def chain_measurement(settings, request, peer, routing):
             path = {'id': 'fixed', 'entry': 'entry', 'exit': 'pair'}[key]
             print(f'node test path={path} mode={"C" if blocked else "B"} direction={request["direction"]} '
                   f'count={len(paths)} elapsed_ms={round((time.monotonic() - started) * 1000)}', file=sys.stderr)
-            if request['direction'] != 'delay':
+            if request['direction'] not in ('delay', 'web-delay'):
                 return result
             values = [result] if len(paths) == 1 else result
             if not isinstance(values, list) or len(values) != len(paths):
                 values = [{}] * len(paths)
             for i, value in zip(paths, values):
-                results[i] = delay_report(value, key == 'exit', fixed=fixed)
+                results[i] = delay_report(value, key == 'exit', fixed=fixed,
+                                          web=request['direction'] == 'web-delay', batch=len(paths) > 1)
         return {'results': [results[i] for i in ids]} if extra else results[ids[0]]
 
 
-def delay_report(result, paired, *, fixed=False):
+def delay_report(result, paired, *, fixed=False, web=False, batch=False):
     # Never forward raw adapter errors, peer addresses or URLs.
     attempts = result.get('attempts')
     attempts = attempts if type(attempts) is int and attempts in (1, 2) else 0
@@ -227,11 +229,17 @@ def delay_report(result, paired, *, fixed=False):
     if type(delay) is not int or not 0 < delay <= 60000 or not attempts:
         delay = None
     reason = 'ok' if delay else result.get('reason', result.get('status'))
-    if reason not in ('timeout', 'transport', 'tls-certificate', 'policy') and not delay:
+    if reason not in ('timeout', 'transport', 'tls-certificate', 'policy', 'dns', 'dial', 'http-status') and not delay:
         reason = 'failed'
     path = 'fixed' if fixed else 'pair' if paired else 'entry'
-    print(f'chain delay path={path} attempts={attempts} result={reason}', file=sys.stderr)
-    return dict(delay=delay, attempts=attempts, reason=reason)
+    report = dict(delay=delay, attempts=attempts, reason=reason)
+    if attempts == 2 and result.get('primary') in ('timeout', 'transport', 'tls-certificate'):
+        report['primary'] = result['primary']
+    target = 'web' if web else 'backup-dns' if attempts == 2 else 'primary-dns'
+    limit = 8000 if web else 1800 if batch else 4000
+    print(f'chain delay path={path} attempts={attempts} result={reason} target={target} limit_ms={limit} '
+          f'primary={report.get("primary", "n/a")}', file=sys.stderr)
+    return report
 
 
 def measure_path(settings, routing, chain, linked, entry, exit_node, direction, active, *,
@@ -257,8 +265,11 @@ def measure_path(settings, routing, chain, linked, entry, exit_node, direction, 
         # The host gateway is strict-mode only. Both policies have the
         # managed validator in the core namespace, independent of the draft.
         resolver = inside(settings['topology']['namespace'])
-        answer = fixed_speed(resolver, base, dict(payload, direction='resolve-speed'), active)
+        operation = 'resolve-web' if direction == 'web-delay' else 'resolve-speed'
+        answer = fixed_speed(resolver, base, dict(payload, direction=operation), active)
         if not isinstance(answer, str):
+            if direction == 'web-delay':
+                return {'reason': 'dns'}
             return {'status': 'failed', 'reason': 'connect'}
         payload['speed_peer'] = str(ipaddress.ip_address(answer))
     outer = inside(chain.NS) if linked else command

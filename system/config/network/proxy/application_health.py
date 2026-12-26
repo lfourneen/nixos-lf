@@ -176,6 +176,21 @@ def repair(settings, binding, previous, sample, authorized, root, *, healthy=Fal
         return None, None
 
 
+def chain_alert(state, root, view, binding, previous):
+    # A successful round may already have replaced last_proxy_health by the
+    # next timer tick. Only correlate an alert from this same live chain.
+    failure = state.read(root / 'proxy-mode/health-failure.json')
+    stage, at = failure.get('failure_stage'), failure.get('at')
+    if (stage in ('tun-request-timeout', 'tun-request-response', 'tun-request-transport', 'leaf-unavailable')
+            and failure.get('ok') is False and state.fresh(at, time.time(), 30)
+            and state.finite_number(previous.get('at')) and at > previous['at']
+            and failure.get('chain') == view['chain'] and failure.get('digest') == binding['snapshot']
+            and all(failure.get(key) == binding[key] for key in ('boot_id', 'routing_epoch', 'routing_policy_digest'))
+            and failure.get('entry_stamp') and failure['entry_stamp'] == view['last_proxy_health'].get('entry_stamp')):
+        return stage
+    return None
+
+
 def run(settings, settings_path, state, root=Path('/run')):
     def readiness():
         return state.readiness(root=root, target='proxy', path='core', maximum=settings['max_age'],
@@ -201,15 +216,22 @@ def run(settings, settings_path, state, root=Path('/run')):
         automatic = settings.get('recovery_tool') and authority(initial, recover=True) == binding
         now = time.clock_gettime(time.CLOCK_BOOTTIME)
         same = previous.get('binding') == binding and previous.get('selections') == selected
+        alert = None
         attempts = 1
         if same:
             attempts = previous.get('attempts', 1) + 1
             failed = 'failed' in previous.get('checks', {}).values()
             if not automatic and (not failed or attempts > 3):
-                return
-            interval = (15 if failed and attempts <= 3 else 60) if automatic else 45
-            if state.fresh(previous.get('monotonic_seconds'), now, interval):
-                return
+                if not initial.get('chain') or state.fresh(previous.get('monotonic_seconds'), now, 60):
+                    return
+                alert = chain_alert(state, root, initial, binding, previous)
+                if not alert:
+                    return
+                attempts = 1
+            else:
+                interval = (15 if failed and attempts <= 3 else 60) if automatic else 45
+                if state.fresh(previous.get('monotonic_seconds'), now, interval):
+                    return
 
         def take_sample():
             return desktop_sample(settings, settings_path)
@@ -272,7 +294,8 @@ def run(settings, settings_path, state, root=Path('/run')):
         path.replace(report)
     finally:
         path.unlink(missing_ok=True)
-    print('desktop proxy health: ' + ', '.join(f'{step}={value}' for step, value in sorted(checks.items())))
+    context = f"epoch={binding['routing_epoch']} after={alert} " if alert else ''
+    print('desktop proxy health: ' + context + ', '.join(f'{step}={value}' for step, value in sorted(checks.items())))
 
 
 def main():

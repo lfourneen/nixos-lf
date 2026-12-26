@@ -209,7 +209,8 @@
                 <p class="hint"><span>当前订阅</span> · <strong id="fixed-source">—</strong></p>
               </div>
               <div id="chain-pickers" hidden>
-                <label class="check-label"><input type="checkbox" id="chain-independent" aria-controls="chain-identity-picker">Firefox Identity 独立出口</label>
+                <label class="check-label"><input type="checkbox" id="chain-independent" aria-controls="chain-identity-picker chain-separate-option">Firefox Identity 独立出口</label>
+                <label class="check-label" id="chain-separate-option" hidden><input type="checkbox" id="chain-separate" aria-controls="chain-identity_entry-picker">身份浏览器使用独立入口</label>
                 <div class="chain-grid">
                   <div id="chain-entry-picker">
                     <label for="chain-entry">代理 1（入口）</label>
@@ -230,6 +231,16 @@
                     <label for="chain-exit-backup">手选备用（按添加顺序）</label>
                     <select id="chain-exit-backup"></select>
                     <ol class="chain-backups" id="chain-exit-backups"></ol>
+                  </div>
+                  <div id="chain-identity_entry-picker">
+                    <label for="chain-identity_entry">身份入口</label>
+                    <input id="chain-identity_entry-filter" type="search" placeholder="搜索节点" data-i18n-placeholder="搜索节点" aria-label="身份入口" data-i18n-aria="身份入口">
+                    <select id="chain-identity_entry"></select>
+                    <div class="path-test" id="chain-identity_entry-test"></div>
+                    <p class="hint" id="chain-identity_entry-location"></p>
+                    <label for="chain-identity_entry-backup">手选备用（按添加顺序）</label>
+                    <select id="chain-identity_entry-backup"></select>
+                    <ol class="chain-backups" id="chain-identity_entry-backups"></ol>
                   </div>
                   <div id="chain-identity-picker">
                     <label for="chain-identity">身份出口</label>
@@ -289,6 +300,7 @@
                     <div class="route-switch" role="radiogroup" aria-labelledby="chain-browser-label">
                       <label><input type="radio" name="browse-hop" id="browse-entry" value="entry" checked><span>入口</span></label>
                       <label><input type="radio" name="browse-hop" id="browse-exit" value="exit"><span>系统出口</span></label>
+                      <label id="browse-identity_entry-label"><input type="radio" name="browse-hop" id="browse-identity_entry" value="identity_entry"><span>身份入口</span></label>
                       <label id="browse-identity-label"><input type="radio" name="browse-hop" id="browse-identity" value="identity"><span>身份出口</span></label>
                     </div>
                   </div>

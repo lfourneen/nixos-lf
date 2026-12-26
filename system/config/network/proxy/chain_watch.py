@@ -14,7 +14,8 @@ import time
 from typing import NamedTuple
 
 
-ROLES = ('entry', 'exit', 'identity')
+ROLES = ('entry', 'exit', 'identity', 'identity_entry')
+ENTRIES = ('entry', 'identity_entry')
 ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 PROBE_STATUS = frozenset(('ok', 'policy', 'request', 'timeout', 'dial', 'tls-certificate',
                           'transport', 'http-status', 'invalid-address', 'invalid-country',
@@ -77,6 +78,10 @@ def city_check(sample, places, baseline=None):
     return a, 'match' if a == baseline else 'different'
 
 
+def upstream(path, role):
+    return 'identity_entry' if role in ('identity_entry', 'identity') and path.get('identity_entry') else 'entry'
+
+
 def path_checks(reports):
     """A failed entry prevents an independent conclusion about downstream hops."""
     checks = {}
@@ -95,10 +100,10 @@ def path_checks(reports):
         else:
             result = 'unreachable'
         checks[role] = result
-    if checks.get('entry') != 'ok':
-        for role in ('exit', 'identity'):
-            if role in checks and checks[role] not in ('ok', 'dns'):
-                checks[role] = 'upstream'
+    for role in ('exit', 'identity'):
+        if (role in checks and checks.get(upstream(reports, role)) != 'ok'
+                and checks[role] not in ('ok', 'dns')):
+            checks[role] = 'upstream'
     return checks
 
 
@@ -222,13 +227,16 @@ def confirm(settings, routing, record):
             or record['routing_phase'] != 'verifying' or (state / 'intent').read_text().strip() != 'proxy'
             or (state / 'status').read_text().strip() != 'blocked'):
         raise ValueError('invalid chain trial')
-    entry = routing.read(Path(settings['chain']['runtime']) / 'mihomo.yaml')['proxies'][0]
+    entries = routing.read(Path(settings['chain']['runtime']) / 'mihomo.yaml')['proxies']
     output = chain.yaml.safe_load((Path(settings['runtime']) / 'chain/mihomo.yaml').read_bytes())
-    nodes = dict(zip(ROLES, [None, *output['proxies']]))
-    if set(nodes) != set(proof['reference']):
+    nodes = dict(zip(ENTRIES, entries))
+    nodes.update(zip(('exit', 'identity'), output['proxies']))
+    if (set(nodes) != set(proof['reference']) or len(nodes) != len(entries) + len(output['proxies'])
+            or 'identity_entry' in nodes and 'identity' not in nodes):
         raise ValueError('chain role changed')
     def check(role):
-        return observe(settings, chain, output['lf-private-targets'], entry, nodes[role]).sample
+        return observe(settings, chain, output['lf-private-targets'], nodes[upstream(nodes, role)],
+                       None if role in ENTRIES else nodes[role]).sample
     with ThreadPoolExecutor(max_workers=len(nodes)) as pool:
         results = dict(zip(nodes, pool.map(check, nodes)))
     if (clock() >= proof['until'] or any(value is None or list(value) != proof['reference'][role]
@@ -308,11 +316,16 @@ class Watch:
         # Cache only categories. Suppress identical retries for five minutes.
         key = (phase, role)
         location, city = city_check(probe.sample, places, self.cities.get(role))
-        info = (probe.ipv4, probe.ipv6, comparison, probe.dns, city)
+        # Report which fields disagree without logging either IP or place.
+        difference = ''
+        if city == 'family-mismatch':
+            a, b = (places[ip] for ip in probe.sample[:2])
+            difference = ' differs=' + '+'.join(k for k in ('region', 'city') if a.get(k) != b.get(k))
+        info = (probe.ipv4, probe.ipv6, comparison, probe.dns, city, difference)
         last, until = self.last_probes.get(key, (None, 0))
         if info != last or clock() >= until:
             print(f'chain probe epoch={self.epoch} phase={phase} role={role} '
-                  f'ipv4={probe.ipv4} ipv6={probe.ipv6} comparison={comparison} dns={probe.dns} city={city}', flush=True)
+                  f'ipv4={probe.ipv4} ipv6={probe.ipv6} comparison={comparison} dns={probe.dns} city={city}{difference}', flush=True)
             self.last_probes[key] = (info, clock() + 300)
         return location, city
 
@@ -414,20 +427,23 @@ class Watch:
         public, nodes = catalog[:2]
         if self.selected['accepted'] != catalog[4].name or self.selected['source'] != public['source']:
             return
-        roles = [role for role in ROLES if self.selected[role]]
+        roles = [role for role in ROLES if self.selected.get(role)]
         for role in roles:
             endpoints = routing.chain_peers(nodes[self.selected[role]])
             for other in ROLES:
-                if other != role:
+                # Both entry roles already see the physical address. Once a
+                # dedicated entry is retired it can be a system entry again.
+                # Active roles, anchors and reserves stay disjoint in candidates().
+                if other != role and not (role in ENTRIES and other in ENTRIES):
                     self.excluded[other].update(endpoints)
         policy = routing.read(settings['policies'][routing.policy_key(record)])['lf-private-targets']
         samples, cities = {}, {}
 
         def measure(path, checks, phase):
             def check(key):
-                entry = nodes[path['entry']]
+                entry = nodes[path[upstream(path, key)]]
                 return observe(settings, self.chain, policy, entry,
-                               None if key == 'entry' else nodes[path[key]])
+                               None if key in ENTRIES else nodes[path[key]])
             with ThreadPoolExecutor(max_workers=len(checks)) as workers:
                 reports = dict(zip(checks, workers.map(check, checks)))
             addresses = (ip for report in reports.values() if report.sample for ip in report.sample[:2])
@@ -466,7 +482,10 @@ class Watch:
             self.report(record, 'ready')
             return
 
-        role = 'identity' if mode == 'proxy' else ('entry' if samples['entry'] is None else 'exit')
+        if mode == 'proxy':
+            role = 'identity_entry' if 'identity_entry' in samples and not samples['identity_entry'] else 'identity'
+        else:
+            role = 'entry' if samples['entry'] is None else 'exit'
         if not self.reference or clock() >= self.until:
             self.next_diagnostic_probe = clock() + 30
             self.report(record, 'unobserved', role if samples[role] is None else None)
@@ -476,7 +495,8 @@ class Watch:
             self.report(record, 'responsive' if cities[role] == self.cities[role] else 'different', role)
             self.retry_current(record)
             return
-        if role != 'entry' and any(cities[k] != self.cities[k] for k in roles if k != role):
+        affected = [k for k in roles if k == role or upstream(self.selected, k) == role]
+        if any(cities[k] != self.cities[k] for k in roles if k not in affected):
             self.report(record, 'different', role)
             return
         pool = list(candidates(routing, catalog, self.selected, role, self.excluded[role]))
@@ -495,9 +515,19 @@ class Watch:
         with ExitStack() as stack:
             if role == 'entry':
                 stack.enter_context(trial(routing, settings, self.chain, nodes[choice]))
-            # A working entry alone is insufficient. Both configured exits
-            # must also work through it before disturbing the live selection.
-            measure(path, roles if role == 'entry' else [role], phase)
+            elif role == 'identity_entry':
+                # Identity is blocked, but the system still has a valid B
+                # lease. Use the bounded preview slot for this entry alone.
+                probe = routing.module(settings['exit_probe']['tool'], 'identity_preview')
+                candidate = nodes[choice]
+                addr = ipaddress.ip_address(candidate['server'])
+                with routing.transition_locks(settings):
+                    if routing.binding(settings) != record or not self.auth.lease_active(core_stamp=stamp[1]):
+                        return
+                    probe.preview_lease(settings, self.chain, True, False,
+                                        [(addr.version, str(addr), 'tcp', candidate['port'])], stack)
+            # Prove every dependent exit through its own entry.
+            measure(path, affected, phase)
         if clock() >= self.until:
             self.report(record, 'unobserved', role)
             return

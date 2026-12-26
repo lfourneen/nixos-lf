@@ -182,7 +182,16 @@ const english = {
   "测试完成，{done}/{count} 个节点成功。": "Finished testing. {done}/{count} nodes passed.",
   "已停止测试，保留已完成的数据。": "Testing stopped. Completed results are retained.",
   "该入口会看到本机公网 IP。测试不会切换当前路由。": "The entry will see your public IP. Testing keeps your current route in place.",
-  "测量到受管 DNS 服务的 HTTPS 会话延迟。首选目标失败时，在同一路径上尝试备用目标。": "Measure HTTPS latency to managed DNS. If the first target fails, try a backup on the same path.",
+  "受管 DNS · HTTPS 会话。单测每个目标 4 秒，批测每个目标 1.8 秒。主目标失败时沿原路径再试备用目标。": "Managed DNS over HTTPS. Allow 4 s per target for one path or 1.8 s in a batch. Retry a failed primary on the same path with a backup target.",
+  "受管 DNS · HTTPS 会话。每个目标 1.5 秒，失败后重试备用目标。": "Managed DNS over HTTPS. Allow 1.5 s per target, then try a backup on failure.",
+  "主 DNS 目标": "Primary DNS target",
+  "网页复测": "Web check",
+  "通过所选路径向 {host} 发送 HTTPS HEAD，连接和响应限时 8 秒，另计解析时间。目标可见路径出口 IP。结果不参与放行或换点。": "Send an HTTPS HEAD to {host} over this path. Allow 8 s for connection and response after DNS. The site sees the exit IP. This check cannot authorize traffic or trigger a switch.",
+  "网页目标解析失败": "Web target DNS failed",
+  "拨号失败": "Dial failed",
+  "网页响应非 2xx": "Web response outside 2xx",
+  "DNS 会话失败时可用网页复测对照。结果仅代表当前路径和测试目标。": "Compare a failed DNS session with a web check. Results apply only to that path and target.",
+  "网页目标 {host}，单测 4.5 秒，批测 2.2 秒。": "Web target {host}. Allow 4.5 s for individual tests and 2.2 s in a batch.",
   "备用 DNS 目标": "Backup DNS target",
   "HTTPS 会话超时": "HTTPS session timed out",
   "HTTPS 连接失败": "HTTPS connection failed",
@@ -199,6 +208,9 @@ const english = {
   "代理 2（出口）": "Proxy 2 (exit)",
   "Firefox Identity 独立出口": "Separate Firefox Identity exit",
   "身份出口": "Identity exit",
+  "身份浏览器使用独立入口": "Use a separate Firefox Identity entry",
+  "身份入口": "Identity entry",
+  "选作身份入口": "Select identity entry",
   "应用更改": "Apply changes",
   "选择已审核节点": "Choose an approved node",
   "已生效": "Active",
@@ -1077,9 +1089,21 @@ async function updateEgress() {
   return state.egressError;
 }
 
-const chainRoles = ["entry", "exit", "identity"];
-const chainRoleLabels = {entry: "代理 1（入口）", exit: "代理 2（出口）", identity: "身份出口"};
-const chainBackups = {entry: [], exit: [], identity: []};
+const chainRoles = ["entry", "exit", "identity", "identity_entry"];
+function draftRoles() {
+  if (!element("chain-independent").checked) return chainRoles.slice(0, 2);
+  return element("chain-separate").checked ? chainRoles : chainRoles.slice(0, 3);
+}
+
+function isEntry(role) {
+  return role === "entry" || role === "identity_entry";
+}
+
+function pathEntry(role) {
+  return element(role === "identity" && element("chain-separate").checked ? "chain-identity_entry" : "chain-entry").value;
+}
+const chainRoleLabels = {entry: "代理 1（入口）", exit: "代理 2（出口）", identity: "身份出口", identity_entry: "身份入口"};
+const chainBackups = Object.fromEntries(chainRoles.map(role => [role, []]));
 
 function cityName(location) {
   return location ? [...new Set([location.country, location.region, location.city].filter(Boolean))].join(" / ") : "";
@@ -1095,7 +1119,7 @@ function chainName(id) {
   return node ? [node.source, node.name || id.slice(0, 12)].filter(Boolean).join(" · ") : id?.slice(0, 12) || "—";
 }
 
-const hopLabels = {entry: "入口", exit: "系统出口", identity: "身份出口"};
+const hopLabels = {entry: "入口", exit: "系统出口", identity: "身份出口", identity_entry: "身份入口"};
 const cityIssues = {"missing-v4": "IPv4 城市未知", "missing-v6": "IPv6 城市未知", "missing-both": "双栈城市未知",
   "country-mismatch": "国家或地区与观测不符", "family-mismatch": "IPv4 与 IPv6 城市不一致", different: "与首次实测城市不同"};
 const checkLabels = {ok: "双栈响应", ipv4: "IPv4 观测失败", ipv6: "IPv6 观测失败", dns: "DNS 会话失败",
@@ -1135,15 +1159,29 @@ function renderDiagnosis(status) {
 }
 
 function pathKey(role, id) {
-  const entry = element("chain-entry").value;
-  return role === "entry" ? id : entry + "/" + id;
+  return isEntry(role) ? id : pathEntry(role) + "/" + id;
+}
+
+function webAvailable() {
+  return Boolean(state.status?.mode === "proxy" && state.status.ready && state.status.delay_target);
+}
+
+function webButton(role, id, disabled) {
+  const button = control(tr("网页复测"), () => testPath(role, id, "web-delay"), disabled, testsPaused());
+  button.dataset.measure = "web-delay";
+  button.setAttribute("aria-label", tr(hopLabels[role]) + " · " + chainName(id) + " · " + button.textContent);
+  return button;
 }
 
 function pathDelay(sample) {
   const reasons = {timeout: "HTTPS 会话超时", transport: "HTTPS 连接失败", "tls-certificate": "证书验证失败",
-    policy: "测试目标未获授权", failed: "测试进程失败"};
-  const result = sample.delay ? sample.delay + " ms" : tr(reasons[sample.delayReason] || "未响应");
-  return sample.fallback ? result + " · " + tr("备用 DNS 目标") : result;
+    policy: "测试目标未获授权", failed: "测试进程失败", dns: "网页目标解析失败", dial: "拨号失败", "http-status": "网页响应非 2xx"};
+  const describe = (ms, reason) => ms ? ms + " ms" : tr(reasons[reason] || "未响应");
+  const values = [];
+  if (sample.fallback && sample.primary) values.push(tr("主 DNS 目标"), describe(null, sample.primary));
+  values.push(tr(sample.fallback ? "备用 DNS 目标" : "主 DNS 目标"), describe(sample.delay, sample.reason));
+  if (sample.web) values.push(state.status.delay_target, describe(sample.web.delay, sample.web.reason));
+  return values.join(" · ");
 }
 
 function pathSummary(role, id) {
@@ -1224,7 +1262,7 @@ function renderPathTools(box, role, id) {
   const valid = id && canTestPath(entry, exit);
   const disabled = !valid || Boolean(state.speedJob || state.delayJob);
   const summary = pathSummary(role, id);
-  const signature = JSON.stringify([key, running, disabled, summary, language, testsPaused()]);
+  const signature = JSON.stringify([key, running, disabled, summary, language, testsPaused(), webAvailable()]);
   if (box.dataset.signature === signature) return;
   box.dataset.signature = signature;
   const tools = make("div", "path-tools");
@@ -1237,6 +1275,9 @@ function renderPathTools(box, role, id) {
       button.dataset.measure = kind;
       button.setAttribute("aria-label", tr(hopLabels[role]) + " · " + chainName(id) + " · " + button.textContent);
       tools.append(button);
+    }
+    if (webAvailable() && state.pathSamples.get(key)?.delay !== undefined) {
+      tools.append(webButton(role, id, disabled));
     }
     if (box.id) {
       tools.append(control(tr("浏览节点"), () => {
@@ -1256,6 +1297,7 @@ async function testPath(role, id, kind) {
   const generation = state.status?.speed_binding;
   const catalog = state.chainCatalog;
   if (!token || !generation || !catalog || (!id && state.pathJob) || testsPaused()) return;
+  if (kind === "web-delay" && (!id || !webAvailable())) return;
   const binding = catalog.binding;
   const keys = (id ? [id] : chainMatches().map(node => node.id))
     .map(node => pathKey(role, node)).filter(key => canTestPath(...key.split("/")));
@@ -1266,10 +1308,12 @@ async function testPath(role, id, kind) {
     ? tr(last ? "测双跳路径" : "测入口单跳") + " · " + [first, last].filter(Boolean).map(chainName).join(" → ")
     : tr(hopLabels[role]) + " · " + tr(kind === "delay" ? "全部测延迟" : "全部测速") + " · " + count;
   const path = id ? tr("该入口会看到本机公网 IP。测试不会切换当前路由。")
-    : tr(role === "entry" ? "测试 {count} 个入口，每个入口都能看到本机公网 IP。"
+    : tr(isEntry(role) ? "测试 {count} 个入口，每个入口都能看到本机公网 IP。"
       : "通过 {entry} 测试 {count} 个出口。只有该入口能看到本机公网 IP。", {count, entry: chainName(first)})
       + " " + tr("测试不会切换当前路由。");
-  const cost = kind === "delay" ? tr("测量到受管 DNS 服务的 HTTPS 会话延迟。首选目标失败时，在同一路径上尝试备用目标。")
+  const cost = kind === "web-delay"
+    ? tr("通过所选路径向 {host} 发送 HTTPS HEAD，连接和响应限时 8 秒，另计解析时间。目标可见路径出口 IP。结果不参与放行或换点。", {host: state.status.delay_target})
+    : kind === "delay" ? tr("受管 DNS · HTTPS 会话。单测每个目标 4 秒，批测每个目标 1.8 秒。主目标失败时沿原路径再试备用目标。")
     : tr("下载和上传合计最多 {mib} MiB，另有协议开销。speed.cloudflare.com 可见测试路径的出口 IP。", {mib: count * 1.5});
   const current = () => state.token === token && state.view === "routes" && !testsPaused()
     && state.status?.speed_binding === generation && state.chainCatalog?.binding === binding;
@@ -1365,12 +1409,13 @@ function syncChain(catalog) {
   setRouteMode(catalog.mode);
   element("chain-enabled").checked = Boolean(path);
   element(path ? "browse-exit" : "browse-entry").checked = true;
-  element("chain-independent").checked = Boolean(catalog.identity_preference);
+  element("chain-independent").checked = Boolean(path?.identity || catalog.identity_preference);
+  element("chain-separate").checked = Boolean(path?.identity_entry || catalog.identity_entry_preference);
   for (const role of chainRoles) {
     chainBackups[role] = [...(path?.backups?.[role] || [])];
     element("chain-" + role + "-backup").removeAttribute("data-signature");
     element("chain-" + role + "-filter").value = "";
-    fillChain(role, role === "identity" ? catalog.identity_preference : path?.[role]);
+    fillChain(role, path?.[role] || catalog[role + "_preference"]);
   }
   const saved = path ? catalog.single_egress : state.status?.egress_requested;
   element("egress-select").value = state.egress.some(node => node.id === saved) ? saved : "";
@@ -1382,7 +1427,8 @@ function renderRouting(status) {
   const independent = element("chain-independent").checked;
   const fixed = element("route-fixed").checked;
   const path = status.chain;
-  const roles = enabled ? chainRoles.slice(0, independent ? 3 : 2) : [];
+  const separate = independent && element("chain-separate").checked;
+  const roles = enabled ? draftRoles() : [];
   const active = roles.map(role => element("chain-" + role).value);
   const reserved = roles.flatMap(role => chainBackups[role]);
   const used = [...active, ...roles.flatMap((role, i) => chainBackups[role].filter(id => id !== active[i]))];
@@ -1394,7 +1440,7 @@ function renderRouting(status) {
   const missing = used.some(id => !id) || new Set(used).size !== used.length;
   const samePath = enabled ? path && roles.every((role, i) => active[i] === path[role]
     && JSON.stringify(chainBackups[role]) === JSON.stringify(path.backups?.[role] || []))
-    && Boolean(path.identity) === independent && status.identity_ready !== false
+    && Boolean(path.identity) === independent && Boolean(path.identity_entry) === separate && status.identity_ready !== false
     : !path && (!fixed || chosen === status.egress_requested);
   const unchanged = live && samePath && status.routing_applied === (fixed ? "proxy-only" : "rules");
   const leave = path && !enabled;
@@ -1422,6 +1468,9 @@ function renderRouting(status) {
     : "等待受保护的测试通道就绪。"));
   hidden("chain-pickers", !enabled);
   hidden("chain-identity-picker", !independent);
+  hidden("chain-separate-option", !independent);
+  hidden("chain-identity_entry-picker", !separate);
+  element("chain-separate").disabled = state.pending || !enabled || !independent;
   for (const id of ["route-rules", "route-fixed"]) element(id).disabled = state.pending;
   element("chain-enabled").disabled = state.pending || !catalog;
   element("chain-independent").disabled = state.pending || !enabled;
@@ -1449,7 +1498,7 @@ function renderRouting(status) {
     element("recover-cached").disabled = true;
     element("recover-download").disabled = true;
     const route = chainName(path.entry) + " → " + chainName(path.exit);
-    const identity = chainName(path.entry) + " → " + chainName(path.identity || path.exit);
+    const identity = chainName(path.identity_entry || path.entry) + " → " + chainName(path.identity || path.exit);
     text("chain-status", route);
     text("chain-identity-status", "Firefox Identity · " + identity + " · " + tr(status.identity_ready ? "当前已放行" : "未放行"));
     if (status.mode !== "direct") {
@@ -1478,8 +1527,11 @@ function applyRouting() {
     request.entry = element("chain-entry").value;
     request.exit = element("chain-exit").value;
     request.identity = element("chain-independent").checked ? element("chain-identity").value : "follow";
-    for (const role of chainRoles) {
-      if (request[role] === "follow") continue;
+    if (request.identity !== "follow") {
+      if (element("chain-separate").checked) request.identity_entry = element("chain-identity_entry").value;
+      else if (state.chainCatalog.identity_entry_preference || state.chainCatalog.chain?.identity_entry) request.identity_entry = "follow";
+    }
+    for (const role of draftRoles()) {
       if (chainBackups[role].length || state.chainCatalog.chain?.backups?.[role]) {
         request[role + "_backup"] = chainBackups[role];
       }
@@ -1488,7 +1540,8 @@ function applyRouting() {
     request.egress = element("egress-select").value;
   }
   let copy = enabled ? chainName(request.entry) + " → " + chainName(request.exit)
-    + " · Firefox Identity → " + chainName(request.identity === "follow" ? request.exit : request.identity)
+    + " · Firefox Identity · " + chainName(request.identity_entry && request.identity_entry !== "follow" ? request.identity_entry : request.entry)
+    + " → " + chainName(request.identity === "follow" ? request.exit : request.identity)
     : (request.chain === "off" ? tr("关闭双跳后，身份浏览器将恢复原严格入口。") + " " : "")
       + (request.egress ? element("egress-select").selectedOptions[0].textContent : "");
   if (enabled) {
@@ -1522,7 +1575,7 @@ for (const role of chainRoles) {
   });
   element("chain-" + role).addEventListener("change", event => {
     stopPathTest();
-    if (role === "entry") {
+    if (isEntry(role)) {
       for (const key of ["exit", "identity"]) fillChain(key, element("chain-" + key).value);
     }
     const path = state.chainCatalog?.chain;
@@ -1538,14 +1591,15 @@ for (const role of chainRoles) {
     renderNodes();
   });
 }
-for (const id of ["route-rules", "route-fixed", "chain-enabled", "chain-independent"]) {
+for (const id of ["route-rules", "route-fixed", "chain-enabled", "chain-independent", "chain-separate"]) {
   element(id).addEventListener("change", () => {
     stopSpeed();
     if (id === "chain-enabled") {
       element("node-filter").value = "";
       element(element("chain-entry").value ? "browse-exit" : "browse-entry").checked = true;
     }
-    if (!element("chain-independent").checked && element("browse-identity").checked) element("browse-exit").checked = true;
+    if (!draftRoles().includes(browseRole())) element("browse-exit").checked = true;
+    if (id === "chain-separate") fillChain("identity", element("chain-identity").value);
     renderStatus();
     renderNodes();
   });
@@ -1687,7 +1741,7 @@ function renderStatus() {
   const activeFixed = activeRoute === "proxy-only";
   const rule = state.ruleEgress;
   const ruleDelay = rulesRecovery(status) ? state.delays.get(rule?.node)?.delay : rule?.delay;
-  const fixedDelay = state.exitDelays.has(fixed?.id) ? state.exitDelays.get(fixed.id)
+  const fixedDelay = state.exitDelays.has(fixed?.id) ? state.exitDelays.get(fixed.id).delay
     : (!fixed?.name || fixed.name === rule?.node ? rule?.delay : null);
   text("egress-head", mode === "direct" ? tr("出站方式") : status.chain ? tr("链式代理")
     : activeFixed ? tr("固定出口") : activeRoute === "rules" ? tr("规则默认出口") : tr("当前出口"));
@@ -1695,7 +1749,8 @@ function renderStatus() {
     : activeFixed ? (fixed?.name || rule?.node || tr("已审核节点"))
     : activeRoute === "rules" ? (rule?.node || tr("规则分流")) : "—");
   text("current-egress-meta", mode === "direct" ? tr("不经过代理核心")
-    : activeFixed ? [fixed?.protocol || rule?.type, fixedDelay ? fixedDelay + " ms" : tr("延迟未测"), tr("固定出口")]
+    : activeFixed ? [fixed?.protocol || rule?.type, fixedDelay ? fixedDelay + " ms"
+        : tr(state.exitDelays.has(fixed?.id) ? "未响应" : "延迟未测"), tr("固定出口")]
         .filter(Boolean).join(" · ")
     : activeRoute === "rules" ? (rule?.node
         ? [rule.group || tr("规则组"), ruleDelay ? ruleDelay + " ms" : tr("延迟未测"), rule.type]
@@ -1945,6 +2000,7 @@ function renderPathRow(key) {
   row.item.classList.toggle("testing", Boolean(current));
   row.delay.textContent = current === "delay" ? tr("测试中…")
     : sample?.issue ? tr(sample.issue) : sample?.delay === undefined ? tr("延迟未测") : pathDelay(sample);
+  row.web.hidden = !webAvailable() || sample?.delay === undefined || Boolean(current);
   renderRates(row.values, sample);
 }
 
@@ -1958,22 +2014,24 @@ function chooseHop(role, id) {
 
 function renderChainNodes() {
   const role = browseRole();
-  const independent = element("chain-independent").checked;
-  const entry = element("chain-entry").value;
+  const roles = draftRoles();
+  const entry = pathEntry(role);
   const matches = chainMatches();
   const busy = Boolean(state.pathJob || state.speedJob || state.delayJob);
-  const other = new Set(chainRoles.filter(key => key !== role && (key !== "identity" || independent))
+  const other = new Set(roles.filter(key => key !== role)
     .flatMap(key => [element("chain-" + key).value, ...chainBackups[key]]));
   hidden("node-group-wrapper", true);
   hidden("node-group-help", true);
   hidden("node-checks", true);
   hidden("test-paths", true);
-  hidden("browse-identity-label", !independent);
+  hidden("browse-identity-label", !roles.includes("identity"));
+  hidden("browse-identity_entry-label", !roles.includes("identity_entry"));
   for (const key of chainRoles) element("browse-" + key).disabled = busy || testsPaused();
   text("nodes-title", tr("双跳节点"));
-  text("nodes-description", role === "entry" ? tr("入口单跳测试。正在使用或已选作出口的节点不参与入口测试。")
+  text("nodes-description", isEntry(role) ? tr("入口单跳测试。正在使用或已选作出口的节点不参与入口测试。")
     : entry ? tr("经 {entry} 测试双跳。测试后可选作出口，应用前不会切换路由。", {entry: chainName(entry)})
       : tr("先选一个入口，再经该入口测试各出口。"));
+  if (webAvailable()) element("nodes-description").append(" " + tr("DNS 会话失败时可用网页复测对照。结果仅代表当前路径和测试目标。"));
   text("cancel-speed", tr("停止测试"));
   renderSpeedProgress();
   const list = element("node-list");
@@ -1995,7 +2053,9 @@ function renderChainNodes() {
     const values = make("div", "speed-values");
     const delay = make("span", "data-latency");
     label.parentElement.append(values);
-    state.pathRows.set(key, {item, delay, values});
+    const web = webButton(role, id, !valid);
+    label.parentElement.append(web);
+    state.pathRows.set(key, {item, delay, values, web});
     renderPathRow(key);
     actions.append(delay);
     for (const kind of ["speed", "delay"]) {
@@ -2003,7 +2063,7 @@ function renderChainNodes() {
       button.dataset.measure = kind;
       actions.append(button);
     }
-    const labelText = {entry: "选作入口", exit: "选作出口", identity: "选作身份出口"}[role];
+    const labelText = {entry: "选作入口", exit: "选作出口", identity: "选作身份出口", identity_entry: "选作身份入口"}[role];
     actions.append(control(tr(labelText), () => chooseHop(role, id), selected || other.has(id) || busy));
     rows.append(item);
   }
@@ -2047,6 +2107,13 @@ function renderNodes() {
     ? (source ? tr("订阅 {source} · ", {source}) : "") + tr("仅显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请到“订阅”页切换。")
       + tr("可先测速，再选择要应用的出口。")
     : tr("在规则组内切换节点、测速或测延迟。"));
+  if (recovery) {
+    element("nodes-description").append(" " + tr("受管 DNS · HTTPS 会话。每个目标 1.5 秒，失败后重试备用目标。"));
+  } else if (fixed) {
+    element("nodes-description").append(" " + tr("受管 DNS · HTTPS 会话。单测每个目标 4 秒，批测每个目标 1.8 秒。主目标失败时沿原路径再试备用目标。"));
+  } else if (state.status?.delay_target) {
+    element("nodes-description").append(" " + tr("网页目标 {host}，单测 4.5 秒，批测 2.2 秒。", {host: state.status.delay_target}));
+  }
   if (!recovery || testReady()) element("nodes-description").append(" " + tr("上下行速率为短样本估计值。单节点最多 6 MiB，测速站可见出口 IP。"));
   hidden("node-group-wrapper", fixed);
   const group = selectedNodeGroup();
@@ -2080,13 +2147,13 @@ function renderNodes() {
     label.parentElement.append(values);
     state.speedRows.set(key, values);
     renderRates(values, state.speeds.get(key));
+    const session = fixed && state.exitDelays.get(node.id);
     const delay = fixed
-      ? (state.exitDelays.has(node.id) ? state.exitDelays.get(node.id)
-        : (node.id === activeExit && state.ruleEgress?.node === name ? state.ruleEgress.delay : null))
+      ? (node.id === activeExit && state.ruleEgress?.node === name ? state.ruleEgress.delay : null)
       : (state.delays.has(name) || recovery ? state.delays.get(name)?.delay : node.delay);
     const testing = state.speedJob?.busy.get(key) === "delay" || state.delayJob?.has(key);
-    actions.append(make("span", "data-latency", testing ? tr("测试中…") : delay ? delay + " ms"
-      : (fixed ? state.exitDelays.has(node.id) : state.delays.has(name)) ? tr("未响应") : tr("延迟未测")));
+    actions.append(make("span", "data-latency", testing ? tr("测试中…") : session ? pathDelay(session)
+      : delay ? delay + " ms" : !fixed && state.delays.has(name) ? tr("未响应") : tr("延迟未测")));
     actions.append(control(tr("测速"), () => measureSpeed(key), state.speedJob?.busy.has(key) || !targets.has(key), testsPaused()));
     actions.append(control(tr("测延迟"), () => fixed ? measureSpeed(node.id, "delay") : measure(name),
       state.speedJob?.busy.has(key) || state.delayJob?.has(key) || (fixed && !canTestExits) || (recovery && !eligible.has(name)), testsPaused() && !recovery));
@@ -2442,11 +2509,12 @@ async function runTests({keys, kind, single, path, generation, binding, current,
     busy: new Map(), labels: new Map(), queue: [], running: 0, transfers: 0};
   const active = () => state[slot] === job && current();
   const samples = path ? state.pathSamples : state.speeds;
+  const latency = kind === "delay" || kind === "web-delay";
   const width = kind === "delay" ? 12 : 1;
   const count = keys.length;
   job.count += count;
   for (const key of keys) {
-    job.busy.set(key, kind === "delay" ? "delay" : "download");
+    job.busy.set(key, latency ? "delay" : "download");
     job.labels.set(key, label(key));
     if (kind === "speed") samples.set(key, {...samples.get(key), issue: undefined,
       download: {status: "queued"}, upload: {status: "queued"}});
@@ -2461,9 +2529,9 @@ async function runTests({keys, kind, single, path, generation, binding, current,
     const payload = {action: "speed.measure", generation, ...args, ...(binding ? {binding} : {}),
       ...(more.length ? {more} : {}), sample: single && !path && kind === "speed" ? "single" : "batch"};
     try {
-      for (const direction of kind === "delay" ? ["delay"] : directions) {
+      for (const direction of latency ? [kind] : directions) {
         if (!active() || !group.every(valid)) return;
-        if (direction !== "delay") {
+        if (!latency) {
           job.busy.set(key, direction);
           const sample = samples.get(key);
           sample[direction] = {status: "running"};
@@ -2478,7 +2546,7 @@ async function runTests({keys, kind, single, path, generation, binding, current,
           if (!active()) return;
           if (path && ["overlapping-chain-endpoints", "chain-node-unavailable"].includes(error.code)) {
             value = {error: error.code};
-          } else if (direction !== "delay" && ["backend-timeout", "backend-unavailable"].includes(error.code)) {
+          } else if (!latency && ["backend-timeout", "backend-unavailable"].includes(error.code)) {
             value = error.code === "backend-timeout" ? {status: "timeout"} : {status: "failed", reason: "service"};
           } else {
             throw error;
@@ -2491,10 +2559,12 @@ async function runTests({keys, kind, single, path, generation, binding, current,
           if (result.error) {
             samples.set(id, {issue: result.error === "overlapping-chain-endpoints" ? "端点冲突" : "节点不可用"});
             if (single) notice(errorText(result.error), "error");
-          } else if (direction === "delay") {
-            if (path) samples.set(id, {...samples.get(id), issue: undefined, delay: result.delay,
-              delayReason: result.reason, fallback: result.fallback});
-            else state.exitDelays.set(id, result.delay);
+          } else if (latency) {
+            if (direction === "web-delay") {
+              samples.set(id, {...samples.get(id), web: result});
+            } else if (path) samples.set(id, {...samples.get(id), issue: undefined, delay: result.delay,
+              reason: result.reason, primary: result.primary, fallback: result.fallback, web: undefined});
+            else state.exitDelays.set(id, result);
             if (result.delay) done++;
           } else {
             samples.get(id)[direction] = result;

@@ -49,6 +49,25 @@ class MicroVMTests(unittest.TestCase):
             item.start()
             self.addCleanup(item.stop)
 
+    def test_four_node_projection_exposes_only_credentials_for_the_guest_role(self):
+        (self.root / 'chain-entry/mihomo.yaml').write_text(json.dumps(dict(
+            proxies=['MAIN_IN', 'PRIVATE_IN'],
+            tunnels=[dict(address=f'10.255.252.2:{port}') for port in (19001, 19002)])))
+        (self.root / 'chain/mihomo.yaml').write_text('MAIN_OUT PRIVATE_OUT')
+        for role in ('entry', 'exit'):
+            fd, meta = launch.project(self.settings, role)
+            self.addCleanup(os.close, fd)
+            with os.fdopen(os.dup(fd), 'rb') as data, tarfile.open(fileobj=data) as archive:
+                contents = b''.join(archive.extractfile(name).read() for name in archive.getnames())
+            for scope in (b'MAIN', b'PRIVATE'):
+                self.assertEqual(scope + b'_IN' in contents, role == 'entry')
+                self.assertEqual(scope + b'_OUT' in contents, role == 'exit')
+            self.assertNotIn(b'SUBSCRIPTION_SECRET', contents)
+            with self.assertRaises(PermissionError):
+                os.write(fd, b'other configuration')
+            if role == 'entry':
+                self.assertEqual(meta['ports'], [19001, 19002])
+
     def test_only_projected_secrets_enter_each_sealed_config(self):
         for role in ('entry', 'exit'):
             fd, meta = launch.project(self.settings, role)

@@ -58,7 +58,7 @@
 
 保持 `my.firefox.dailyRequireProxy=false` 时，日常 Firefox 在 **A** 下直连，在 **B** 下按订阅 `Rule` 分流，其中可以包含 `DIRECT`。在已验证的 **C** 下，或 **B** 的远程路径恢复期间，日常浏览器可以用单个字面回环 HTTP(S) URL 打开 WebUI。使用可选的 Gost 配置时，访问这些回环地址会直接连接宿主。设为 `true` 时，日常浏览器走身份浏览器使用的严格入口，每次启动都要求 **B** 就绪。
 
-严格入口需要开启 `my.proxy.strictBrowser=true`。浏览器里只有回环网络，并通过 `/run/mihomo-strict/proxy.sock` 访问宿主。启用运行时路由时，Firefox Identity 使用 `/run/mihomo-identity/proxy.sock`，可以在[订阅双跳](proxy_CN.md#订阅双跳)中单独选出口。宿主中继核对核心 socket 的 UID，每 100 ms 读取严格入口的策略、监听和授权状态。该链路失去就绪状态时会关闭连接，`nftables` 也会在 **A** 和 **C** 下封闭入口。
+严格入口需要开启 `my.proxy.strictBrowser=true`。浏览器里只有回环网络，并通过 `/run/mihomo-strict/proxy.sock` 访问宿主。启用运行时路由时，Firefox Identity 使用 `/run/mihomo-identity/proxy.sock`，可以在[订阅双跳](proxy_CN.md#订阅双跳)中单独选出口，也可以独立选择入口和出口。宿主中继核对核心 socket 的 UID，每 100 ms 读取严格入口的策略、监听和授权状态。该链路失去就绪状态时会关闭连接，`nftables` 也会在 **A** 和 **C** 下封闭入口。
 
 核心侧的固定入口 `lf-strict` 走 `lf-remote`，拒绝 `DIRECT`、`COMPATIBLE` 和私网目标。`rules` 模式下这个组可以单独选节点；到了运行时 `proxy-only` 下，它会被绑死到和普通应用、DNS 相同的固定叶子，只有 root 出口事务才能换。WebUI 选组或 Global 模式都放宽不了这些规则，浏览器也没法直接碰宿主 TCP、LAN、本机 DNS 或公网。当然，已经排进队列或发出去的字节没法撤回，同桌面 UID 下其他未隔离的程序也依然受信任。
 

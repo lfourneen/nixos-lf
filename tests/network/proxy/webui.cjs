@@ -354,6 +354,14 @@ async function checkChainList(page, calls, status, pause) {
   assert.match(await rows.last().innerText(), /64 ms/);
   assert.match(await rows.nth(4).innerText(), /HTTPS 会话超时|HTTPS session timed out/);
   assert.match(await rows.nth(5).innerText(), /备用 DNS 目标|Backup DNS target/);
+  assert.match(await rows.nth(4).innerText(), /证书验证失败|Certificate verification failed/);
+  await rows.nth(4).locator("[data-measure=web-delay]").click();
+  assert.match(await page.locator("#confirmation-copy").innerText(), /delay\.fixture\.example/);
+  const [web] = await run();
+  assert.deepEqual(web, {action: "speed.measure", entry: ids[0], exit: chainNodes[4].id,
+    direction: "web-delay", generation: status.speed_binding, binding: ids[0], sample: "batch"});
+  assert.match(await rows.nth(4).innerText(), /delay\.fixture\.example · 78 ms/);
+  assert.match(await rows.nth(4).innerText(), /HTTPS 会话超时|HTTPS session timed out/);
   if (page.viewportSize().width > 1000) {
     const positions = await rows.evaluateAll(items => items.map(item =>
       [...item.querySelectorAll(".data-actions button")].map(button => Math.round(button.getBoundingClientRect().right))));
@@ -526,6 +534,22 @@ async function checkChain(page, calls, fixed, status, pause) {
   await page.locator("#chain-independent").check();
   assert(await save.isDisabled());
   await page.locator("#chain-identity").selectOption(ids[1]);
+  await page.locator("#chain-separate").check();
+  assert(await save.isDisabled());
+  await page.locator("#chain-identity_entry").selectOption(ids[0]);
+  assert(await save.isDisabled());
+  await page.locator("#chain-identity_entry").selectOption(reserve);
+  assert(await save.isEnabled());
+  assert(await page.locator("#browse-identity_entry").isVisible());
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await test("#chain-identity-test", "delay");
+  assert.equal(calls.at(-1).entry, reserve);
+  assert.equal(calls.at(-1).exit, ids[1]);
+  await page.locator("#browse-identity_entry").check();
+  await page.locator("#chain-separate").uncheck();
+  assert(await page.locator("#browse-exit").isChecked());
+  assert(await page.locator("#chain-identity_entry-picker").isHidden());
+  assert.doesNotMatch(await page.locator("#chain-identity-test").innerText(), / ms/);
   const backups = page.locator("#chain-entry-backup");
   assert.equal(await backups.locator("option").count(), 2);
   assert.match(await page.locator("#chain-entry-location").innerText(), /JP.*Tokyo.*Shibuya/);
@@ -607,12 +631,28 @@ async function checkChain(page, calls, fixed, status, pause) {
   assert.match(await page.locator("#route-live").innerText(), /双跳|Two hops/);
   assert.match(await page.locator("#route-live").innerText(), /MicroVM/);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.locator("#chain-separate").check();
+  await page.locator("#chain-identity_entry").selectOption(chainNodes[5].id);
+  await save.click();
+  assert.match(await page.locator("#confirmation-copy").innerText(), /Other supplier.*Gemini/);
+  await page.locator('#confirmation [value="continue"]').click();
+  await page.waitForFunction(() => !state.pending && state.status.chain?.identity_entry);
+  assert.equal(calls.at(-1).identity_entry, chainNodes[5].id);
+  assert.match(await page.locator("#chain-identity-status").innerText(), /Other supplier.*Gemini/);
+  assert(await save.isDisabled());
+  await page.locator("#chain-separate").uncheck();
+  await save.click();
+  await page.locator('#confirmation [value="continue"]').click();
+  await page.waitForFunction(() => !state.pending && !state.status.chain?.identity_entry);
+  assert.equal(calls.at(-1).identity_entry, "follow");
+  assert.match(await page.locator("#chain-identity-status").innerText(), /Aurora.*Gemini/);
   if (fixed) {
     Object.assign(status, {mode: "blocked", ready: false, identity_ready: false});
     await page.evaluate(() => refresh());
     assert.match(await page.locator("#mode-detail").textContent(), /双跳验证未通过|Chain verification failed/);
     assert(await page.locator("#recovery").isHidden());
     assert(await page.locator("#chain-entry-test [data-measure=delay]").isEnabled());
+    assert.equal(await page.locator("[data-measure=web-delay]:visible").count(), 0);
     assert(await page.locator("#speed-all-nodes").isEnabled());
     assert(await page.locator("#test-all-nodes").isEnabled());
     assert(await page.locator("#node-list [data-measure]:enabled").count() > 0);
@@ -681,7 +721,7 @@ async function check(browser, {fixed, language, width}) {
   page.setDefaultTimeout(8500);
   const errors = [], calls = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const status = {mode: "proxy", ready: true, isolation_backend: "microvm", routing_applied: fixed ? "proxy-only" : "rules",
+  const status = {mode: "proxy", ready: true, delay_target: "delay.fixture.example", isolation_backend: "microvm", routing_applied: fixed ? "proxy-only" : "rules",
     routing_epoch: 1, speed_binding: ids[0], node_source: ids[0], egress_requested: fixed ? ids[1] : null};
   const groups = [
     {name: "lf-remote", selected: "Orion", members: leaves},
@@ -714,10 +754,10 @@ async function check(browser, {fixed, language, width}) {
     let result = {
       "/api/pair": {token: "x".repeat(40), expires_in: 60},
       "/api/status": status, "/api/nodes": {groups, leaves},
-      "/api/egress": {binding: status.chain ? ids[0] : ids[2], nodes}, "/api/sources": sources,
-      "/api/chain": {binding: status.chain ? ids[0] : ids[2], nodes: chainNodes, mode: status.routing_applied,
+      "/api/egress": {binding: status.chain?.identity_entry ? ids[1] : status.chain ? ids[0] : ids[2], nodes}, "/api/sources": sources,
+      "/api/chain": {binding: status.chain?.identity_entry ? ids[1] : status.chain ? ids[0] : ids[2], nodes: chainNodes, mode: status.routing_applied,
         observed: status.chain && {entry: tokyo},
-        chain: status.chain, identity_preference: status.chain?.identity, single_egress: fixed ? ids[1] : null},
+        chain: status.chain, identity_entry_preference: status.chain?.identity_entry, identity_preference: status.chain?.identity, single_egress: fixed ? ids[1] : null},
       "/api/rule-egress": rule,
     }[name];
     if (name === "/api/rule-egress" && !rule.group) {
@@ -732,7 +772,8 @@ async function check(browser, {fixed, language, width}) {
         }
         const {entry, exit, identity} = body;
         Object.assign(status, {mode: "proxy", ready: true,
-          chain: body.chain === "on" ? {entry, exit, identity, backups: {entry: body.entry_backup}} : null,
+          chain: body.chain === "on" ? {entry, exit, identity, backups: {entry: body.entry_backup},
+            identity_entry: body.identity_entry === "follow" ? undefined : body.identity_entry} : null,
           routing_applied: body.mode, routing_requested: body.mode, egress_requested: exit || body.egress,
           identity_ready: true, chain_recovery: {role: "entry", result: "different"},
           chain_checks: {at: 1700000000, phase: "baseline", checks: {entry: "ok", exit: "ok", identity: "ipv6-timeout"},
@@ -753,12 +794,15 @@ async function check(browser, {fixed, language, width}) {
         if (body.direction === "download" && body.exit === reserve) {
           return route.fulfill({status: 409, json: {ok: false, error: "overlapping-chain-endpoints"}});
         }
+        if (body.direction === "web-delay") {
+          return route.fulfill({json: {ok: true, result: {delay: 78}}});
+        }
         if (body.direction !== "delay") {
           return route.fulfill({json: {ok: true, result: {status: "ok", mbps: 24.25, setup_ms: 43}}}).catch(() => {});
         }
       }
       if (body.action === "speed.measure" && body.direction === "delay") {
-        const delay = id => id === chainNodes[4].id ? {delay: null, reason: "timeout", fallback: true}
+        const delay = id => id === chainNodes[4].id ? {delay: null, reason: "timeout", primary: "tls-certificate", fallback: true}
           : {delay: 64, fallback: id === chainNodes[5].id};
         const primary = body.exit || body.entry || body.id;
         const result = body.more ? {results: [primary, ...body.more].map(delay)} : delay(primary);

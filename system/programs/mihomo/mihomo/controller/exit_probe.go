@@ -53,14 +53,15 @@ func lfProbeExits() error {
 		return fmt.Errorf("fixed-exit probing requires a managed policy")
 	}
 	if request.Hop {
-		if !lfguard.Chain() && (request.Direction == "" || request.Direction == "resolve-speed" ||
+		resolve := request.Direction == "resolve-speed" || request.Direction == "resolve-web"
+		if !lfguard.Chain() && (request.Direction == "" || resolve || request.Direction == "web-delay" ||
 			len(request.Streams) != 0 || request.Target != "" || len(request.Targets) != 0) {
 			return fmt.Errorf("missing chain policy")
 		}
-		if request.Direction == "resolve-speed" && len(request.Nodes) == 0 {
+		if resolve && len(request.Nodes) == 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
-			peer, err := lfguard.SpeedPeer(ctx)
+			peer, err := lfguard.ResolveHopPeer(ctx, request.Direction == "resolve-web")
 			if err != nil {
 				return err
 			}
@@ -132,6 +133,8 @@ func lfProbeExits() error {
 func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []string, direction, peer, sample string, index int, result *lfguard.HopSession) error {
 	budget, count := 4*time.Second, 4+len(resolvers)
 	switch direction {
+	case "web-delay":
+		budget, count = 8*time.Second, 1
 	case "download", "upload":
 		budget, count = 20*time.Second, 1
 		if peer == "" {
@@ -191,6 +194,9 @@ func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []s
 			ip, err := netip.ParseAddr(peer)
 			if err != nil {
 				return err
+			}
+			if direction == "web-delay" {
+				return json.NewEncoder(os.Stdout).Encode(lfguard.MeasureHopWeb(ctx, proxy, ip))
 			}
 			return json.NewEncoder(os.Stdout).Encode(lfguard.MeasureHopSpeed(ctx, proxy, direction, ip))
 		}

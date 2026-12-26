@@ -17,7 +17,7 @@ PORTS = (19001, 19002)
 READY_PORT = 19003
 FORBIDDEN = {'dialer-proxy', 'interface-name', 'routing-mark', 'plugin', 'ports', 'hop-interval'}
 TCP = {'ss', 'vmess', 'vless', 'trojan', 'http', 'socks5', 'anytls'}
-ROLES = ('entry', 'exit', 'identity')
+ROLES = ('entry', 'exit', 'identity', 'identity_entry')
 BACKUP_FIELDS = {role + '_backup' for role in ROLES}
 
 
@@ -164,7 +164,7 @@ def endpoint(node):
     return (f'[{address}]' if address.version == 6 else str(address)) + ':' + str(node['port'])
 
 
-def render(worker, base, policy, options, entry, exits):
+def render(worker, base, policy, options, entry, exits, identity_entry=None):
     # Project the same effective Rules policy as single-hop routing. The
     # subscription renderer owns catch-all pruning, including nested groups.
     output = worker.load(worker.render(base, {}, policy, **options))
@@ -181,6 +181,11 @@ def render(worker, base, policy, options, entry, exits):
                'tunnels': [{'network': ['tcp'], 'address': f'{ENTRY}:{port}',
                             'target': endpoint(node), 'proxy': 'lf-entry'}
                            for port, node in zip(PORTS, exits)]}
+    if identity_entry:
+        # Each listener is bound to exactly one upstream, never a selector.
+        inbound['proxies'].append(leaf(identity_entry, 'lf-identity-entry'))
+        inbound['tunnels'][1]['proxy'] = 'lf-identity-entry'
+        inbound['rules'] = ['MATCH,REJECT']
     return encode(inbound), yaml.safe_dump(output, sort_keys=True, allow_unicode=True).encode()
 
 
@@ -237,7 +242,7 @@ def plan(routing, settings, sources, record, target, request, egress=None):
     if action in ('keep', 'off') and request and not current:
         raise ValueError('chain node unavailable')
     if action == 'off' or action == 'keep' and not current:
-        if 'identity' in request or request.keys() & BACKUP_FIELDS:
+        if request.keys() & ({'identity', 'identity_entry'} | BACKUP_FIELDS):
             raise ValueError('identity requires a chain')
         fixed = egress or (record.get('single_egress') if current else record.get('egress_requested'))
         worker, options, version = routing.egress_catalog(settings, sources)
@@ -254,33 +259,45 @@ def plan(routing, settings, sources, record, target, request, egress=None):
         raise ValueError('chain catalog changed')
     pair = request if action == 'on' else current
     identity = request.get('identity', current.get('identity') or record.get('identity_preference'))
+    identity_entry = request.get('identity_entry', current.get('identity_entry') or record.get('identity_entry_preference'))
     if identity == 'follow':
-        identity = None
-    ids = [pair.get('entry'), pair.get('exit')] + ([identity] if identity is not None else [])
-    if any(item not in nodes for item in ids):
+        if request.get('identity_entry') not in (None, 'follow'):
+            raise ValueError('identity requires a chain')
+        identity = identity_entry = None
+    if identity_entry == 'follow':
+        identity_entry = None
+    selected = dict(entry=pair.get('entry'), exit=pair.get('exit'))
+    if identity is not None:
+        selected['identity'] = identity
+    if identity_entry is not None:
+        if not identity:
+            raise ValueError('identity requires a chain')
+        selected['identity_entry'] = identity_entry
+    if any(item not in nodes for item in selected.values()):
         raise ValueError('chain node unavailable')
-    choices = preferences(routing, public, nodes, current, dict(zip(ROLES, ids)), request)
-    selected = [nodes[i] for i in ids]
-    seen, endpoints = set(), []
-    for node in selected:
+    choices = preferences(routing, public, nodes, current, selected, request)
+    leaves = {key: nodes[item] for key, item in selected.items()}
+    seen, outer = set(), []
+    for role, node in leaves.items():
         addresses = [item for item in routing.node_endpoints([node]) if item[2] == 'tcp']
         if not addresses or seen.intersection(addresses):
             raise ValueError('overlapping chain endpoints')
         seen.update(addresses)
-        endpoints.append(addresses)
+        if role in ('entry', 'identity_entry'):
+            outer.extend(x for x in addresses if x[1] == str(ipaddress.ip_address(node['server'])))
     policy = routing.read(settings['policies']['chain-' + target])
     options = broker.renderer_settings(sources)
-    first, second = render(worker, base, policy, options, selected[0], selected[1:])
-    boundary = dict(outer=[x for x in endpoints[0] if x[1] == str(ipaddress.ip_address(selected[0]['server']))],
-                    denied=sorted(seen))
-    chain = dict(entry=ids[0], exit=ids[1], identity=identity, source=public['source'],
+    exits = [leaves[key] for key in ('exit', 'identity') if key in leaves]
+    first, second = render(worker, base, policy, options, leaves['entry'], exits, leaves.get('identity_entry'))
+    boundary = dict(outer=outer, denied=sorted(seen))
+    chain = dict(selected, identity=identity, source=public['source'],
                  accepted=directory.name, entry_digest=sha(first), exit_digest=sha(second),
                  boundary=sha(encode(boundary)), **choices)
-    others = {role: origins[identifier] for role, identifier in zip(ROLES, ids)
+    others = {role: origins[identifier] for role, identifier in selected.items()
               if identifier in origins}
     if others:
         chain['origins'] = others
-    return dict(chain=chain, first=first, second=second, boundary=boundary, fixed=ids[1],
+    return dict(chain=chain, first=first, second=second, boundary=boundary, fixed=selected['exit'],
                 directory=directory, manifest=manifest, renderer=sha(encode(options)))
 
 

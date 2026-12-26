@@ -383,6 +383,14 @@ class ConsoleTests(unittest.TestCase):
             with patch.dict(current, change):
                 self.assertEqual(self.request("/api/action", request, headers=headers)[0], 409)
         sent.assert_not_called()
+        web = dict(request, direction="web-delay")
+        for extra in (dict(more=[EGRESS_A]), dict(url=SECRET_URL)):
+            self.assertEqual(self.request("/api/action", web | extra, headers=headers)[0], 400)
+        with patch.dict(current, mode="blocked", ready=False, routing_requested="rules"):
+            self.assertEqual(self.request("/api/action", web, headers=headers)[0], 409)
+        sent.assert_not_called()
+        self.assertEqual(self.request("/api/action", web, headers=headers)[2]["result"], {"delay": 17})
+        self.assertEqual(sent.call_args.args[1]["direction"], "web-delay")
         for mode in ("rules", "proxy-only"):
             current["routing_applied"] = mode
             code, _, body = self.request("/api/action", request, headers=headers)
@@ -391,6 +399,8 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(sent.call_args.args[1]["exit"], EGRESS_B)
             for value, expected in [
                 (dict(delay=18, attempts=2), dict(delay=18, fallback=True)),
+                (dict(delay=18, attempts=2, primary="timeout"), dict(delay=18, fallback=True, primary="timeout")),
+                (dict(delay=18, attempts=2, primary=SECRET_URL), dict(delay=18, fallback=True)),
                 (dict(delay=None, attempts=2, reason="timeout"), dict(delay=None, fallback=True, reason="timeout")),
                 (dict(delay=None, attempts=SECRET_URL, reason=SECRET_URL), dict(delay=None)),
             ]:
@@ -542,6 +552,15 @@ class ConsoleTests(unittest.TestCase):
             with self.assertRaises(console.RequestError):
                 console.validate_action(action, invalid)
         with patch.object(console, "broker", return_value=catalog):
+            split = console.cli_args("routing").parse_args(["--identity-entry", "f" * 64, "--identity-exit", "c" * 64,
+                                                            "--identity-entry-backup", "d" * 64])
+            _, choices = console.cli_operation("routing", split)
+            console.validate_action(action, choices)
+            self.assertEqual(choices, dict(mode="rules", chain="keep", binding=EGRESS_B, identity="c" * 64,
+                                           identity_entry="f" * 64, identity_entry_backup=["d" * 64]))
+            for invalid in (dict(identity="follow"), dict(identity_entry=SECRET_URL), dict(identity_entry_backup=[SECRET_URL])):
+                with self.assertRaises(console.RequestError):
+                    console.validate_action(action, choices | invalid)
             _, identity = console.cli_operation("routing", console.cli_args("routing").parse_args(["--identity-exit", "follow"]))
             self.assertEqual(identity, dict(mode="rules", chain="keep", binding=EGRESS_B, identity="follow"))
             _, cleared = console.cli_operation("routing", console.cli_args("routing").parse_args(["--exit-backup", "none"]))

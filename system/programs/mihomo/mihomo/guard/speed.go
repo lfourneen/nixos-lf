@@ -24,21 +24,29 @@ import (
 const speedHost = "speed.cloudflare.com"
 
 // The isolated measurement helpers have no DNS socket. Resolve the one
-// built-in service through the managed validator before entering either hop.
-func SpeedPeer(ctx context.Context) (netip.Addr, error) {
+// configured service through the managed validator before entering either hop.
+func ResolveHopPeer(ctx context.Context, web bool) (netip.Addr, error) {
 	p := current.Load()
 	if p == nil || !p.Chain || !p.RequireProtectedTransport {
 		return netip.Addr{}, errors.New("missing chain policy")
 	}
-	ips, err := validatedIPs(ctx, speedHost)
+	host := speedHost
+	if web {
+		if !validDelayURL(p.DelayTestURL, true) {
+			return netip.Addr{}, errors.New("missing HTTPS test site")
+		}
+		u, _ := url.Parse(p.DelayTestURL)
+		host = u.Hostname()
+	}
+	ips, err := validatedIPs(ctx, host)
 	if err != nil || len(ips) == 0 {
-		return netip.Addr{}, errors.New("speed site unavailable")
+		return netip.Addr{}, errors.New("test site unavailable")
 	}
 	peer := ips[0].Unmap()
 	for _, ip := range ips {
 		ip = ip.Unmap()
 		if p.unsafe(ip) || p.blocked(ip) {
-			return netip.Addr{}, errors.New("invalid speed site address")
+			return netip.Addr{}, errors.New("invalid test site address")
 		}
 		if !peer.Is4() && ip.Is4() {
 			peer = ip

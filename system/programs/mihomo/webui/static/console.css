@@ -941,6 +941,11 @@ html[lang="en"] .route-switch code { display: none; }
 .route-editor input[type="search"] { margin-bottom: .45rem; }
 .route-editor select { max-width: 100%; }
 .chain-grid > div { min-width: 0; }
+.chain-grid:has(#chain-identity_entry-picker:not([hidden])) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 620px) {
+  .chain-grid:has(#chain-identity_entry-picker:not([hidden])) { grid-template-columns: 1fr; }
+  #chain-browser .route-switch { flex-wrap: wrap; }
+}
 @supports (grid-template-rows: subgrid) {
   .chain-grid { column-gap: 1rem; row-gap: 0; }
   .chain-grid > div { display: grid; grid-row: span 8; grid-template-rows: subgrid; align-items: start; margin-top: .65rem; }

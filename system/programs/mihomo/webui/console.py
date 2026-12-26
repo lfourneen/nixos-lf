@@ -28,7 +28,7 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 
 BROKER = "/run/mihomo-control/control.sock"
@@ -380,7 +380,7 @@ def node_action(settings, action, args):
     return {"delay": delay_ms(value.get("delay"))}
 
 
-CHAIN_ROLES = ("entry", "exit", "identity")
+CHAIN_ROLES = ("entry", "exit", "identity", "identity_entry")
 BACKUP_FIELDS = {role + "_backup" for role in CHAIN_ROLES}
 
 
@@ -398,8 +398,9 @@ def public_location(value):
 
 def public_chain(value):
     if (isinstance(value, dict) and valid_digest(value.get("entry")) and valid_digest(value.get("exit"))
-            and (value.get("identity") is None or valid_digest(value["identity"]))):
-        result = {key: value.get(key) for key in CHAIN_ROLES}
+            and (value.get("identity") is None or valid_digest(value["identity"]))
+            and ("identity_entry" not in value or value.get("identity") and valid_digest(value["identity_entry"]))):
+        result = {key: value.get(key) for key in CHAIN_ROLES if key != "identity_entry" or key in value}
         for field, validate in (("anchors", valid_digest), ("backups", backup_ids)):
             choices = value.get(field)
             if isinstance(choices, dict):
@@ -423,13 +424,16 @@ def public_status(settings):
         "dns_mode", "dns_validation", "source_recovery_cache",
     )
     public = {}
+    target = urlsplit(settings.get("delay_url", ""))
+    if target.scheme == "https" and target.hostname:
+        public["delay_target"] = target.hostname
     if state.get("isolation_backend") == "microvm":
         public["isolation_backend"] = state["isolation_backend"]
     if public_chain(state.get("chain")):
         public["chain"] = public_chain(state["chain"])
         public["identity_ready"] = state.get("identity_ready") is True
         comparison = state.get("chain_recovery")
-        if (isinstance(comparison, dict) and comparison.get("role") in (None, "entry", "exit", "identity")
+        if (isinstance(comparison, dict) and comparison.get("role") in (None, *CHAIN_ROLES)
                 and comparison.get("result") in ("ready", "unobserved", "unavailable", "different",
                                                  "no-candidate", "unknown-city", "matched", "responsive")):
             public["chain_recovery"] = {key: comparison.get(key) for key in ("role", "result")}
@@ -534,7 +538,9 @@ def path_delay_result(value):
     result = {"delay": delay_ms(value.get("delay"))}
     if value.get("attempts") == 2:
         result["fallback"] = True
-    if not result["delay"] and value.get("reason") in ("timeout", "transport", "tls-certificate", "policy", "failed"):
+        if value.get("primary") in ("timeout", "transport", "tls-certificate"):
+            result["primary"] = value["primary"]
+    if not result["delay"] and value.get("reason") in ("timeout", "transport", "tls-certificate", "policy", "failed", "dns", "dial", "http-status"):
         result["reason"] = value["reason"]
     return result
 
@@ -594,6 +600,7 @@ def validate_action(action, args):
             "egress": valid_digest, "binding": valid_digest,
             "chain": lambda value: value in ("on", "off", "keep"), "entry": valid_digest, "exit": valid_digest,
             "identity": lambda value: value == "follow" or valid_digest(value),
+            "identity_entry": lambda value: value == "follow" or valid_digest(value),
             **dict.fromkeys(BACKUP_FIELDS, backup_ids)}
     elif action == "proxy.recover":
         required, optional = {"cached": lambda value: type(value) is bool}, {}
@@ -610,7 +617,7 @@ def validate_action(action, args):
     elif action == "speed.measure":
         if "entry" in args:
             required = {"generation": valid_digest, "binding": valid_digest, "entry": valid_digest,
-                        "sample": lambda s: s == "batch", "direction": lambda d: d in ("download", "upload", "delay")}
+                        "sample": lambda s: s == "batch", "direction": lambda d: d in ("download", "upload", "delay", "web-delay")}
             optional = {"exit": valid_digest}
         else:
             required = {"generation": valid_digest, "sample": lambda s: s in ("single", "batch"),
@@ -630,7 +637,8 @@ def validate_action(action, args):
     if action == "proxy.routing" and "chain" in args:
         if ("binding" not in args or ("entry" in args) != (args["chain"] == "on")
                 or ("exit" in args) != (args["chain"] == "on")
-                or ({"identity"} | BACKUP_FIELDS) & args.keys() and args["chain"] == "off"
+                or args.get("identity") == "follow" and args.get("identity_entry") not in (None, "follow")
+                or ({"identity", "identity_entry"} | BACKUP_FIELDS) & args.keys() and args["chain"] == "off"
                 or "egress" in args and (args["chain"] != "off" or args["mode"] != "proxy-only")):
             raise RequestError("invalid-request")
     elif action == "proxy.routing" and (set(CHAIN_ROLES) & args.keys() or BACKUP_FIELDS & args.keys()
@@ -684,7 +692,7 @@ def sanitized_result(action, value):
                 result["observed"] = {role: public_location(city) for role, city in value["observed"].items()
                                       if role in CHAIN_ROLES}
             result["geolocation"] = "IP Geolocation by DB-IP (https://db-ip.com)"
-            for field in ("single_egress", "identity_preference"):
+            for field in ("single_egress", "identity_preference", "identity_entry_preference"):
                 if valid_digest(value.get(field)):
                     result[field] = value[field]
         return result
@@ -940,6 +948,7 @@ class Handler(BaseHTTPRequestHandler):
         if (not (recovery or status.get("mode") == "proxy" and status.get("ready") is True)
                 or mode not in ("proxy-only", "rules")
                 or ("entry" not in args and (status.get("chain") or ("id" in args) != (mode == "proxy-only")))
+                or recovery and args["direction"] == "web-delay"
                 or status.get("speed_binding") != args["generation"]):
             raise RequestError("controller-denied", 409)
         if "name" in args and not speed_leaf(node_catalog(settings).get(args["name"])):
@@ -951,7 +960,7 @@ class Handler(BaseHTTPRequestHandler):
             value = broker("speed.measure", {**args, "ticket": ticket}, self.server.session, active=active)
             if not active() or speed_binding(settings) != args["generation"]:
                 raise RequestError("speed-cancelled", 409)
-            if args["direction"] == "delay":
+            if args["direction"] in ("delay", "web-delay"):
                 if "more" in args:
                     rows = value.get("results")
                     if not isinstance(rows, list) or len(rows) != 1 + len(args["more"]):
@@ -1636,8 +1645,10 @@ def cli_args(name):
                             help="list, on ENTRY_ID EXIT_ID, or off. Return to single-hop routing with "
                                  "rules --chain off or proxy-only [EGRESS_ID] --chain off")
         parser.add_argument("--identity-exit", metavar="ID|follow")
+        parser.add_argument("--identity-entry", metavar="ID|follow",
+                            help="Use a dedicated entry for an independent identity exit, or share the system entry")
         for role in CHAIN_ROLES:
-            parser.add_argument("--" + role + "-backup", action="append", metavar="ID|none",
+            parser.add_argument("--" + role.replace("_", "-") + "-backup", action="append", metavar="ID|none",
                                 help="Repeat to set ordered reserves after automatic candidates, or none to clear")
     elif name == "recover":
         parser.add_argument("--cached", action="store_true")
@@ -1681,15 +1692,15 @@ def cli_operation(name, parsed):
         return "nodes.use", {"group": parsed.group, "name": parsed.name}
     if name == "routing":
         backups = {key: getattr(parsed, key) for key in BACKUP_FIELDS if getattr(parsed, key)}
-        if parsed.chain == ["list"] and not (parsed.mode or parsed.identity_exit or backups):
+        if parsed.chain == ["list"] and not (parsed.mode or parsed.identity_exit or parsed.identity_entry or backups):
             return "chain.list", {}
-        if not (parsed.mode or parsed.chain or parsed.identity_exit or backups):
+        if not (parsed.mode or parsed.chain or parsed.identity_exit or parsed.identity_entry or backups):
             raise RequestError("invalid-request")
         args = {"mode": parsed.mode} | ({"egress": parsed.egress} if parsed.egress else {})
-        if parsed.chain or parsed.identity_exit or backups or (parsed.mode == "proxy-only" and not parsed.egress):
+        if parsed.chain or parsed.identity_exit or parsed.identity_entry or backups or (parsed.mode == "proxy-only" and not parsed.egress):
             action, *pair = parsed.chain or ["keep"]
             if (action not in ("on", "off", "keep") or len(pair) != (2 if action == "on" else 0)
-                    or action == "off" and (parsed.identity_exit or backups)):
+                    or action == "off" and (parsed.identity_exit or parsed.identity_entry or backups)):
                 raise RequestError("invalid-request")
             catalog = sanitized_result("chain.list", broker("chain.list", {}))
             args.update(mode=parsed.mode or catalog["mode"], binding=catalog["binding"], chain=action)
@@ -1698,6 +1709,8 @@ def cli_operation(name, parsed):
                 args.update(entry=pair[0], exit=pair[1])
             if parsed.identity_exit:
                 args.update(identity=parsed.identity_exit)
+            if parsed.identity_entry:
+                args.update(identity_entry=parsed.identity_entry)
             if action == "off":
                 fixed = args.get("egress", catalog.get("single_egress"))
                 if args["mode"] == "proxy-only" and not fixed:

@@ -127,6 +127,49 @@ class ApplicationHealthTests(unittest.TestCase):
                 self.assertEqual(args[args.index('--reuid') + 1], '1000')
                 self.assertEqual(report.exists(), selected == 'same')
 
+    def test_chain_alert_samples_current_route_once_without_selector_recovery(self):
+        settings = dict(max_age=120, verification_max_age=420, ip='ip', recovery_tool='health.py')
+        binding = dict(boot_id='boot', snapshot='f' * 64, routing_epoch=7, routing_policy_digest='abc')
+        ready = dict(ready=True, chain=dict(entry='one', exit='two'), routing_requested='rules',
+                     routing_applied='rules', routing_phase='ready', last_proxy_health=dict(ok=True, entry_stamp='vm'))
+        now = time.time()
+        alert = dict(boot_id='boot', digest=binding['snapshot'], routing_epoch=7, routing_policy_digest='abc',
+                     chain=ready['chain'], entry_stamp='vm', at=now - 1, ok=False, failure_stage='tun-request-timeout')
+        passed = {'system-dns': 'passed', 'rules-https': 'passed'}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(state, 'readiness', return_value=ready), \
+                patch.object(state, 'application_probe_binding', return_value=binding), \
+                patch.object(app_health, 'has_uplink', return_value=True), \
+                patch.object(app_health, 'selections', return_value='same'), \
+                patch.object(app_health, 'repair') as repair, \
+                patch.object(app_health, 'desktop_sample', return_value=passed) as sample, \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            root = Path(directory)
+            failure = root / 'proxy-mode/health-failure.json'
+            report = root / 'proxy-application-health/status.json'
+            failure.parent.mkdir()
+            report.parent.mkdir()
+            previous = dict(binding=binding, selections='same', checks=passed, at=now - 120,
+                            monotonic_seconds=time.clock_gettime(time.CLOCK_BOOTTIME) - 120)
+            report.write_text(json.dumps(previous))
+            def tick(**changes):
+                failure.write_text(json.dumps(alert | changes))
+                app_health.run(settings, 'settings', state, root)
+
+            for change in (dict(boot_id='old'), dict(routing_epoch=6), dict(routing_policy_digest='old'),
+                           dict(chain={}), dict(entry_stamp='old'), dict(digest='old'), dict(ok=True),
+                           dict(failure_stage='unknown'), dict(at=now - 31), dict(at=now + 100)):
+                tick(**change)
+            sample.assert_not_called()
+            tick()
+            self.assertIn('epoch=7 after=tun-request-timeout', log.getvalue())
+            tick(at=time.time())  # Rate limit a second alert.
+            previous['at'] = state.read(report)['at']
+            report.write_text(json.dumps(previous))
+            tick()  # An older alert cannot be replayed after the cooldown.
+            sample.assert_called_once()
+            repair.assert_not_called()
+
     def test_automatic_application_recovery_rechecks_healthy_paths_and_respects_manual_reselection(self):
         settings = dict(max_age=120, verification_max_age=420, ip='ip', group_socket='controller',
                         strict_url='https://strict.example/', recovery_tool='health.py')
@@ -1110,6 +1153,44 @@ class HealthTests(unittest.TestCase):
         self.assertTrue(any("--resolve" in argv for argv in commands))
         self.assertEqual(health.failure_stage(caught.exception.detail), 'tun-request-response')
         self.assertNotIn('198.18.', caught.exception.detail)
+
+    def test_slow_second_transparent_target_still_requires_the_route_and_full_deadline(self):
+        for chain, delay, budget, proof, expected in (
+                (True, 3.2, 18, True, True), (False, 3.2, 18, True, False),
+                (True, 3.2, 8, True, False), (True, 3.2, 18, False, False),
+                (True, 30, 18, True, False)):
+            with self.subTest(chain=chain, delay=delay, budget=budget, proof=proof):
+                now, limits = [0.], []
+                names = ['one.test', 'two.test']
+                probe = health.Probe(dict(budget_seconds=budget, request_timeout_seconds=5, require_tun=True,
+                    dig='dig', curl='curl', tun_probe_name=names[0], tun_probe_names=names), clock=lambda: now[0])
+                probe.routing = dict(chain={'entry': 'active'} if chain else None)
+                probe.fake_ips = dict(zip(names, ['198.18.0.2', '198.18.0.3']))
+                probe.command = lambda argv, maximum: argv[4][1:]
+                def request(argv, maximum, name, port):
+                    limit = float(argv[argv.index('--max-time') + 1])
+                    limits.append(limit)
+                    now[0] += min(limit, delay)
+                    if delay > limit:
+                        probe.last_error = 'timeout'
+                        return '', []
+                    return '204 12345 127.0.0.1', []
+                probe.request = request
+                with patch.object(probe, 'prove_route') as verify:
+                    if not proof:
+                        verify.side_effect = health.ProbeFailure('route', 'missing route')
+                    if expected:
+                        probe.tun_test()
+                    else:
+                        with self.assertRaises(health.ProbeFailure):
+                            probe.tun_test()
+                    self.assertEqual(verify.call_count, int(delay <= limits[-1]))
+                self.assertEqual(probe.diagnostics['tun_ok'], expected)
+                self.assertEqual(limits, [2.5, 5 if chain and budget == 18 else 2.5])
+                self.assertLess(now[0], budget)
+                self.assertEqual(probe.tun_attempts[0]['result'], 'timeout')
+                self.assertEqual(probe.tun_attempts[0]['ms'], 2500)
+                self.assertNotIn('.test', str(probe.tun_attempts))
 
     def test_transparent_probe_reports_only_failure_categories(self):
         probe = health.Probe(dict(budget_seconds=12, dig='dig', curl='curl'))

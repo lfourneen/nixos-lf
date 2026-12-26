@@ -463,6 +463,7 @@ class Probe:
         self.routing = {}
         self.core_mode = 'unknown'
         self.tun_name = None
+        self.tun_attempts = []
         self.sessions = {}
         self.session_ms = {}
         self.remote_auth_rejected = False
@@ -808,15 +809,30 @@ class Probe:
         # scanned range reuses ports across different fake-IP candidates; their
         # redirects share one endpoint and conntrack can then rewrite a port.
         log_start = self.route_log.mark(log_path, name, port)
+        # Keep the first attempt short. A second endpoint on a two-hop
+        # route may need the normal HTTP budget. Reserve time for proof and
+        # keep the round deadline and lease expiry independent of this retry.
+        limit = 2.5
+        if (not diagnostic and self.routing.get('chain') and self.tun_attempts
+                and self.tun_attempts[-1]['result'] == 'timeout'):
+            limit = max(limit, min(5, self.settings['request_timeout_seconds'], self.deadline - self.clock() - 3))
         output, records = self.timed('tun_http', lambda: self.request([self.settings["curl"], "--noproxy", "*", "--head", "-sS",
-                               "-o", "/dev/null", "--max-time", "2.5", "--max-filesize", "1048576",
+                               "-o", "/dev/null", "--max-time", str(limit), "--max-filesize", "1048576",
                                "--resolve", f"{name}:{port}:{fake_ip}",
-                               "-w", "%{http_code} %{local_port} %{local_ip}", url], 2.7, name, port))
+                               "-w", "%{http_code} %{local_port} %{local_ip}", url], limit + .2, name, port))
+        if not diagnostic:
+            names = self.settings.get('tun_probe_names', [])
+            self.tun_attempts.append(dict(target=names.index(name) + 1 if name in names else 1,
+                                          ms=self.timings['tun_http'], result='response'))
         fields = output.split()
         if len(fields) != 3 or fields[0] not in {"200", "204", "301", "302", "307", "308"} \
                 or not fields[1].isdigit():
             cause = getattr(self, 'last_error', '') or 'response'
+            if not diagnostic:
+                self.tun_attempts[-1]['result'] = cause
             raise ProbeFailure('obs', f'fake-IP TCP probe failed: {cause}')
+        if not diagnostic:
+            self.tun_attempts[-1]['result'] = 'ok'
         self.timed('domestic_route' if diagnostic else 'tun_route',
                    lambda: self.prove_route(log_path, name, fields[1], fields[2], records,
                           'domestic' if diagnostic else 'TUN',
@@ -1824,6 +1840,11 @@ def main():
             snapshot = probe.snapshot[:12] if probe.snapshot else 'unknown'
             print(f'proxy health warning: {classification} · {stages} · snapshot {snapshot}', file=sys.stderr)
         record = {key: result[key] for key in ('ok', 'reason', 'duration_ms', 'layers')}
+        if probe.tun_attempts:
+            record['tun_attempts'] = probe.tun_attempts
+            if len(probe.tun_attempts) > 1 or not result['ok']:
+                attempts = ','.join(f"{a['target']}={a['result']}/{a['ms']}ms" for a in probe.tun_attempts)
+                print(f"transparent HTTP attempts {attempts} proof={probe.diagnostics['tun_ok']}", file=sys.stderr)
         record.update(probe.diagnostics, route_sources=probe.route_sources)
         record.update(probe.routing, core_mode=probe.core_mode)
         record['failure_stage'] = result.get('failure_stage', 'unknown')

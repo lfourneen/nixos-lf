@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"strconv"
 	"time"
 
 	C "github.com/metacubex/mihomo/constant"
@@ -67,6 +69,7 @@ func traceFailure(ctx context.Context, err error) string {
 type HopSession struct {
 	Delay    int64  `json:"delay,omitempty"`
 	Attempts int    `json:"attempts"`
+	Primary  string `json:"primary,omitempty"`
 	Reason   string `json:"reason,omitempty"`
 }
 
@@ -94,8 +97,60 @@ func MeasureHopSession(ctx context.Context, leaf C.Proxy, resolvers []string, ti
 			break
 		}
 		result.Reason = traceFailure(attempt, err)
+		if result.Attempts == 1 {
+			result.Primary = result.Reason
+		}
 		cancel()
 	}
+	return result
+}
+
+// The comparison is an independent HTTPS HEAD, never a substitute for
+// a resolver session or a health proof. Only the host can supply the pinned IP.
+func MeasureHopWeb(ctx context.Context, leaf C.Proxy, peer netip.Addr) HopSession {
+	p := current.Load()
+	result := HopSession{Attempts: 1, Reason: "policy"}
+	if p == nil || !p.Chain || !p.RequireProtectedTransport || !validDelayURL(p.DelayTestURL, true) ||
+		!peer.IsValid() || p.unsafe(peer) || p.blocked(peer) {
+		return result
+	}
+	u, _ := url.Parse(p.DelayTestURL)
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	number, _ := strconv.ParseUint(port, 10, 16)
+	transport := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16384,
+		DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+			if addr != net.JoinHostPort(u.Hostname(), port) || ctx.Err() != nil {
+				return nil, errTraceDial
+			}
+			conn, err := leaf.DialContext(ctx, &C.Metadata{
+				NetWork: C.TCP, Type: C.INNER, DstIP: peer, DstPort: uint16(number), LFRuleDNS: true, LFDelay: true,
+			})
+			if err != nil {
+				return nil, errors.Join(errTraceDial, err)
+			}
+			return conn, nil
+		}}
+	defer transport.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, p.DelayTestURL, nil)
+	if err != nil {
+		return result
+	}
+	start := time.Now()
+	response, err := transport.RoundTrip(req)
+	if err != nil {
+		result.Reason = traceFailure(ctx, err)
+		return result
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		result.Reason = "http-status"
+		return result
+	}
+	result.Delay = (time.Since(start) + time.Millisecond - 1).Milliseconds()
+	result.Reason = ""
 	return result
 }
 

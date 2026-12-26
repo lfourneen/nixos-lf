@@ -280,6 +280,7 @@ pkgs.testers.runNixOSTest {
         stateTool = ../../../system/config/network/proxy/state.py;
       } // lib.optionalAttrs (egressBrowser != null || chain) {
         speedCommand = config.my.proxy.routingCommand;
+        network = config.my.proxy.coreNetworkSettings;
         arm = config.my.proxy.modeScript;
         authorization = ../../../system/config/network/proxy/authorization.py;
       } // lib.optionalAttrs (egressBrowser != null) {

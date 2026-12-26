@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location('authorization', sys.argv.pop(1))
@@ -298,6 +299,33 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(lease['isolation_backend'], 'microvm')
         self.assertEqual(lease['routing_epoch'], 4)
         self.assertEqual(lease['routing_policy_digest'], 'a' * 64)
+
+    def test_guest_success_cannot_replace_host_proofs_or_rebind_an_entry(self):
+        binding = dict(isolation_backend='microvm', routing_requested='rules', routing_applied='rules',
+                       routing_phase='ready', routing_epoch=4, routing_policy_digest='a' * 64)
+        chain = dict(entry='1' * 64, exit='2' * 64, identity='3' * 64, identity_entry='4' * 64)
+        (self.state / 'authorized-config').write_text('digest')
+        self.write('state.json', dict(mode='proxy', policy_version=8, chain=chain, authorization_lease_seconds=60, **binding))
+        self.write('routing.json', dict(boot_id='boot', chain=chain, chain_snapshot='digest', **binding))
+        claim = dict(self.proof, **binding, chain=chain, entry_stamp='entry/22', core_stamp='42')
+        observations = ('data_plane_ok', 'route_ok', 'dns_ok', 'tun_ok', 'config_ok', 'listener_ok')
+        proof = dict(claim, scope={'requests': ['mixed-tcp', 'fake-ip-tcp']}, **dict.fromkeys(observations, True))
+        with patch.object(authorization, 'entry_stamp', return_value='entry/22'):
+            for failed in [claim, dict(proof, entry_stamp='entry/21'), dict(proof, chain=dict(chain, identity_entry=chain['entry'])),
+                           dict(proof, scope={'requests': ['mixed-tcp']}), *(proof | {field: False} for field in observations)]:
+                self.write('health.json', failed)
+                with self.assertRaises(ValueError):
+                    self.grant()
+            self.assertFalse(self.transactions)
+            self.write('health.json', proof)
+            self.grant()
+            self.assertEqual(len(self.transactions), 1)
+            lease = json.loads((self.state / 'authorization.json').read_text())
+            self.assertEqual(lease['chain'], chain)
+            self.assertTrue(authorization.lease_active(self.root, now=110, core_stamp='42'))
+            self.assertFalse(authorization.lease_active(self.root, now=110, core_stamp='41'))
+            self.assertFalse(authorization.lease_active(self.root, now=160, core_stamp='42'))
+            self.assertIn('ipv4 timeout 50000ms, ipv6 timeout 50000ms', self.transactions[0])
 
     def test_wireguard_lease_needs_both_echo_paths(self):
         proof = dict(ok=True, scope={'requests': ['mixed-tcp', 'fake-ip-tcp', 'real-address-dns',

@@ -1379,7 +1379,9 @@ let
                   .routing_requested == $mode and .chain != null and
                   ($request.action == "on" or $request.action == "keep") and
                   ($request.identity == null or
-                    (($request.identity == "follow") == (.chain.identity == null)))
+                    (($request.identity == "follow") == (.chain.identity == null))) and
+                  ($request.identity_entry == null or
+                    (($request.identity_entry == "follow") == (.chain.identity_entry == null)))
                 ' /run/proxy-mode/routing.json >/dev/null || exit 78
               fi
               ;;

@@ -451,18 +451,19 @@ def routing_view(root=Path('/run'), policy=None, boot_id=None):
         def valid_choices(key, multiple):
             choices = chain.get(key, {})
             return isinstance(choices, dict) and all(
-                role in ('entry', 'exit', 'identity') and chain.get(role)
+                role in ('entry', 'exit', 'identity', 'identity_entry') and chain.get(role)
                 and (not multiple or isinstance(ids, list) and ids)
                 and all(isinstance(item, str) and re.fullmatch('[0-9a-f]{64}', item)
                         for item in (ids if multiple else [ids]))
                 for role, ids in choices.items())
-        if (not isinstance(origins, dict) or set(origins) - {'entry', 'exit', 'identity'}
+        if (not isinstance(origins, dict) or set(origins) - {'entry', 'exit', 'identity', 'identity_entry'}
                 or not valid_choices('backups', True) or not valid_choices('anchors', False)
                 or any(not isinstance(item, dict) or set(item) != {'source_id', 'revision', 'accepted'}
                        or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', str(item['source_id']))
                        or not all(re.fullmatch('[0-9a-f]{64}', str(item[key])) for key in ('revision', 'accepted'))
                        for item in origins.values())
-                or set(chain) - {'origins', 'backups', 'anchors'} != {'entry', 'exit', 'identity', 'accepted', 'source',
+                or 'identity_entry' in chain and not chain.get('identity')
+                or set(chain) - {'origins', 'backups', 'anchors', 'identity_entry'} != {'entry', 'exit', 'identity', 'accepted', 'source',
                                                         'entry_digest', 'exit_digest', 'boundary'}
                 or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', str(chain.get('source')))
                 or any(not re.fullmatch('[0-9a-f]{64}', str(v)) for k, v in chain.items()
@@ -737,12 +738,12 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
         routing['identity_until'] = identity_until if routing['identity_ready'] else None
         watch = read(directory / 'chain-watch.json')
         if (watch.get('routing_epoch') == routing['routing_epoch']
-                and watch.get('role') in (None, 'entry', 'exit', 'identity')
+                and watch.get('role') in (None, 'entry', 'exit', 'identity', 'identity_entry')
                 and watch.get('result') in ('ready', 'unobserved', 'unavailable', 'responsive',
                                             'no-candidate', 'unknown-city', 'different', 'matched')):
             routing['chain_recovery'] = dict(result=watch['result'], role=watch.get('role'))
         checks = read(directory / 'chain-checks.json')
-        roles = ('entry', 'exit', 'identity')
+        roles = ('entry', 'exit', 'identity', 'identity_entry')
         issues = ('ok', 'ipv4', 'ipv6', 'ipv4-timeout', 'ipv6-timeout', 'dns', 'unreachable',
                   'incomplete', 'upstream', 'entry-service', 'core-service')
         if (checks.get('routing_epoch') == routing['routing_epoch'] and type(checks.get('at')) is int

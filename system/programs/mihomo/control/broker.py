@@ -249,12 +249,13 @@ def run_control(settings, *args, environment=None, output=False, route_approval=
 
 
 def chain_request(settings, request, approve):
-    backups = {'entry_backup', 'exit_backup', 'identity_backup'}
-    request_fields(request, ('mode', 'chain', 'binding'), ('entry', 'exit', 'identity', 'egress', *backups))
+    backups = {'entry_backup', 'exit_backup', 'identity_backup', 'identity_entry_backup'}
+    request_fields(request, ('mode', 'chain', 'binding'), ('entry', 'exit', 'identity', 'identity_entry', 'egress', *backups))
     mode, action = request['mode'], request['chain']
     if (mode not in ('rules', 'proxy-only') or action not in ('on', 'off', 'keep')
             or ('entry' in request) != (action == 'on') or ('exit' in request) != (action == 'on')
-            or 'identity' in request and action == 'off'
+            or {'identity', 'identity_entry'} & request.keys() and action == 'off'
+            or request.get('identity') == 'follow' and request.get('identity_entry') not in (None, 'follow')
             or 'egress' in request and (action != 'off' or mode != 'proxy-only')):
         raise Refused('invalid-request')
     value = dict(action=action, binding=identifier(request, 'binding', DIGEST))
@@ -265,9 +266,9 @@ def chain_request(settings, request, approve):
                 or len(set(choices)) != len(choices)):
             raise Refused('invalid-request')
         value[key] = choices
-    for key in ('entry', 'exit', 'identity'):
+    for key in ('entry', 'exit', 'identity', 'identity_entry'):
         if key in request:
-            value[key] = ('follow' if key == 'identity' and request[key] == 'follow'
+            value[key] = ('follow' if key in ('identity', 'identity_entry') and request[key] == 'follow'
                           else identifier(request, key, DIGEST))
     egress = identifier(request, 'egress', DIGEST, required=False)
     env = {**os.environ, 'LF_CHAIN_REQUEST': json.dumps(value)}
@@ -536,6 +537,7 @@ def speed_request(settings, peer, pid, uid, session, request):
                 or not all(isinstance(i, str) and DIGEST.fullmatch(i) for i in extra)):
             raise Refused('invalid-request')
     if (request['direction'] not in ('upload', 'download') and not ((path or fixed) and request['direction'] == 'delay')
+            and not (path and request['direction'] == 'web-delay')
             or request['sample'] not in ('single', 'batch')):
         raise Refused('invalid-request')
     props = session_properties(settings, session)

@@ -654,6 +654,30 @@ def check():
 
 
 
+def guest_report():
+    # Run in the test host's core namespace with both real data TAPs.
+    # Only the untrusted observer response is replaced with a socket pair.
+    from unittest.mock import patch
+    settings = json.loads(Path('/etc/netsec-egress.json').read_text())
+    topology = json.loads(Path(settings['network']).read_text())
+    network = runpy.run_path(topology['microvmNetworkModule'])
+    def receive(request):
+        client, sender = socket.socketpair()
+        with client, sender, patch.object(socket, 'create_connection', return_value=client):
+            sender.sendall(json.dumps(dict(ok=True, ready=True, proof_id='guest', until=10**12,
+                                           route_ok=True, tun_ok=True, authorization_epoch='guest')).encode())
+            sender.shutdown(socket.SHUT_WR)
+            return network['observe'](request, 'tun', time.monotonic() + 4)
+    assert receive(topology) == {}
+    try:
+        # Both peers exist, but the entry peer cannot attest the exit data TAP.
+        receive(dict(topology, peer='lf-entry'))
+    except network['Mismatch']:
+        pass
+    else:
+        raise AssertionError('guest success masked a mismatched host data link')
+
+
 def check_chain():
     assert status()['isolation_backend'] == 'microvm'
     def group(unit):
@@ -684,7 +708,7 @@ def check_chain():
     cli = ['setpriv', '--reuid=1000', '--regid=users', '--clear-groups', 'mihomo-routing']
     def catalog():
         return json.loads(run(*cli, '--chain', 'list').stdout)
-    def preview(first, last=None, *, expected=None, reject=None, attempts=1, more=None, fixed=False):
+    def preview(first, last=None, *, expected=None, reject=None, attempts=1, more=None, fixed=False, web=False):
         # Use the root-only worker socket. The web session and generation
         # ticket are checked separately in the desktop tests.
         tools = json.loads(Path('/etc/netsec-egress.json').read_text())
@@ -719,6 +743,14 @@ def check_chain():
             return
         assert result.get('delay') and 0 < result['delay'] <= 4500, (expected, result)
         assert result['attempts'] == attempts and result['reason'] == 'ok', result
+        if attempts == 2:
+            assert result['primary'] in ('transport', 'timeout'), result
+        if web:
+            result = test('web-delay')
+            assert result.get('delay') and result['reason'] == 'ok', result
+            assert DELAY_PEERS.read_text().splitlines()[-1] == EXITS[expected][0]
+        elif last and status()['mode'] == 'blocked':
+            assert test('web-delay').get('error') == 'controller-denied'
         if expected:
             previous = SPEED_PEERS.read_text().splitlines() if SPEED_PEERS.exists() else []
             for direction, size in (('download', 1 << 20), ('upload', 1 << 19)):
@@ -855,7 +887,18 @@ chain peer { type filter hook input priority -10; policy accept;
     run(*outside, 'delete', 'table', 'inet', 'rules_outage')
     wait(lambda: status()['ready'])
     assert target() == EXITS[1][0]
-    assert api('PUT', '/proxies/lf-dns', {'name': 'Fixture'})[0] == 204
+    # No fixed single hop has been chosen yet. Leaving the chain for
+    # Proxy-only must require a selection and leave the live route intact.
+    change('proxy-only', **pair)
+    assert run('proxy-control', 'routing', 'proxy-only', required=False,
+               env=dict(os.environ, LF_CHAIN_REQUEST=json.dumps({'action': 'off'}))).returncode == 65
+    assert status()['ready'] and status()['chain']['exit'] == second
+    # Rules can independently select an exit as its DNS node during the
+    # concurrent previews. Pin the single hop before starting packet counts.
+    run(*cli, 'proxy-only', entry, '--chain', 'off')
+    wait(lambda: status()['ready'] and status()['routing_applied'] == 'proxy-only' and not status().get('chain'))
+    assert target() == EXITS[1][0]
+    baseline = status()['routing_epoch']
     run(*outside, '-f', '-', input="""table inet chain_observe {
 chain peer { type filter hook input priority -10; policy accept;
  iifname "peer0" ip daddr 1.1.1.1 tcp dport 18080 counter
@@ -912,8 +955,8 @@ chain peer { type filter hook input priority -10; policy accept;
     assert run('proxy-control', 'desktop-egress', entry, required=False).returncode == 65
     assert run('proxy-control', 'desktop-fixed', entry, required=False).returncode == 65
     preview(second, entry, reject='overlapping-chain-endpoints')
-    preview(entry, expected=1)
-    preview(entry, third, expected=3)
+    preview(entry, expected=1, web=True)
+    preview(entry, third, expected=3, web=True)
     assert target() == EXITS[2][0]
     assert target('http://[2001:db8:ffff::10]:18090/') == EXITS[2][1]
     for family, address in enumerate(TARGETS):
@@ -927,6 +970,11 @@ chain peer { type filter hook input priority -10; policy accept;
                         ('mihomo-core', '/run/mihomo-core/snapshots')):
         assert run('setpriv', '--reuid=' + uid, '--regid=' + uid, '--clear-groups',
                    'test', '-r', denied, required=False).returncode != 0
+    for uid in ('mihomo-entry', 'mihomo-core'):
+        for path in ('/run/proxy-mode', '/run/proxy-mode/status', '/run/proxy-mode/chain-watch.json'):
+            assert Path(path).exists()
+            assert run('setpriv', '--reuid=' + uid, '--regid=' + uid, '--clear-groups',
+                       'test', '-w', path, required=False).returncode != 0
     assert not Path('/run/mihomo-core/effective/source-data.json').exists()
     entry_pid = run('systemctl', 'show', 'mihomo-entry', '-p', 'MainPID', '--value').stdout.strip()
     assert 'CapEff:\t0000000000000000' in Path(f'/proc/{entry_pid}/status').read_text()
@@ -1009,6 +1057,64 @@ with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as sock:
     wait(lambda: watch('ready'))
     places = catalog()['observed']
     assert places['entry']['region'] == 'Tokyo' and places['exit']['city'] == 'Osaka', places
+    # Split the two listeners across four distinct leaves, including DNS.
+    dedicated = items['BackupEntry']
+    preflight('rules', dict(action='keep', identity_entry=dedicated), 78)
+    run(*cli, '--identity-entry', dedicated, '--entry-backup', 'none')
+    wait(lambda: status()['ready'] and status()['chain'].get('identity_entry') == dedicated)
+    wait(lambda: watch('ready'))
+    preflight('rules', dict(action='keep', identity_entry='follow'), 78)
+    hops = Path('/run/chain-hops')
+    offset = hops.stat().st_size
+    wait(lambda: identity() == EXITS[3][0])
+    assert target() == EXITS[2][0]
+    fresh = hops.read_text()[offset:]
+    assert '4 1.1.1.1 18082' in fresh and '1 1.1.1.1 18081' in fresh, fresh
+    assert '1 1.1.1.1 18082' not in fresh and '4 1.1.1.1 18081' not in fresh, fresh
+    preview(dedicated, third, expected=3, web=True)
+    run(*outside, '-f', '-', input="""table inet single_entry_loss {
+chain peer { type filter hook input priority -10; policy accept;
+ iifname "peer0" ip daddr 1.1.1.1 tcp dport 18083 reject with tcp reset
+}
+}
+""")
+    wait(lambda: status().get('identity_ready') is False)
+    assert identity() is None
+    assert status()['ready'] and target() == EXITS[2][0]
+    # The only unreserved candidate has the wrong observed city. It
+    # must be tested through a temporary entry slot and then discarded.
+    wait(lambda: watch('different', 'identity_entry'))
+    assert status()['chain_checks']['checks'] == dict(
+        entry='ok', exit='ok', identity_entry='unreachable', identity='upstream')
+    assert status()['chain']['identity_entry'] == dedicated and identity() is None
+    assert target() == EXITS[2][0]
+    run(*outside, 'delete', 'table', 'inet', 'single_entry_loss')
+    wait(lambda: identity() == EXITS[3][0])
+    print('Independent identity path and isolation passed', flush=True)
+    # A successful guest claim cannot grant access or prolong the kernel
+    # lease without a fresh host proof, including on the identity inlet.
+    grant = Path('/run/proxy-mode/authorization.json')
+    run('systemctl', 'freeze', 'proxy-mode.service')
+    try:
+        lease = json.loads(grant.read_text())
+        run('ip', 'netns', 'exec', 'lf-mihomo-core', sys.executable, __file__, 'guest-report')
+        wait(lambda: time.clock_gettime(time.CLOCK_BOOTTIME) > lease['until'] + 1, 40)
+        assert json.loads(grant.read_text()) == lease
+        assert 'elements' not in run('nft', 'list', 'set', 'inet', 'lf_filter', 'b_authorization').stdout
+        assert run(*desktop, 'curl', '--noproxy', '', '-x', 'http://127.0.0.1:33332', '-fsS',
+                   '--max-time', '3', 'http://203.0.113.10:18090/', required=False).returncode
+        assert identity() is None
+    finally:
+        run('systemctl', 'thaw', 'proxy-mode.service')
+    wait(lambda: status()['ready'] and json.loads(grant.read_text())['proof_id'] != lease['proof_id'])
+    wait(lambda: identity() == EXITS[3][0])
+    assert target() == EXITS[2][0]
+    print('Guest claim, host TAP mismatch, lease expiry and regrant passed', flush=True)
+    run(*cli, '--identity-entry', 'follow', '--entry-backup', dedicated)
+    wait(lambda: status()['ready'] and not status()['chain'].get('identity_entry'))
+    wait(lambda: watch('ready'))
+    wait(lambda: identity() == EXITS[3][0])
+    shared_epoch = status()['routing_epoch']
     run('systemctl', 'stop', 'chain-node-3.service')
     wait(lambda: status().get('identity_ready') is False)
     assert identity() is None
@@ -1017,7 +1123,8 @@ with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as sock:
     assert status()['chain']['anchors']['identity'] == third
     assert status()['chain_fault']['role'] == 'identity' and status()['chain_fault']['node'] == third
     probes = run('journalctl', '-b', '-u', 'mihomo-chain-watch', '--no-pager', '-o', 'cat').stdout
-    assert probes.index('phase=candidate role=identity') < probes.index('phase=reserve role=identity')
+    phase = f'epoch={shared_epoch} phase='
+    assert probes.index(phase + 'candidate role=identity ') < probes.index(phase + 'reserve role=identity ')
     wait(lambda: identity() == EXITS[3][0])
     assert '1 1.1.1.1 18085' in Path('/run/chain-hops').read_text()
     assert status()['chain']['entry'] == entry and status()['chain']['exit'] == second
@@ -1037,10 +1144,9 @@ with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as sock:
     assert api('PUT', '/proxies/lf-dns', {'name': 'Fixture'})[0] == 204
     before_chain = physical_counts()
     change('proxy-only', **pair)
-    assert run('proxy-control', 'routing', 'proxy-only', required=False,
-               env=dict(os.environ, LF_CHAIN_REQUEST=json.dumps({'action': 'off'}))).returncode == 65
-    assert status()['ready']
-    run(*cli, 'proxy-only', entry, '--chain', 'off')
+    # This time the explicit single-hop choice must be remembered.
+    assert catalog()['single_egress'] == entry
+    run(*cli, 'proxy-only', '--chain', 'off')
     wait(lambda: status()['ready'] and status()['routing_applied'] == 'proxy-only' and not status().get('chain'))
     desktop_policy(True)
     assert run('proxy-control', 'desktop-fixed', second, '0' * 64, required=False).returncode == 65
@@ -1117,5 +1223,5 @@ with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as sock:
 
 
 if __name__ == '__main__':
-    {'check': check, 'chain': check_chain, 'node': lambda: node(int(sys.argv[2])), 'origin': origin,
+    {'check': check, 'chain': check_chain, 'guest-report': guest_report, 'node': lambda: node(int(sys.argv[2])), 'origin': origin,
      'probe': lambda: probe(*sys.argv[2:]), 'browser': browser, 'flows': flows}[sys.argv[1]]()
