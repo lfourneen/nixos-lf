@@ -77,8 +77,9 @@
     python3Packages.arxiv2bib
     
     # LSP
-    gopls
     basedpyright
+    gopls
+    typescript-language-server
 
     # Document
     poppler-utils
