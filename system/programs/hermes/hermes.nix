@@ -60,13 +60,8 @@ let
     ++ argv
   );
 
-  # Agent Mail (Agently / Tencent QQ Mail). The package and its `agently-check`
-  # upstream-drift checker live in agently-cli.nix; the skill beside it is
-  # installed into HERMES_HOME/skills/. Credentials land in /var/lib/hermes
-  # (persisted), so one interactive `agently-cli auth login` as the hermes user
-  # covers the service too.
+  # One interactive `agently-cli auth login` as hermes also covers the gateway.
   agently-cli = pkgs.callPackage ./agently-cli.nix { };
-  agently-check = agently-cli.passthru.check;
 
   cfg = config.services.hermes-agent;
 
@@ -431,7 +426,6 @@ in
 
       # Agent Mail (Agently / Tencent QQ Mail)
       agently-cli
-      agently-check
     ];
   };
 
@@ -447,7 +441,6 @@ in
 
   environment.systemPackages = [
     agently-cli
-    agently-check
     skillAudit
   ];
 
