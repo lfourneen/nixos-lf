@@ -29,7 +29,7 @@ let
     config = yaml.safe_load((home/"config.yaml").read_text())
     assert config["memory"]["memory_enabled"] and config["memory"]["user_profile_enabled"]
     tools = _get_platform_tools(config, "matrix")
-    servers = {"fetch", "nixos", "context7", "open-websearch", "playwright"}
+    servers = {"fetch", "nixos", "context7", "playwright"}
     assert set(config["mcp_servers"]) == servers
     assert {"memory", "file", "terminal"} | servers <= tools, tools
     assert "browser" not in tools
@@ -215,8 +215,7 @@ pkgs.testers.runNixOSTest {
     machine.start()
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_unit("matrix-mode-gate.path")
-    machine.wait_for_unit("hermes-backend")
-    dashboard = machine.succeed("systemctl show -p MainPID --value hermes-backend")
+    machine.fail("systemctl cat hermes-backend.service")
     def mode(value):
         machine.succeed("${pkgs.python3}/bin/python3 ${prepare} " + value)
 
@@ -224,7 +223,6 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("! systemctl is-active --quiet conduit.service matrix-ingress.socket matrix-ingress.service matrix-serve.service hermes-agent.service", timeout=35)
         machine.wait_until_succeeds("systemctl show hermes-agent -p ActiveState --value | grep -x inactive", timeout=25)
         machine.fail("curl -fsS --max-time 2 http://127.0.0.1:6167/_matrix/client/versions")
-        assert machine.succeed("systemctl show -p MainPID --value hermes-backend") == dashboard
 
     def opened():
         machine.succeed("systemctl is-active --quiet matrix-mode-gate.path")
@@ -364,6 +362,5 @@ pkgs.testers.runNixOSTest {
         for addr in sources:
             machine.wait_until_succeeds(tail + f"-H 'X-Forwarded-For: {addr}'")
         machine.fail(tail + "-H 'X-Forwarded-For: 100.64.1.2'")
-    assert machine.succeed("systemctl show -p MainPID --value hermes-backend") == dashboard
   '';
 }

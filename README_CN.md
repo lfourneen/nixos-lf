@@ -40,7 +40,7 @@
 - **存储与持久化**：Disko 声明了基于 LUKS2 加密的 Btrfs 布局，每次开机重建根子卷，Impermanence 负责把指定的系统和应用数据留在 `/persist`。
 - **开发环境**包括多种 IDE 和编辑工具、rootless Docker、虚拟化工具及 FHS 环境。
 - **Firefox**：使用原生 Nix 包，内置锁定的隐私策略、外层文件系统沙箱、独立身份 profile 和临时门户浏览器，每次启动都会先核对网络状态。
-- **Hermes Agent**：agent、gateway、dashboard、MCP 集成和技能全部声明在 Nix 里，数据放在 `/var/lib/hermes`，容器工作负载使用独立账户和 Docker 后端。
+- **Hermes Agent** 的 CLI、Matrix 网关、MCP 和技能由 Nix 配置，数据放在 `/var/lib/hermes`，容器工作负载使用独立账户和 Docker 后端。
 - **硬件与远程访问**：按作者本机配置了 AMD/NVIDIA 显卡、音频、蓝牙、USBGuard 和跑在 Tailscale 上的 Sunshine 串流。初次启用 USBGuard 和设备授权可以参考 [USBGuard 使用说明](scripts/README_CN.md#usbguard-策略)。
 
 各个功能对应的模块位置都在[源码目录](docs/CN/layout_CN.md)里列好了。
@@ -112,7 +112,9 @@ nix build --no-link --max-jobs 0 --inputs-from . \
 
 ## Hermes 与密钥
 
-Hermes 的配置和技能都在 [system/programs/hermes/](system/programs/hermes)。在交互式 Brush 里直接运行 `hermes` 就能进 CLI，也可以在任何 Shell 里用 `sudo -u hermes -i hermes`。容器入口和数据管理见 [Hermes 容器](docs/CN/operations_CN.md#hermes-容器)。
+Hermes 的配置和技能都在 [system/programs/hermes/](system/programs/hermes)。CLI 和网关使用 `llm-agents` 提供的 [Numtide 预构建包](https://github.com/numtide/llm-agents.nix#binary-cache)。`hermes-agent` 输入提供 NixOS 模块。系统不启动 Web 仪表板。
+
+在交互式 Brush 里直接运行 `hermes` 就能进 CLI，也可以在任何 Shell 里用 `sudo -u hermes -i hermes`。容器入口和数据管理见 [Hermes 容器](docs/CN/operations_CN.md#hermes-容器)。
 
 密钥交给 `sops-nix` 管理。系统服务默认用 `/persist/secrets/age/system.key` 这把只有 root 能读的 Age 私钥解密，所以第一次重建系统前得先把密钥放好。怎么接管现有的 `age.txt` / `keys.txt`、从头生成身份、把公钥写入 `.sops.yaml` 以及重新加密文件，都可以看[脚本说明](scripts/README_CN.md#system-age-keypy)。私钥千万别提交到 Git，记得做好离线备份。如果想回退到用户目录下的 `~/.config/sops/age/keys.txt`，设一下 `my.secrets.systemAgeKey.enable = false` 就行。
 

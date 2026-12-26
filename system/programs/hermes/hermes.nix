@@ -5,17 +5,7 @@ let
   userPreferredLang = "Chinese";
   userRole = "Advanced NixOS User";
 
-  # Stamp the pinned release because upstream's pyproject.toml uses version 0.0.0.
-  hermesVersion =
-    let
-      input = (import ../../../flake.nix).inputs.hermes-agent;
-      tag = input.ref or (lib.last (lib.splitString "/" (input.url or "")));
-      version = builtins.match "v([0-9]+\\.[0-9]+\\.[0-9]+).*" tag;
-    in
-    if version == null then
-      throw "hermes.nix: expected a vX.Y.Z release tag in the hermes-agent flake input"
-    else
-      builtins.head version;
+  hermes = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.hermes-agent;
 
   # Seed for memories/USER.md; installed only if absent.
   hermesUserProfile = ''
@@ -52,17 +42,15 @@ let
   mcpProxyEnv = lib.optionalAttrs explicitProxy (proxyEnvironment gostHttp);
 
   inherit (pkgs.config) cudaSupport;
-  serviceEnv = {
+  # Numtide ships CPU bindings. Load the CUDA build of the same native
+  # library for local transcription without rebuilding its Python environment.
+  cudaLibraryPath = lib.makeLibraryPath [ "/run/opengl-driver" pkgs.ctranslate2 ];
+  gatewayEnv = {
     SSL_CERT_FILE = config.security.pki.caBundle;
     NIX_PATH = "nixpkgs=${inputs.nixpkgs.outPath}";
   } // lib.optionalAttrs cudaSupport {
-    # Hermes's CTranslate2 wheel loads libcuda.so.1 and libcublas.so.12 at runtime.
-    LD_LIBRARY_PATH = lib.makeLibraryPath [
-      "/run/opengl-driver"
-      pkgs.cudaPackages_12.libcublas
-    ];
-  };
-  gatewayEnv = serviceEnv // lib.optionalAttrs explicitProxy (proxyEnvironment gostHttpSlash);
+    LD_LIBRARY_PATH = cudaLibraryPath;
+  } // lib.optionalAttrs explicitProxy (proxyEnvironment gostHttpSlash);
 
   # systemd strips overrides from all sources first, including EnvironmentFile.
   # Restore only the declared values. Keep them in .environment for posture checks.
@@ -200,22 +188,19 @@ in
 
   services.hermes-agent = {
     enable = true;
-    package = inputs.hermes-agent.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
-      version = hermesVersion;
+    # Keep Numtide's cached CLI, including its Matrix, MCP and voice extras.
+    # The upstream config renderer expects Python with Hermes on sys.path.
+    package = hermes // {
+      hermesVenv = pkgs.writeShellScriptBin "python3" ''
+        export PYTHONPATH="${hermes.unwrapped}/${hermes.python.sitePackages}"
+        exec ${hermes.pythonEnv}/bin/python3 "$@"
+      '';
     };
     addToSystemPackages = true;
     restart = "always";
     restartSec = 5;
 
-    # Includes the Matrix adapter, mautrix and E2EE dependencies.
-    extraDependencyGroups = [ "messaging" ];
-
     workingDirectory = "${stateDir}/workspace";
-
-    backend = {
-      mode = "dashboard";
-      port = 18432;
-    };
 
     hermesHomeFiles = {
       # SOUL.md is not managed here: it comes from sops and is installed by
@@ -305,20 +290,6 @@ in
           command = "${lib.getExe pkgs.context7-mcp}";
           args = [ ];
           env = mcpProxyEnv;
-        };
-
-        # Request mode avoids downloading a Playwright browser.
-        open-websearch = {
-          command = "${lib.getExe pkgs.unstable.open-websearch}";
-          args = [ ];
-          env = {
-            MODE = "stdio";
-            DEFAULT_SEARCH_ENGINE = "duckduckgo";
-            SEARCH_MODE = "request";
-          } // lib.optionalAttrs explicitProxy {
-            USE_PROXY = "true";
-            PROXY_URL = gostHttp;
-          };
         };
       };
 
@@ -469,7 +440,8 @@ in
   # Hermes snapshots a login shell, which resets the service's NIX_PATH.
   environment.extraInit = ''
     if [ "$(id -un)" = ${cfg.user} ]; then
-      export NIX_PATH="${serviceEnv.NIX_PATH}"
+      export NIX_PATH="${gatewayEnv.NIX_PATH}"
+      ${lib.optionalString cudaSupport ''export LD_LIBRARY_PATH="${cudaLibraryPath}"''}
     fi
   '';
 
@@ -555,27 +527,6 @@ in
         "/nix/store"
         "-/etc/nix"
       ];
-      RestrictAddressFamilies = [
-        "AF_INET"
-        "AF_INET6"
-        "AF_UNIX"
-        "AF_NETLINK"
-      ];
-    };
-  };
-
-  systemd.services.hermes-backend = {
-    path = [ config.nix.package ];
-    after = [ "sops-install-secrets.service" ];
-    wants = [ "sops-install-secrets.service" ];
-    environment = serviceEnv;
-    serviceConfig = skillMounts // {
-      EnvironmentFile = [ config.sops.templates."hermes.env".path ];
-      Slice = "hermes.slice";
-      UnsetEnvironment = proxy.trustOverrideNames;
-      ExecStart = lib.mkForce (trustedStart serviceEnv (common.backendArgv { inherit pkgs cfg; }));
-      ProtectHome = lib.mkForce true;
-      ReadWritePaths = lib.mkForce writablePaths;
       RestrictAddressFamilies = [
         "AF_INET"
         "AF_INET6"

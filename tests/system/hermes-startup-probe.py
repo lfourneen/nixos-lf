@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import re
-import signal
 import ssl
 import sys
 from urllib.request import urlopen
@@ -13,19 +12,17 @@ from mcp.client.stdio import stdio_client
 import yaml
 
 
-keys, gateway_env, backend_env = json.loads(Path(sys.argv[1]).read_text())
-gateway = sys.argv[3] == "gateway"
-expected = gateway_env if gateway else backend_env
+keys, expected = json.loads(Path(sys.argv[1]).read_text())
+assert sys.argv[3] == "gateway"
 assert all(os.environ.get(key) == expected.get(key) for key in keys)
 assert os.environ.get("MANAGER_PROBE") == "present"
 assert os.environ.get("FILE_PROBE") == "present"
 assert ssl.create_default_context().cert_store_stats()["x509_ca"] > 0
-if gateway:
-    assert "DEEPSEEK_API_KEY" in os.environ
-    assert ("HTTP_PROXY" in expected) == (sys.argv[2] == "compat")
-    if "HTTP_PROXY" in expected:
-        with urlopen("http://gost-fixture.invalid/", timeout=5) as response:
-            assert response.read() == b"approved-proxy"
+assert "DEEPSEEK_API_KEY" in os.environ
+assert ("HTTP_PROXY" in expected) == (sys.argv[2] == "compat")
+if "HTTP_PROXY" in expected:
+    with urlopen("http://gost-fixture.invalid/", timeout=5) as response:
+        assert response.read() == b"approved-proxy"
 
 
 async def use_browser(server):
@@ -97,8 +94,4 @@ async def use_time():
             await asyncio.Event().wait()
 
 
-if gateway:
-    asyncio.run(use_time())
-else:
-    Path("backend-env-ready").touch()
-    signal.pause()
+asyncio.run(use_time())

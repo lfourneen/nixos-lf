@@ -196,8 +196,7 @@ in
     };
   };
 
-  # One gateway, one HOME and one device. Leave the local dashboard up
-  # when the proxy lease expires. Only the gate retries a failed gateway.
+  # One gateway, one HOME and one device. Only the gate retries a failed gateway.
   systemd.services.hermes-agent = {
     wantedBy = lib.mkForce [ ];
     bindsTo = [ "matrix-ingress.service" ];

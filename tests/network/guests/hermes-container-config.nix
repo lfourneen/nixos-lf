@@ -17,7 +17,6 @@
   };
 
   systemd.services.hermes-agent.enable = false;
-  systemd.services.hermes-backend.enable = false;
 
   environment.etc."hermes-container.py".source = ./hermes_container_fixture.py;
   environment.etc."hermes-network-image.tar".source = pkgs.dockerTools.buildImage {

@@ -8,7 +8,7 @@ Hermes accepts messages only in **mode B**. Use the regular proxy switch to ente
 
 ## Main gateway and access
 
-`hermes-agent.service` runs as `hermes` with `/var/lib/hermes/.hermes` and `/var/lib/hermes/workspace`. It loads `SOUL.md` from SOPS at startup and uses the existing memory, user profile, sessions and skills. Matrix starts a separate conversation in the same profile. Leaving B stops the messaging gateway and its built-in scheduler. The local dashboard stays available.
+`hermes-agent.service` runs as `hermes` with `/var/lib/hermes/.hermes` and `/var/lib/hermes/workspace`. It loads `SOUL.md` from SOPS at startup and uses the existing memory, user profile, sessions and skills. Matrix starts a separate conversation in the same profile. Leaving B stops the messaging gateway and its built-in scheduler. The local CLI remains available.
 
 **The phone can use the main gateway’s terminal, file access and MCP tools.** Verify both participants and their devices. **End-to-end encryption ends at the bot.** Hermes can store conversations and attachments and send decrypted content, memories and tool results to the model provider. Keep credentials out of chat and avoid executing untrusted attachments.
 
@@ -105,6 +105,6 @@ tailscale status --json | jq '[.Self, (.Peer[] | select(.OS=="android"))] | map(
 
 ## Backup and recovery
 
-Leave B using the regular switch and verify all Matrix units and the socket have stopped. Pause local CLI and dashboard writes. Make a paired, encrypted offline backup of `/var/lib/matrix-conduit` including media and `/var/lib/hermes` including memories, workspace and `.hermes/platforms/matrix/store/crypto.db`. Preserve ownership, modes and SQLite sidecar files. Keep the SOPS ciphertext, offline Age identity and personal Element recovery key separately. The bot's `matrix_recovery_key` supports cross-signing and cannot recover all history on its own. The initial seeds predate chat history.
+Leave B using the regular switch and verify all Matrix units and the socket have stopped. Pause local CLI writes. Make a paired, encrypted offline backup of `/var/lib/matrix-conduit` including media and `/var/lib/hermes` including memories, workspace and `.hermes/platforms/matrix/store/crypto.db`. Preserve ownership, modes and SQLite sidecar files. Keep the SOPS ciphertext, offline Age identity and personal Element recovery key separately. The bot's `matrix_recovery_key` supports cross-signing and cannot recover all history on its own. The initial seeds predate chat history.
 
 Rehearse recovery in isolation. Restore matching database snapshots, server identity and SOPS version with services stopped. Verify `root:hermes 0750` on `/var/lib/hermes` and `hermes:hermes 0700` on its `.hermes` subdirectory. Restore B and check device fingerprints and older encrypted messages. If bot credentials leak, revoke the affected session, close access and rotate the device through a trusted local workflow. Replace the token, device ID, fingerprint, recovery key and `matrix_policy.token_hash` together before reopening. Keep secrets out of arguments, logs and chat.

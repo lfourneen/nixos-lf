@@ -276,7 +276,7 @@ Wi-Fi profiles with an explicit cloned MAC override `my.hardening.wifi.clonedMac
 | Restricted backend home / Docker data | `/var/lib/hermes-containers` / `/var/lib/hermes-containers/docker` |
 | Hermes Docker API | `unix:///run/hermes-containers/docker.sock` |
 
-Gateway, dashboard, and Hermes login shells point `DOCKER_HOST` at that `0660` socket (restricted to the backend account and `hermes-container-clients`), while the desktop keeps its own Docker endpoint and local terminal/MCP/browser tools running directly as Hermes keep the host proxy policy. The backend clears inherited proxy variables and uses filtered real-address DNS: **A** allows public IPv4 directly, **B** routes public traffic through the managed core, **C** cuts application traffic, private/metadata/fake-IP targets and host proxy inlets have no default grant, and the default Docker bridge has no external IPv6 path (other supported native backend paths keep the UID guard's dual-stack checks).
+The gateway and Hermes login shells point `DOCKER_HOST` at that `0660` socket (restricted to the backend account and `hermes-container-clients`), while the desktop keeps its own Docker endpoint and local terminal/MCP/browser tools running directly as Hermes keep the host proxy policy. The backend clears inherited proxy variables and uses filtered real-address DNS. **A** allows public IPv4 directly, **B** routes public traffic through the managed core, **C** cuts application traffic, private/metadata/fake-IP targets and host proxy inlets have no default grant, and the default Docker bridge has no external IPv6 path (other supported native backend paths keep the UID guard's dual-stack checks).
 
 ```sh
 sudo systemctl status hermes-containers.socket hermes-containers.service
@@ -294,11 +294,11 @@ Ask Hermes to copy selected phone attachments to the workspace before uploading 
 
 The terminal runs on the host as `hermes` and can use `nix-shell -p` to load tools temporarily. The services default to the repository's pinned nixpkgs. Programs launched separately from the terminal, including browsers, run outside the Playwright sandbox. Matrix transfers and local tools such as Pandoc work independently of the browser.
 
+At startup, systemd clears inherited proxy and CA overrides for the gateway and supplies the system CA bundle. Compatibility mode restores the managed Gost proxy for the gateway. Networked MCP and browser tools use their own settings. `proxy-inspect --posture` reports the startup environment. Hermes can apply additional overrides from its profile’s `.env` after startup.
+
 ## Hermes time MCP
 
 The `time` MCP keeps its stdio interface using the configured NixOS timezone: the stdio bridge clears its environment and connects to `/run/hermes-time/mcp.sock` (accessible to root and `hermes-time-clients`), where each connection spawns a `hermes-time@.service` instance in `untrusted.slice` under `hermes-time` with a read-only Nix store, temporary `/work`, and a private network namespace limited to Unix sockets.
-
-At systemd startup, the gateway and dashboard clear inherited proxy/CA override keys and use the declared system CA bundle (compatibility mode restores the approved local Gost proxy for the gateway, while networked MCP and browser tools use their declared per-tool options; `proxy-inspect --posture` reports the startup environment, and Hermes loads its profile `.env` in-process where overrides can apply after startup).
 
 ```sh
 systemctl status hermes-time.socket

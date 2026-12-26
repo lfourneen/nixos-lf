@@ -72,8 +72,8 @@
       "id": "flake-llm-agents",
       "owner": "lfour",
       "kind": "nix-flake-pin",
-      "upstream": "numtide/llm-agents.nix Codex and OpenCode packages",
-      "update_mode": "nix flake update llm-agents, review the Codex and OpenCode package changes, then rebuild",
+      "upstream": "numtide/llm-agents.nix Codex, Hermes and OpenCode packages",
+      "update_mode": "nix flake update llm-agents, review Codex, Hermes and OpenCode changes, then check Hermes Matrix and CUDA support before rebuilding",
       "current": {
         "summary": "root flake input llm-agents; checker compares its locked revision with flake.lock"
       },

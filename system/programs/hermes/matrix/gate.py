@@ -65,7 +65,7 @@ def phone_epoch(path=PHONE, uid=0):
 
 def reconcile(control, authorize=allowed, phone=phone_epoch):
     # Queue the dependency graph in one transaction. Never block a newer stop
-    # on the homeserver becoming ready. The local dashboard is independent.
+    # on the homeserver becoming ready.
     if not authorize():
         control("stop", *STACK, REMOTE)
         return

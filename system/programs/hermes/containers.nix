@@ -114,13 +114,9 @@ in
   };
 
   systemd.services.hermes-agent.environment.DOCKER_HOST = "unix://${endpoint}";
-  systemd.services.hermes-backend.environment.DOCKER_HOST = "unix://${endpoint}";
   systemd.services.hermes-agent.after = [ "hermes-containers.service" ];
   systemd.services.hermes-agent.wants = [ "hermes-containers.service" ];
-  systemd.services.hermes-backend.after = [ "hermes-containers.service" ];
-  systemd.services.hermes-backend.wants = [ "hermes-containers.service" ];
   systemd.services.hermes-agent.serviceConfig.SupplementaryGroups = [ clients ];
-  systemd.services.hermes-backend.serviceConfig.SupplementaryGroups = [ clients ];
   environment.extraInit = ''
     if [ "$(id -un)" = hermes ]; then
       export DOCKER_HOST=unix://${endpoint}

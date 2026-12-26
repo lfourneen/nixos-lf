@@ -103,8 +103,8 @@ in
         "matrix_access_token" "matrix_recovery_key" "matrix_crypto_seed" "matrix_conduit_seed"
       ] (_: { sopsFile = ../secrets/matrix-secrets.yaml; mode = "0400"; });
 
-      # Only PID 1 reads Matrix environment files. The local CLI and dashboard
-      # get the model key alone. Provisioning passwords stay encrypted.
+      # Only PID 1 reads Matrix environment files. The local CLI gets the
+      # model key alone. Provisioning passwords stay encrypted.
       templates."matrix-conduit.env" = {
         content = ''CONDUIT_SERVER_NAME="${config.sops.placeholder.matrix_domain}"'';
         mode = "0400";

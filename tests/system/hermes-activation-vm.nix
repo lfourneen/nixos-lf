@@ -92,7 +92,6 @@ let
     import errno
     import os
     from pathlib import Path
-    import sys
 
     skills = Path(os.environ["HERMES_HOME"]) / "skills"
     skill = skills / "agently-mail"
@@ -114,7 +113,7 @@ let
     denied(lambda: skill.rename(skills / "renamed-agently"), {errno.EBUSY})
     denied(lambda: skills.rename(skills.with_name("renamed-skills")), {errno.EBUSY})
     (skills / "fixture-writable").touch()
-    Path("/var/lib/hermes/workspace", sys.argv[1]).touch()
+    Path("/var/lib/hermes/workspace/agent-skill-ready").touch()
   '';
 
   layout = [
@@ -149,7 +148,7 @@ let
         };
       };
       expected = pkgs.writeText "hermes-expected-env.json" (builtins.toJSON [
-        proxy.trustOverrideNames gatewayEnv ca
+        proxy.trustOverrideNames gatewayEnv
       ]);
       injection = lib.genAttrs proxy.trustOverrideNames (_: "fixture");
       injectEnv = {
@@ -183,12 +182,11 @@ let
         system.stateVersion = "26.05";
         time.timeZone = "Pacific/Auckland";
         virtualisation.memorySize = 2048;
-        services.hermes-agent.package = lib.mkForce (lib.makeOverridable
-          (_: (pkgs.writeShellScriptBin "hermes" ''
+        services.hermes-agent.package = lib.mkForce (
+          (pkgs.writeShellScriptBin "hermes" ''
             exec ${lib.getExe testPython} ${./hermes-startup-probe.py} ${expected} ${mode} "$@"
-          '').overrideAttrs (_: {
-            passthru.hermesVenv = fixturePython;
-          })) { });
+          '') // { hermesVenv = fixturePython; }
+        );
         services.hermes-agent.extraPackages = lib.mkForce [ ];
         services.hermes-agent.restart = lib.mkForce "no";
         users.users.lfour = { uid = 1000; isNormalUser = true; extraGroups = [ "hermes" ]; };
@@ -208,14 +206,10 @@ let
           '';
         };
         systemd.services.hermes-agent = {
-          postStart = "${lib.getExe pkgs.python3} ${probeSkill} agent-skill-ready";
+          postStart = "${lib.getExe pkgs.python3} ${probeSkill}";
           serviceConfig = injectEnv // {
             EnvironmentFile = lib.mkForce [ config.sops.templates."hermes.env".path injectEnv.EnvironmentFile ];
           };
-        };
-        systemd.services.hermes-backend = {
-          postStart = "${lib.getExe pkgs.python3} ${probeSkill} backend-skill-ready";
-          serviceConfig = injectEnv;
         };
         systemd.services."hermes-time@".serviceConfig = injectEnv // {
           ExecStartPre = "${lib.getExe pkgs.python3} ${./hermes-time-probe.py} ${toString config.my.machine.uids.hermesTime} ${trustKeys}";
@@ -280,7 +274,7 @@ pkgs.testers.runNixOSTest {
             vm.succeed(f"touch {ready}/browser-passed")
         with subtest(f"real time MCP and launch environment on {vm.name}"):
             ready = "/var/lib/hermes/workspace"
-            vm.wait_until_succeeds(f"test -f {ready}/time-mcp-ready -a -f {ready}/backend-env-ready", timeout=30)
+            vm.wait_until_succeeds(f"test -f {ready}/time-mcp-ready", timeout=30)
             vm.succeed("${pkgs.python3}/bin/python3 ${./hermes-time-probe.py} host")
             assert vm.succeed("stat -c '%a %U %G' /run/hermes-time/mcp.sock").strip() == "660 root hermes-time-clients"
             vm.fail("su -s /bin/sh lfour -c '${pkgs.socat}/bin/socat -u /dev/null UNIX-CONNECT:/run/hermes-time/mcp.sock'")
@@ -302,15 +296,14 @@ pkgs.testers.runNixOSTest {
 
     check_launch(machine)
 
-    with subtest("managed skill and its parent are pinned inside both units"):
+    with subtest("managed skill and its parent are pinned inside the gateway"):
         ready = "/var/lib/hermes/workspace"
         machine.wait_until_succeeds(f"test -f {ready}/agent-skill-ready", timeout=10)
-        machine.wait_until_succeeds(f"test -f {ready}/backend-skill-ready", timeout=10)
         host_skill = "/var/lib/hermes/.hermes/skills/agently-mail/SKILL.md"
         machine.succeed(f"su -s /bin/sh hermes -c 'echo inert-copy > {host_skill}'")
-        machine.succeed(f"rm {ready}/agent-skill-ready {ready}/backend-skill-ready")
-        machine.succeed("systemctl restart hermes-agent.service hermes-backend.service")
-        machine.succeed(f"test -f {ready}/agent-skill-ready -a -f {ready}/backend-skill-ready")
+        machine.succeed(f"rm {ready}/agent-skill-ready")
+        machine.succeed("systemctl restart hermes-agent.service")
+        machine.succeed(f"test -f {ready}/agent-skill-ready")
         assert machine.succeed(f"cat {host_skill}").strip() == "inert-copy"
         audit = machine.succeed("su -s /bin/sh hermes -c '/run/current-system/sw/bin/hermes-skill-audit'")
         assert '"status": "content-mismatch"' in audit, audit

@@ -8,7 +8,7 @@
 
 ## 主网关与权限
 
-`hermes-agent.service` 使用 `hermes` 账号、`/var/lib/hermes/.hermes` 和 `/var/lib/hermes/workspace`。启动时从 SOPS 加载 `SOUL.md`。长期记忆、用户资料、历史会话和技能沿用主目录。Matrix 房间有自己的会话标识，旧平台的聊天不会自动接到当前上下文。离开 B 会停止消息网关及其内置调度，独立的本机仪表板仍可用。
+`hermes-agent.service` 使用 `hermes` 账号、`/var/lib/hermes/.hermes` 和 `/var/lib/hermes/workspace`。启动时从 SOPS 加载 `SOUL.md`。长期记忆、用户资料、历史会话和技能沿用主目录。Matrix 房间有自己的会话标识，旧平台的聊天不会自动接到当前上下文。离开 B 会停止消息网关及其内置调度，本机 CLI 仍可用。
 
 **手机可调用主网关的终端、文件读写和 MCP 工具。** 只在核对身份和设备后使用这个双人加密房间。**端到端加密止于 bot**。Hermes 可在本机保存聊天和附件，也可能把解密后的内容、记忆和工具结果交给模型提供商。请勿发送凭据或让它执行来源不明的附件。
 
@@ -105,6 +105,6 @@ tailscale status --json | jq '[.Self, (.Peer[] | select(.OS=="android"))] | map(
 
 ## 备份与恢复
 
-先用平时的代理开关退出 B，确认上述 Matrix 服务和套接字全部停止。暂停本机仪表板和命令行写入，成对加密备份 `/var/lib/matrix-conduit`（数据库和媒体）与 `/var/lib/hermes`（含 `.hermes/platforms/matrix/store/crypto.db`、记忆和工作区），保留权限、所有者和 SQLite 附属文件。另存 SOPS 密文、离线 Age 身份和个人 Element 恢复密钥。bot 的 `matrix_recovery_key` 用于交叉签名，无法单独恢复全部历史消息。初始密文只包含首次建房时的数据。
+先用平时的代理开关退出 B，确认上述 Matrix 服务和套接字全部停止。暂停本机命令行写入，成对加密备份 `/var/lib/matrix-conduit`（数据库和媒体）与 `/var/lib/hermes`（含 `.hermes/platforms/matrix/store/crypto.db`、记忆和工作区），保留权限、所有者和 SQLite 附属文件。另存 SOPS 密文、离线 Age 身份和个人 Element 恢复密钥。bot 的 `matrix_recovery_key` 用于交叉签名，无法单独恢复全部历史消息。初始密文只包含首次建房时的数据。
 
 在隔离环境试恢复。停服后还原同一时间点的两份目录、对应的 SOPS 版本和原服务器名，确认 `/var/lib/hermes` 为 `root:hermes 0750`，其 `.hermes` 子目录为 `hermes:hermes 0700`。恢复 B 后核对设备指纹并试读历史密文。若怀疑 bot 凭据泄漏，先撤销设备、关闭入口，在受控本地环境用新设备重新完成密钥和身份验证，更新令牌、设备标识、指纹、恢复密钥及 `matrix_policy.token_hash`。保持入口关闭直至验证通过。不要向聊天、日志或命令参数复制密码和令牌。

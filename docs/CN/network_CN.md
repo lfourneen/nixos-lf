@@ -212,4 +212,4 @@ hotspotctl stop
 
 切记先装好策略再以声明账户启动后端，新增或改动受限账户与 UID 映射前先停掉旧后端（回包跟踪没法追溯认出旧的未标记 socket）。在身份保持声明期间撤销私网授权，会切断已跟踪连接的双向流量。桌面账户下的 rootless Docker 因为和桌面应用共用 UID，仍算可信开发环境。另外，UID 策略只管网络出站——文件权限、共享 Unix socket、入站端口发布和同桥隔离得靠各自手段控制；授权匹配的也是宿主 socket/路由的原始目标，不管应用隧道里面的目标。Root 负责可信宿主管理，隔离核心在其传输授权内负责可信应用路由，配置示例见[配置入口](operations_CN.md#配置入口)。
 
-本机把 Hermes Docker 工作负载交给了独立账户 `hermes-containers`（默认 UID 1200，带独立的 subuid/subgid 范围），它的宿主 socket 走受限账户策略；而 Hermes agent、dashboard、本地 terminal 和 MCP 进程保留自身宿主身份，可在健康 **B** 里走 Gost（**C** 会阻断它们的应用代理流量，加入 `hermes` 组也不会多出一套网络例外）。同一后端里的容器共享该账户的网络授权，入口、数据和服务管理见 [Hermes 容器](operations_CN.md#hermes-容器)。
+本机把 Hermes Docker 工作负载交给独立账户 `hermes-containers`（默认 UID 1200，带独立的 subuid/subgid 范围），它的宿主 socket 走受限账户策略。Hermes agent、本地终端和 MCP 进程保留自身宿主身份，可在健康 **B** 里走 Gost。**C** 会阻断它们的应用代理流量，加入 `hermes` 组也不会多出一套网络例外。同一后端里的容器共享该账户的网络授权，入口、数据和服务管理见 [Hermes 容器](operations_CN.md#hermes-容器)。

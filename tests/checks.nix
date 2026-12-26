@@ -294,7 +294,6 @@ let
       assert builtins.elem "nftables.service" service.requires;
       assert builtins.elem "socket-guest-dns.service" service.requires;
       assert c.systemd.services.hermes-agent.environment.DOCKER_HOST == "unix:///run/hermes-containers/docker.sock";
-      assert c.systemd.services.hermes-backend.environment.DOCKER_HOST == c.systemd.services.hermes-agent.environment.DOCKER_HOST;
       pkgs.runCommand "guest-policy-config" { } ''
         test -e ${self.nixosConfigurations.lfour.config.my.hardening.guestConfigCheck}
         test -e ${guestConfig.my.hardening.guestConfigCheck}
@@ -739,7 +738,10 @@ let
       assert c.virtualisation.libvirtd.qemu.runAsRoot == false;
       assert c.virtualisation.containerd.enable == true;
       assert c.systemd.services.hermes-agent.serviceConfig.Slice == "hermes.slice";
-      assert c.systemd.services.hermes-backend.serviceConfig.Slice == "hermes.slice";
+      assert !(c.systemd.services ? hermes-backend);
+      assert c.services.hermes-agent.package.outPath == self.inputs.llm-agents.packages.${system}.hermes-agent.outPath;
+      assert builtins.attrNames c.services.hermes-agent.settings.mcp_servers
+        == [ "context7" "fetch" "nixos" "playwright" "time" ];
       assert c.systemd.services.hermes-containers.serviceConfig.Slice == "hermes.slice";
       assert c.services.comfyui.enable;
       assert c.systemd.services.comfyui.serviceConfig.StateDirectoryMode == "0710";

@@ -12,7 +12,7 @@ let
     lib.mapAttrs (_: value: builtins.hashString "sha256" (toString value))
       (lib.filterAttrs (key: _: builtins.elem key environmentKeys) config.systemd.services.${unit}.environment);
   units = lib.filter (unit: builtins.hasAttr unit config.systemd.services) [
-    "hermes-agent" "hermes-backend" "gost-relay"
+    "hermes-agent" "gost-relay"
   ];
 
   socketUnit = name: let socket = config.systemd.sockets.${name}.socketConfig; in {

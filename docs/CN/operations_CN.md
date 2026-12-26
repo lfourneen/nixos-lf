@@ -276,7 +276,7 @@ Wi-Fi profile 显式设的克隆 MAC 优先于 `my.hardening.wifi.clonedMacAddre
 | 受限后端 HOME / Docker 数据 | `/var/lib/hermes-containers` / `/var/lib/hermes-containers/docker` |
 | Hermes Docker API | `unix:///run/hermes-containers/docker.sock` |
 
-Gateway、dashboard 和 Hermes 登录 shell 把 `DOCKER_HOST` 指到这个 `0660` socket（仅后端账户和 `hermes-container-clients` 成员可访），桌面留用自己的 Docker 入口，直接以 Hermes 跑的本地 terminal、MCP 和浏览器工具仍用宿主代理策略。后端会清掉继承代理变量并走过滤后的真实地址 DNS：**A** 允许公网 IPv4 直连，**B** 按宿主公网策略过受管核心，**C** 切断应用流量，私网/元数据/fake-IP 和宿主代理入口默认无授权，默认 Docker 网桥没有外部 IPv6 路径（其他受支持原生后端保留 UID 守卫的双栈检查）。
+网关和 Hermes 登录 shell 把 `DOCKER_HOST` 指到这个 `0660` socket（仅后端账户和 `hermes-container-clients` 成员可访），桌面留用自己的 Docker 入口，直接以 Hermes 跑的本地 terminal、MCP 和浏览器工具仍用宿主代理策略。后端会清掉继承代理变量并走过滤后的真实地址 DNS。**A** 允许公网 IPv4 直连，**B** 按宿主公网策略过受管核心，**C** 切断应用流量，私网/元数据/fake-IP 和宿主代理入口默认无授权，默认 Docker 网桥没有外部 IPv6 路径（其他受支持原生后端保留 UID 守卫的双栈检查）。
 
 ```sh
 sudo systemctl status hermes-containers.socket hermes-containers.service
@@ -294,11 +294,11 @@ Hermes 用 Playwright MCP 浏览网页。`hermes-playwright.socket` 只接受 `h
 
 终端仍以 `hermes` 身份在宿主运行，可以使用 `nix-shell -p` 临时加载工具。服务默认使用仓库锁定的 nixpkgs。通过终端另行启动的程序，包括浏览器，不受 Playwright 这层隔离约束。直接收发 Matrix 文件和使用 Pandoc 等本机工具不需要经过浏览器。
 
+启动网关时，systemd 清除继承的代理和 CA 覆盖设置，并指定系统 CA 证书包。兼容模式会为网关恢复受管的 Gost 代理。联网 MCP 和浏览器工具各自使用声明的设置。`proxy-inspect --posture` 显示启动时的环境。Hermes 启动后还会加载个人配置目录下的 `.env`，其中的设置可能覆盖启动值。
+
 ## Hermes time MCP
 
 `time` MCP 保留 stdio 接口并用 NixOS 配置的时区：stdio 桥接清掉环境后连 `/run/hermes-time/mcp.sock`（仅 root 和 `hermes-time-clients` 可访），每条连接在 `untrusted.slice` 下以 `hermes-time` 账户拉起一个 `hermes-time@.service` 实例，只能看到只读 Nix store、临时 `/work` 和仅限 Unix socket 的私有网络命名空间。
-
-Gateway 和 dashboard 在 systemd 启动时清掉继承的代理与 CA 覆盖键并用系统 CA bundle（兼容模式为 gateway 恢复受管 Gost 代理，联网 MCP 和浏览器工具各自用声明选项；`proxy-inspect --posture` 报启动环境，Hermes 进程内加载的 `.env` 可在启动后生效）。
 
 ```sh
 systemctl status hermes-time.socket
