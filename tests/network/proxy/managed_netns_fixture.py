@@ -483,6 +483,8 @@ def recover():
         assert 'restored accepted snapshot' in status and 'HTTP 503' in status
         print('Explicit on restored accepted source while cached input was rejected and background download returned HTTP 503')
         unavailable.unlink()
+        # The failed request exhausted its retries and this VM has no periodic refresh timer.
+        run('systemctl', 'start', 'mihomo-source-refresh.service')
         wait(lambda: json.loads((state / 'profile-refresh.json').read_text()).get('result') == 'fallback', 90)
         wait(ready, 90)
         assert (state / 'authorized-config').read_text().strip() == baseline

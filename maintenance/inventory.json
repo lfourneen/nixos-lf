@@ -578,9 +578,9 @@
     },
     {
       "id": "network-mihomo",
-      "upstream": "Mihomo (Clash Meta) core and managed profile parser",
+      "upstream": "https://github.com/MetaCubeX/mihomo/releases",
       "current": {
-        "summary": "Proxy core, parser, controller, DNS and routing paths"
+        "summary": "system/programs/mihomo/overlay.nix pins the release and Go dependencies. managed-core.nix applies and tests the local patches."
       },
       "max_patch_delay_days": 7,
       "network_ref": "mihomo"

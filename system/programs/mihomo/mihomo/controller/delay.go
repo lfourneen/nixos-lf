@@ -12,7 +12,6 @@ import (
 	"github.com/metacubex/chi/render"
 	"github.com/metacubex/http"
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
-	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/component/lfguard"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/transport/socks5"
@@ -75,14 +74,14 @@ func lfReserveDelay(batch string) func() {
 }
 
 type lfDelayCall struct {
-	ctx      context.Context
-	stop     func()
-	target   string
-	expected utils.IntRanges[uint16]
+	ctx    context.Context
+	stop   func()
+	target string
+	query  url.Values
 }
 
-func (call *lfDelayCall) refuseRevoked(w http.ResponseWriter, r *http.Request) bool {
-	if context.Cause(call.ctx) != lfguard.ErrDesktopRevoked {
+func lfRefuseRevoked(w http.ResponseWriter, r *http.Request, ctx context.Context) bool {
+	if context.Cause(ctx) != lfguard.ErrDesktopRevoked {
 		return false
 	}
 	lfRefuseDelay(w, r, http.StatusForbidden, lfguard.ErrDesktopRevoked.Error())
@@ -245,6 +244,36 @@ func lfRefuseDelay(w http.ResponseWriter, r *http.Request, status int, message s
 	return nil
 }
 
+// Pass only the authorized target and time budget to Mihomo's delay handlers.
+// A group needs time for the worker queue in addition to each probe's timeout.
+func lfDelayHandler(next http.HandlerFunc, group bool) http.HandlerFunc {
+	return lfDesktopRequest(func(w http.ResponseWriter, r *http.Request) {
+		if !lfguard.Managed() {
+			next(w, r)
+			return
+		}
+		name := ""
+		if group {
+			name = r.Context().Value(CtxKeyProxy).(C.Proxy).Name()
+		}
+		call := lfStartDelay(w, r, name)
+		if call == nil {
+			return
+		}
+		defer call.stop()
+		if group {
+			call.query.Set("keep-fixed", "true")
+		}
+		call.query.Set("url", call.target)
+		deadline, _ := call.ctx.Deadline()
+		// Round up for the wire format. The parent context enforces the exact deadline.
+		call.query.Set("timeout", strconv.FormatInt(time.Until(deadline).Milliseconds()+1, 10))
+		req := r.Clone(call.ctx)
+		req.URL.RawQuery = call.query.Encode()
+		next(w, req)
+	}, false)
+}
+
 func lfStartDelay(w http.ResponseWriter, r *http.Request, group string) *lfDelayCall {
 	if lfguard.Chain() {
 		return lfRefuseDelay(w, r, http.StatusForbidden, "chain is pinned")
@@ -259,8 +288,7 @@ func lfStartDelay(w http.ResponseWriter, r *http.Request, group string) *lfDelay
 		limit = 32
 	}
 	timeout, timeoutErr := strconv.ParseInt(query.Get("timeout"), 10, limit)
-	expected, expectedErr := utils.NewUnsignedRanges[uint16](query.Get("expected"))
-	if queryErr != nil || timeoutErr != nil || expectedErr != nil {
+	if queryErr != nil || timeoutErr != nil {
 		return lfRefuseDelay(w, r, http.StatusBadRequest, "invalid delay test parameters")
 	}
 	ctx := r.Context()
@@ -272,6 +300,7 @@ func lfStartDelay(w http.ResponseWriter, r *http.Request, group string) *lfDelay
 			len(query["expected"]) > 1 || query.Get("expected") != "" {
 			return lfRefuseDelay(w, r, http.StatusBadRequest, "invalid managed delay test parameters")
 		}
+		query = url.Values{}
 		root, _ := ctx.Value(lfControllerRoot{}).(bool)
 		health := root && group == "lf-remote" && timeout <= 1200
 		// Verge uses this built-in URL when its writable preference is absent.
@@ -301,9 +330,7 @@ func lfStartDelay(w http.ResponseWriter, r *http.Request, group string) *lfDelay
 		}
 	}
 	ctx, cancel := deadline(ctx, time.Duration(timeout)*time.Millisecond)
-	return &lfDelayCall{
-		ctx: ctx, stop: func() { cancel(); release() }, target: target, expected: expected,
-	}
+	return &lfDelayCall{ctx: ctx, stop: func() { cancel(); release() }, target: target, query: query}
 }
 
 func lfProviderDelay(w http.ResponseWriter, r *http.Request, name string) *lfDelayCall {

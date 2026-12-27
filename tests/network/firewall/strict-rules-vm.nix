@@ -6,6 +6,8 @@ let
   static = pkgs.writeText "strict-static.nft" config.networking.nftables.ruleset;
   blocked = pkgs.writeText "strict-blocked.nft" config.my.proxy.blockedModeRules;
   proxy = pkgs.writeText "strict-proxy.nft" config.my.proxy.proxyModeRules;
+  strictPorts = with config.my.machine.ports;
+    [ mihomoStrict ] ++ pkgs.lib.optional config.my.proxy.runtimeRouting mihomoIdentity;
 
 in
 pkgs.testers.runNixOSTest {
@@ -24,7 +26,8 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     import json
     import shlex
-    config_core_netns = ${if config.my.proxy.coreNetns then "True" else "False"}
+    ports = ${builtins.toJSON strictPorts}
+    interfaces = ${builtins.toJSON ([ "lo" ] ++ pkgs.lib.optional config.my.proxy.coreNetns config.my.proxy.tunDev)}
 
     start_all()
     machine.wait_for_unit("multi-user.target")
@@ -55,8 +58,10 @@ pkgs.testers.runNixOSTest {
             chain = json.loads(machine.succeed("nft -j list chain inet lf_filter lf_strict_reply_guard"))
             replies = [entry['rule'] for entry in chain['nftables']
                        if any('drop' in expr for expr in entry.get('rule', {}).get('expr', []))]
-            expected_replies = 0 if mode == "proxy" else (2 if config_core_netns else 1)
-            assert len(replies) == expected_replies, (mode, replies)
+            expected = [] if mode == "proxy" else sorted((dev, port) for dev in interfaces for port in ports)
+            observed = sorted((rule['expr'][0]['match']['right'], rule['expr'][1]['match']['right'])
+                              for rule in replies)
+            assert observed == expected, (mode, observed, expected)
             previous = mode
     assert checked_legacy
     machine.succeed("nft add rule inet lf_filter lf_host_egress_guard counter drop")

@@ -2068,6 +2068,20 @@ class CoreRoutesTests(unittest.TestCase):
                     network.fake_route_plan(settings, True, [], [foreign])
                 self.assertEqual(network.fake_route_plan(settings, False, [settings], [foreign]), [])
 
+    def test_wireguard_cleanup_matches_numeric_icmp_selectors_exactly(self):
+        for family, name, number in ((4, 'icmp', '1'), (6, 'ipv6-icmp', '58')):
+            with self.subTest(family=family):
+                wanted = self.rpdb.expected(4909, ('iif', 'lo', 'ipproto', name, 'unreachable'))
+                row = dict(priority=4909, src='all', iif='lo', ipproto=f'ipproto-{number}', action='7')
+                managed = self.rpdb.normalize(row)
+                self.assertEqual(managed, wanted)
+                other = self.rpdb.normalize(dict(row, ipproto='ipproto-17'))
+                self.assertEqual(self.rpdb.rule_deletions(family, wanted, [managed, other]), 1)
+                extra = self.rpdb.normalize(dict(row, fwmark='0x1'))
+                self.assertEqual(self.rpdb.rule_deletions(family, wanted, [extra]), 0)
+                with self.assertRaisesRegex(ValueError, 'ambiguous policy rule'):
+                    self.rpdb.rule_deletions(family, wanted, [managed, extra])
+
     def test_wireguard_cleanup_skips_a_foreign_only_collision(self):
         tunnel = module('ip_tunnel')
         policy = dict(device='lf-wg-unit-fixture', priority=4900, table=763, uplinks=['ens1'],

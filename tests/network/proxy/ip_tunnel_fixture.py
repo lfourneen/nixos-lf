@@ -234,6 +234,14 @@ def udp_failures():
     check_udp_health('verified')
 
 
+def assert_tunnel_removed():
+    assert run('ip', 'link', 'show', 'lf-wg-exit', required=False).returncode
+    for family in (4, 6):
+        rules = json.loads(run('ip', '-j', f'-{family}', 'rule', 'show').stdout)
+        remaining = [rule for rule in rules if 4900 <= rule['priority'] <= 4909]
+        assert not remaining, (family, remaining)
+
+
 def check():
     EVIDENCE.mkdir()
     prepare()
@@ -252,6 +260,8 @@ def check():
     assert status == 200 and 'TunnelRelay' in json.loads(data)['proxies'], data
     assert verdict['capabilities']['icmp'] == 'verified-dual-stack', verdict
     assert verdict['capabilities']['udp_declared'] is True and verdict['capabilities']['udp'] == 'not-probed', verdict
+    # Routing waits for the core. Full readiness also requires DNS confirmation for this epoch.
+    run('proxy-control', 'wait', 'proxy', 'proxy-only', verdict['routing_epoch'])
     check_udp_health('verified')
     for target, source_address in zip(TARGETS, EXITS):
         ping(target)
@@ -310,7 +320,7 @@ def check():
     for target in TARGETS:
         ping(target)
     run('proxy-control', 'off')
-    assert run('ip', 'link', 'show', 'lf-wg-exit', required=False).returncode
+    assert_tunnel_removed()
     wait(lambda: egress.status()['mode'] == 'direct')
     check_inlets('direct')
 
@@ -342,9 +352,7 @@ def migrate():
         run('proxy-control', 'routing', 'rules', timeout=110)
         current = egress.status()
         assert current['routing_epoch'] > previous['routing_epoch'] and current['egress_requested'] is None, current
-        assert run('ip', 'link', 'show', 'lf-wg-exit', required=False).returncode
-        for family in (4, 6):
-            assert not run('ip', f'-{family}', 'rule', 'show', 'pref', '4900').stdout
+        assert_tunnel_removed()
 
     switch(base / 'specialisation/rotated-peer')
     run(*PEER, 'wg', 'set', 'wg-fixture', 'listen-port', '51822')

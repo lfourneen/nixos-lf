@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/metacubex/http"
+	"github.com/metacubex/http/httptest"
+	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/component/lfguard"
 	C "github.com/metacubex/mihomo/constant"
@@ -43,6 +45,76 @@ func TestLFManagedSpeedControllerRejectsDesktopAndVariableTargets(t *testing.T) 
 		lfSpeed(rec, req.WithContext(context.WithValue(req.Context(), lfControllerRoot{}, root)))
 		if rec.code != want {
 			t.Fatalf("root=%v response=%d", root, rec.code)
+		}
+	}
+}
+
+func TestLFManagedGroupDelayKeepsFixedSelection(t *testing.T) {
+	const target = "https://probe.fixture/delay"
+	if err := lfguard.Configure(map[string]any{
+		"prefixes": []string{"10.0.0.0/8"}, "delay-test-url": target,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lfguard.Configure(nil) })
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{"url=" + target, http.StatusOK},
+		{"url=" + target + "&keep-fixed=false", http.StatusOK},
+		{"url=" + target + "&keep-fixed=true", http.StatusOK},
+		{"url=&keep-fixed=false&keep-fixed=true", http.StatusOK},
+		{"url=" + target + "&timeout=50", http.StatusBadRequest},
+		{"url=" + target + "&expected=200", http.StatusBadRequest},
+		{"url=https://other.fixture/&keep-fixed=false", http.StatusForbidden},
+	} {
+		g := &stubSelectableGroup{name: "auto", groupType: C.URLTest, fixed: "node-a"}
+		req := httptest.NewRequest(http.MethodGet, "/group/auto/delay?timeout=5000&"+tc.query, nil)
+		ctx := context.WithValue(req.Context(), lfControllerRoot{}, true)
+		req = req.WithContext(context.WithValue(ctx, CtxKeyProxy, adapter.NewProxy(g)))
+		rec := httptest.NewRecorder()
+		lfDelayHandler(func(w http.ResponseWriter, r *http.Request) {
+			query := r.URL.Query()
+			timeout, err := strconv.Atoi(query.Get("timeout"))
+			if err != nil || timeout <= 5000 || timeout > 35001 || query.Get("url") != target {
+				t.Fatalf("wrong authorized group request: %v", query)
+			}
+			getGroupDelay(w, r)
+		}, true)(rec, req)
+		if rec.Code != tc.want || g.fixed != "node-a" {
+			t.Fatalf("%s: status=%d fixed=%q", tc.query, rec.Code, g.fixed)
+		}
+	}
+}
+
+func TestLFManagedDelayHandlersHonorRevocation(t *testing.T) {
+	const target = "https://probe.fixture/delay"
+	if err := lfguard.Configure(map[string]any{
+		"prefixes": []string{"10.0.0.0/8"}, "delay-test-url": target,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lfguard.Configure(nil) })
+	var started atomic.Int32
+	for _, group := range []bool{false, true} {
+		var proxy C.Proxy = lfDelayFixtureProxy{name: "node", started: &started}
+		handler := getProxyDelay
+		if group {
+			proxy = adapter.NewProxy(&stubSelectableGroup{name: "auto", groupType: C.Fallback, fixed: "node"})
+			handler = getGroupDelay
+		}
+		req := httptest.NewRequest(http.MethodGet, "/delay?timeout=60000&url="+target, nil)
+		ctx, revoke := context.WithCancelCause(context.WithValue(req.Context(), lfControllerRoot{}, true))
+		req = req.WithContext(context.WithValue(ctx, CtxKeyProxy, proxy))
+		rec := httptest.NewRecorder()
+		lfDelayHandler(func(w http.ResponseWriter, r *http.Request) {
+			revoke(lfguard.ErrDesktopRevoked)
+			handler(w, r)
+		}, group)(rec, req)
+		revoke(nil)
+		if rec.Code != http.StatusForbidden || started.Load() != 0 {
+			t.Fatalf("group=%t: revoked delay got %d, starts=%d", group, rec.Code, started.Load())
 		}
 	}
 }

@@ -93,15 +93,23 @@ pkgs.testers.runNixOSTest {
       ++ lib.optional hermesContainers ../guests/hermes-container-config.nix
       ++ lib.optional (ech != null || egressBrowser != null) ../../home/firefox/firefox-desktop.nix;
     my.machine.desktopUser = desktop.name;
-    # Only the synthetic desktop user can authorize route changes and direct mode here.
-    security.polkit.extraConfig = lib.mkIf chain ''
-      polkit.addRule(function(action, subject) {
-        if ((action.id == "io.github.lfourneen.mihomo.allow-direct" ||
-             action.id == "io.github.lfourneen.mihomo.change-route" ||
-             action.id == "io.github.lfourneen.mihomo.allow-rules") && subject.user == "${desktop.name}")
-          return polkit.Result.YES;
-      });
-    '';
+    # Simulate approval for the synthetic desktop user only in the VM exercising each action.
+    security.polkit.extraConfig = lib.mkMerge [
+      (lib.mkIf chain ''
+        polkit.addRule(function(action, subject) {
+          if ((action.id == "io.github.lfourneen.mihomo.allow-direct" ||
+               action.id == "io.github.lfourneen.mihomo.change-route" ||
+               action.id == "io.github.lfourneen.mihomo.allow-rules") && subject.user == "${desktop.name}")
+            return polkit.Result.YES;
+        });
+      '')
+      (lib.mkIf (managedSources && !routing) ''
+        polkit.addRule(function(action, subject) {
+          if (action.id == "io.github.lfourneen.mihomo.select-source" && subject.user == "${desktop.name}")
+            return polkit.Result.YES;
+        });
+      '')
+    ];
     users.users.${desktop.name} = { isNormalUser = true; inherit (desktop) uid home; };
     _module.args.desktopTestUser = desktop.name;
     environment.etc."netsec-desktop.json".text = builtins.toJSON {
@@ -999,6 +1007,7 @@ pkgs.testers.runNixOSTest {
     ''}
     ${pkgs.lib.optionalString targetPolicy ''
     machine.succeed("python3 /etc/netsec-target.py check")
+    ${waitForSettledProfile}
     machine.succeed("systemctl stop mihomo.service")
     machine.wait_until_succeeds("test $(jq -r .mode /run/proxy-mode/state.json) = blocked")
     machine.fail("setpriv --reuid=${toString desktop.uid} --clear-groups curl --noproxy \"\" -x http://127.0.0.1:33332 -fsS --max-time 2 http://127.0.0.1:18081/")

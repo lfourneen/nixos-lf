@@ -22,7 +22,9 @@
 | `lazy` | 布尔值 |
 | `expected-status` | HTTP 状态表达式 |
 
-不支持 `load-balance`、动态 filter、`rule-providers` 以及 provider filter/override。受控来源要求节点的数据通道必须受保护：HTTP 和 SOCKS5 须启用认证 TLS 且仅限 TCP（SOCKS5 的 TLS 保护 TCP 上的 association 协商，原生 UDP 数据报仍是明文）；Shadowsocks 须用允许的 AEAD 算法和共享密钥；VMess 须用认证 TLS 或 VMess AEAD（`alterId: 0`、允许的算法及有效 UUID）；VLESS 须在受支持传输上用认证 TLS；Trojan、Hysteria2、TUIC 和 AnyTLS 使用各自受支持的认证传输。渲染器会剔除不受支持的变体，若删完后没有可用节点或破坏了必要路由/分组就拒绝候选；受管核心也会独立复核实际应用的配置（包括恢复出来的快照）。AnyTLS 既参与 `Rule` 路由，只要节点声明了 `udp: true` 也能拿来做固定出口——它会把应用的 UDP 装进 TCP/TLS 连接里转发，所以宿主传输策略只放行到该节点的 TCP。需要靠 DNS 查 ECH 配置的节点也会排除在 `lf-remote`、受管 DNS 组 `lf-dns` 和固定出口候选之外，免得 DNS 传输叶子拨号时循环解析——它们在订阅分组里仍可使用，内联了 `ech-opts.config` 的节点也可以进受管组。
+不支持 `load-balance`、动态 filter、`rule-providers` 以及 provider filter/override。受控来源要求节点的数据通道必须受保护：HTTP 和 SOCKS5 须启用认证 TLS 且仅限 TCP（SOCKS5 的 TLS 保护 TCP 上的 association 协商，原生 UDP 数据报仍是明文）；Shadowsocks 须用允许的 AEAD 算法和共享密钥；VMess 须用认证 TLS 或 VMess AEAD（`alterId: 0`、允许的算法及有效 UUID）；VLESS 须在受支持传输上用认证 TLS；Trojan、Hysteria2、TUIC 和 AnyTLS 使用各自受支持的认证传输。渲染器会剔除不受支持的变体，若删完后没有可用节点或破坏了必要路由/分组就拒绝候选；受管核心也会独立复核实际应用的配置（包括恢复出来的快照）。AnyTLS 既参与 `Rule` 路由，只要节点声明了 `udp: true` 也能拿来做固定出口——它会把应用的 UDP 装进 TCP/TLS 连接里转发，所以宿主传输策略只放行到该节点的 TCP。
+
+需要查询 DNS 获取 ECH 配置的节点（含 TUIC）不能用作 `lf-remote`、`lf-dns`、固定出口或链式代理节点，以免节点建立连接时依赖自身承载的 DNS。渲染器会识别 `ECH_OPTS` 等大小写和下划线别名。普通订阅组仍能使用这些节点，由另一条 DNS 路径完成查询。内联了 `ech-opts.config` 的节点仍可入选。受管核心加载快照时会复查固定出口和链式节点。
 
 私有 manifest 会记下来源 ID、版本、响应摘要、转换器、策略、生成的 YAML、丢弃节点数和 geodata，并一起算进快照摘要。登记、候选和批准保存在 root 私有的 `/var/lib/mihomo-source/sources/<id>` 下，由共享 `source.lock` 保护原子的 `selected` 指针。
 
@@ -144,6 +146,8 @@ Nix 负责声明监听、mark、DNS、TUN 和目标守卫，由受管核心在�
 核心固定使用 `rule` 模式。桌面接口默认拒绝未列出的操作。禁用规则、更换提供方数据、修改存储、重启和升级等操作在两个控制接口上都被禁止。系统通过 Unix 套接字的对端凭据区分 root 和桌面请求。单跳和双跳使用相同的权限检查，包括经虚拟机转发的请求。
 
 桌面节点、分组和 provider 延迟测试都打向 `my.proxy.delayTestUrl` 指定的精确 HTTPS 端点（控制器把 Verge 内置回退 URL 映射到那里，单次拨号最多等 10 秒、批量调度最多 30 秒，只算 HTTP 成功响应，分组和 provider 批量请求跳过内置直连适配器）。桌面主动查 DNS 和常规延迟测试需要当前 **B** 授权，授权到期或撤回时控制器会取消在途请求（**C** 中仍可看状态并进行下述受限检查，root 经私有 Unix 入口发的恢复查询只用配置的探针域名）。受管核心使用统一延迟（能复用连接跑第二次请求时就报第二次耗时，恢复探针拿到首个成功响应就结束，新建应用连接的首包仍受冷 DNS、拨号和首次 TLS 握手影响）。本机延迟测试用 `https://www.gstatic.com/generate_204`，若同一轮监督器探测证明主站挂了而 `my.proxy.delayTestFallbackUrl` 经预期代理能通，桌面延迟测试可在该证明的 60 秒窗口内改用备用站（可用 `proxy-status` 看桌面延迟测试授权，等租约恢复后重测）。桌面延迟测试共用 64 个拨号槽位（每秒 64 次、突发 128 次，最多四个分组/provider 并行、每批最多 32 个拨号，所有批次共用 48 个槽位），自动延迟测试另用 10 个槽位（每秒 10 次），root 直连 Unix 控制器的健康探针有独立配额，固定出口延迟测试期间保留已选节点。
+
+对受管代理组测延迟时，核心会保留 `url-test` 和 `fallback` 组的手动选择及缓存值，即使客户端省略 `keep-fixed` 或传入 `false` 也不会清空。
 
 `rules` 的 **C** 有独立的恢复延迟检查。控制器核验当前阻断策略、代理意图和核心代次，只通过已批准的远程节点连接固定 IP 的 DoH 端点。每秒最多启动 32 次，最多同时 32 次，单个组批次最多 24 个并行任务，批次上限 35 秒。结果表示建立会话并收到首次响应的耗时，不写入普通延迟历史，不能授权应用联网。切换代次或撤销代理意图会取消检查。
 
@@ -291,7 +295,7 @@ my.proxy.ipTunnel = {
 
 ## 域名目标
 
-受管核心在 `Rule` 和统一代理模式下都关闭嗅探：域名路由看的是显式目标和 fake-IP 映射（ECH 掩护 SNI 不能替代拨号目标），字面 IP 走 IP 规则，parser 对缓存的 桌面配置也照此规范（见[浏览器 ECH 发现](browser_CN.md#ech-发现与代理兼容)）。
+受管核心在两种模式下都关闭嗅探，缓存的桌面配置也遵守这一设置。域名路由使用显式目标和 fake-IP 映射，ECH 掩护 SNI 不能替代拨号目标。字面 IP 走 IP 规则，除非 `rules` 从[真实地址应答](dns_CN.md#b受管-mihomo-dns)还原了域名。详见[浏览器 ECH 发现](browser_CN.md#ech-发现与代理兼容)。
 
 [target_guard.go](../../system/programs/mihomo/mihomo/guard/target_guard.go) 在 TCP/UDP 出站前校验应用目标。公网域名必须在核心本地解析出非空、全部为公网的答案（解析报错可重试一次）。TCP 会在选中的叶节点交错试最多 8 个已验证 IPv4/IPv6 候选（单次上限 2 秒、总截止 6 秒），每个候选都得过该叶子的出站授权——节点只收固定 IP、自己不解析域名，UDP 则为整个 association 固定单一目标。`privateTargetDomains` 里的内部后缀和已认证 MagicDNS 后缀允许拿私网答案，但照样得走本地解析、固定地址和出口授权（后缀本身既不建解析路由也不绕过共享过滤）。拨号报错就试下一候选，直到连上交付连接（乐观确认或单向代理协议以隧道建立为成功点，回退到此结束）。
 

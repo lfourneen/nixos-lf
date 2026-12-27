@@ -5,7 +5,23 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	C "github.com/metacubex/mihomo/constant"
 )
+
+func TestLFManagedRuleMatching(t *testing.T) {
+	proxies := map[string]C.Proxy{"lf-remote": nil}
+	rules, err := parseRules([]string{"DOMAIN-SUFFIX,probe.example,lf-remote"}, proxies, nil, nil, "rules")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, target := rules[0].Match(&C.Metadata{Host: "A.PrObE.Example"}, C.RuleMatchHelper{}); !ok || target != "lf-remote" {
+		t.Fatal("mixed-case host missed its protected suffix rule")
+	}
+	if _, err := parseRules([]string{"DST-PORT,443-65536,lf-remote"}, proxies, nil, nil, "rules"); err == nil {
+		t.Fatal("accepted an overflowing destination port range")
+	}
+}
 
 func TestLFManagedRuleInvariants(t *testing.T) {
 	policy := filepath.Join(t.TempDir(), "policy.json")

@@ -3,6 +3,7 @@ package dns
 import (
 	"context"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -184,6 +185,46 @@ func TestLFManagedValidationPrecedesSyntheticAnswers(t *testing.T) {
 	r.SetQuestion("unsigned.example.", D.TypeA)
 	if _, err := handler(icontext.NewDNSContext(context.Background()), r); err == nil || calls != 1 {
 		t.Fatal("validator outage bypassed", err, calls)
+	}
+}
+
+func TestLFManagedRealAddressMapping(t *testing.T) {
+	for _, tc := range []struct {
+		mode    C.DNSMode
+		disable bool
+		mapped  bool
+	}{
+		{C.DNSFakeIP, true, false},
+		{C.DNSFakeIP, false, true},
+		{C.DNSMapping, false, true},
+	} {
+		pool, err := fakeip.New(fakeip.Options{IPNet: netip.MustParsePrefix("198.18.0.0/16"), Size: 32})
+		if err != nil {
+			t.Fatal(err)
+		}
+		skip := &fakeip.Skipper{Mode: C.FilterWhiteList}
+		mapper := NewEnhancer(EnhancerConfig{EnhancedMode: tc.mode, FakeIPPool: pool,
+			FakeIPSkipper: skip, FakeIPDisableMapping: tc.disable})
+		service := NewService(NewResolverFromClient(&lfRawTransportClient{address: "203.0.113.7"}), mapper)
+		query := func(name string) netip.Addr {
+			t.Helper()
+			reply, err := service.ServeMsg(context.Background(), new(D.Msg).SetQuestion(name+".", D.TypeA))
+			if err != nil || len(reply.Answer) != 1 {
+				t.Fatal("unexpected address reply", reply, err)
+			}
+			return netip.MustParseAddr(reply.Answer[0].(*D.A).A.String())
+		}
+		real := query("real.example")
+		if host, ok := mapper.FindHostByIP(real); real.String() != "203.0.113.7" || ok != tc.mapped || (ok && host != "real.example") {
+			t.Fatalf("%+v: real address %s mapped to %q", tc, real, host)
+		}
+		if tc.mode == C.DNSFakeIP {
+			skip.Mode = C.FilterBlackList
+			fake := query("fake.example")
+			if host, ok := mapper.FindHostByIP(fake); !ok || host != "fake.example" || !pool.Exist(fake) {
+				t.Fatalf("%+v: lost synthetic mapping for %s", tc, fake)
+			}
+		}
 	}
 }
 

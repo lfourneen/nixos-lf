@@ -472,6 +472,10 @@ class SourceTests(unittest.TestCase):
         relay = dict(endpoint, type='socks5', port=444, udp=True)
         protected = dict(endpoint, type='http', tls=True, udp=False)
         rejected = [
+            dict(endpoint, type='naive'),
+            dict(endpoint, type='sudoku', version=2),
+            dict(endpoint, type='tailscale', **{'advertise-tags': ['tag:fixture']}),
+            dict(endpoint, type='gost-relay', network='ws'),
             dict(endpoint, type='http', tls=False),
             dict(endpoint, type='socks5', udp=False),
             dict(endpoint, type='socks5', tls=True, UDP=True),
@@ -637,20 +641,29 @@ class SourceTests(unittest.TestCase):
         self.assertEqual([node['name'] for node in w.load(kept)['proxies']], ['n', 'insecure', 'nested'])
 
     def test_ech_query_nodes_stay_out_of_the_system_leaf(self):
-        queried = dict(NODE, name='ech', **{'ech-opts': {'enable': True, 'query-server-name': 'cloudflare-ech.com'}})
-        inline = dict(NODE, name='inline', **{'ech-opts': {'enable': True, 'config': 'AEX+'}})
-        document = dict(DOC, proxies=[queried, NODE, inline],
-                        **{'proxy-groups': [{'name': 'P', 'type': 'select', 'proxies': ['ech', 'n', 'inline']}]})
-        out = w.load(w.render(document, {}, {}))
-        leaf = next(group for group in out['proxy-groups'] if group['name'] == 'lf-remote')
-        self.assertEqual(leaf['proxies'], ['n', 'inline'])
-        self.assertEqual([node['name'] for node in out['proxies']], ['ech', 'n', 'inline'])
-        saved = {}
-        w.render(document, {}, {'lf-private-targets': {'proxy-only': True}}, source=saved)
-        self.assertEqual([node['name'] for node in w.egress_nodes(saved)], ['n', 'inline'])
-        with self.assertRaises(w.Refused):
-            w.render(dict(DOC, proxies=[queried],
-                          **{'proxy-groups': [{'name': 'P', 'type': 'select', 'proxies': ['ech']}]}), {}, {})
+        tuic = {'name': 'ech', 'type': 'tuic', 'server': '1.1.1.1', 'port': 443}
+        inline = dict(tuic, name='inline', ech_opts={'enable': True, 'CONFIG': 'AEX+'})
+        policy = {'lf-dns-transport': {'dns': {'nameserver': ['https://1.1.1.1/dns-query#lf-dns']}},
+                  'lf-private-targets': {'require-protected-node-transport': True}}
+        for key in ('ech-opts', 'ECH-Opts', 'ech_opts'):
+            with self.subTest(key=key):
+                queried = dict(tuic, **{key: {'enable': True, 'query-server-name': 'ech.fixture'}})
+                document = dict(DOC, proxies=[queried, NODE, inline],
+                                **{'proxy-groups': [{'name': 'P', 'type': 'select', 'proxies': ['ech', 'n', 'inline']}]})
+                out = w.load(w.render(document, {}, policy))
+                groups = {group['name']: group['proxies'] for group in out['proxy-groups']}
+                self.assertEqual(groups['P'], ['ech', 'n', 'inline'])
+                self.assertEqual(groups['lf-remote'], ['n', 'inline'])
+                self.assertCountEqual(groups['lf-dns'], ['n', 'inline'])
+                self.assertEqual([node['name'] for node in w.egress_nodes(out)], ['n', 'inline'])
+                strict = {'lf-private-targets': {'proxy-only': True, 'single-egress': True}}
+                with self.assertRaisesRegex(w.Refused, 'selected egress unavailable'):
+                    w.render(document, {}, strict, egress_id=w.node_identity(queried))
+                with self.assertRaisesRegex(w.Refused, 'empty nodes'):
+                    w.render(dict(DOC, proxies=[queried],
+                                  **{'proxy-groups': [{'name': 'P', 'type': 'select', 'proxies': ['ech']}]}), {}, {})
+        with self.assertRaisesRegex(w.Refused, 'ambiguous node transport'):
+            w.ech_lookup(dict(tuic, ech_opts={'enable': True, 'config': '', 'CONFIG': 'AEX+'}))
 
     def test_prepare_reports_the_failing_pipeline_stage(self):
         request = {'registry': {'id': 'fixture', 'subscription': {'url': 'https://s.example/'}}, 'policy': {}}

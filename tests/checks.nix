@@ -594,7 +594,7 @@ let
         managedSources = true;
         assurance = true;
         routing = true;
-        ipTunnelRelay = self.inputs.nixpkgs-unstable.legacyPackages.${system}.mihomo;
+        ipTunnelRelay = self.nixosConfigurations.lfour.pkgs.mihomo;
       };
 
       proxy-dns-strict-vm = import ./network/proxy/control-vm.nix {

@@ -689,6 +689,38 @@ func TestRequiredNodeTransport(t *testing.T) {
 	}
 }
 
+func TestFixedTransportDoesNotDependOnItsOwnDNS(t *testing.T) {
+	for _, tc := range []struct {
+		kind          string
+		single, chain bool
+	}{
+		{"tuic", false, false},
+		{"tuic", true, false},
+		{"trojan", false, true},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			ConfigureT(t, map[string]any{
+				"prefixes": []string{"10.0.0.0/8"}, "require-protected-node-transport": true,
+				"proxy-only": tc.single, "single-egress": tc.single, "chain": tc.chain,
+				"identity-dnssec": "127.0.0.1:1059",
+			})
+			opts := map[string]any{"ENABLE": true}
+			node := map[string]any{"type": tc.kind, "ECH_OPTS": opts}
+			if err := CheckProxy(node); (err != nil) != (tc.single || tc.chain) {
+				t.Fatalf("dynamic ECH: %v", err)
+			}
+			opts["CONFIG"] = "AEX+"
+			if err := CheckProxy(node); err != nil {
+				t.Fatalf("inline ECH: %v", err)
+			}
+			opts["config"] = ""
+			if CheckProxy(node) == nil {
+				t.Fatal("accepted conflicting ECH config aliases")
+			}
+		})
+	}
+}
+
 func TestGUITransportFixture(t *testing.T) {
 	contents, err := os.ReadFile(os.Getenv("LF_MANAGED_TEST_TRANSPORT"))
 	if err != nil {

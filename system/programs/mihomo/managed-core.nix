@@ -13,7 +13,10 @@ let
     my = config.my // {
       proxy = config.my.proxy // {
         tunMode = false;
-        managedDns = config.my.proxy.managedDns // { enhanced-mode = "redir-host"; };
+        managedDns = config.my.proxy.managedDns // {
+          enhanced-mode = "redir-host";
+          fake-ip-disable-mapping = false;
+        };
       };
     };
   };
@@ -33,14 +36,18 @@ let
     ];
   };
 
-  managedCore = pkgs.unstable.mihomo.overrideAttrs (old: {
+  managedCore = pkgs.mihomo.overrideAttrs (old: {
+    # Controlled sources do not admit Naive. Omit its Chromium client too.
+    tags = old.tags ++ [ "no_naive" ];
     doCheck = true;
     checkPhase = ''
       runHook preCheck
+      export GOFLAGS="$GOFLAGS -tags=$(concatStringsSep , tags) -p=$NIX_BUILD_CORES"
       export LF_MANAGED_TEST_POLICY=${pkgs.writeText "mihomo-managed-test-policy.json" (builtins.toJSON (testPolicy config.my.proxy.managedProfile))}
       export LF_MANAGED_TEST_HTTP_POLICY=${pkgs.writeText "mihomo-managed-test-http-policy.json" (builtins.toJSON (testPolicy httpOnlyPolicy))}
       export LF_MANAGED_TEST_TRANSPORT=${../../../tests/network/proxy/protected-transport.json}
-      go test -mod=vendor ./config ./hub/route -run '^TestLFManaged' -count=1
+      go test -mod=vendor ./config ./hub/route -run '^(TestLFManaged|TestLFUnmanaged|TestGetGroupDelayKeepFixed)' -count=1
+      go test -mod=vendor ./common/utils -run '^TestNew(Unsigned|Signed)RangesOutOfRange$' -count=1
       go test -mod=vendor ./listener/sing_tun -run '^TestLFManaged' -count=1
       go test -mod=vendor ./adapter/inbound ./transport/socks5 -count=1
       go test -mod=vendor github.com/metacubex/sing-tun -run '^TestLFManaged' -count=1

@@ -8,7 +8,7 @@ The network stack carries local patches for Mihomo, `sing-tun`, Gost, and `dnsma
 
 ## Build integration
 
-[flake.lock](../flake.lock) pins the upstream sources: Stable Nixpkgs supplies Gost, `dnsmasq`, Unbound, and Firefox, while Unstable supplies the Mihomo core (the local WebUI and source broker live in this repository rather than an external GUI package).
+[flake.lock](../flake.lock) pins Stable Nixpkgs for Gost, `dnsmasq`, Unbound, and Firefox. The [Mihomo overlay](../system/programs/mihomo/overlay.nix) pins a MetaCubeX release and its Go dependencies directly. Unstable supplies the Go builder. The service, validator, exit guest and tests use the patched `my.proxy.managedCore`. The IP tunnel VM uses the unpatched `pkgs.mihomo` from the same release for its remote relay.
 
 [managed-core.nix](../system/programs/mihomo/managed-core.nix) builds the managed core and [package.nix](../system/programs/gost/package.nix) builds the relay, with Go patches applied during their respective build phases—remember to include any new patches or tests in the corresponding fileset so the builder picks them up.
 
@@ -33,6 +33,22 @@ The network stack carries local patches for Mihomo, `sing-tun`, Gost, and `dnsma
 | Sunshine | [sunshine.nix](../system/programs/sunshine.nix) | On-demand Desktop service, local administration, no UPnP; retain CUDA and verify the exact package in the configured CUDA cache with local builds disabled |
 
 ## Mihomo
+
+### Updating the upstream release
+
+1. Review the [MetaCubeX releases](https://github.com/MetaCubeX/mihomo/releases) and compare each tag since the current pin. Check the hook points below and the vendored `sing-tun` diff. For a core-only update, keep `flake.lock` unchanged.
+2. Set `version` in [overlay.nix](../system/programs/mihomo/overlay.nix). Fetch the unpacked source hash for that tag, then set `hash` to the reported value.
+
+   ```sh
+   version=$(nix eval --raw .#nixosConfigurations.lfour.pkgs.mihomo.version)
+   nix store prefetch-file --unpack --name source --json \
+     "https://github.com/MetaCubeX/mihomo/archive/refs/tags/v$version.tar.gz"
+   ```
+
+3. Set `vendorHash = lib.fakeHash;` temporarily and run `nix build --no-link .#nixosConfigurations.lfour.pkgs.mihomo.goModules`. Review the dependency changes and replace the placeholder with the reported `got` hash. Run `nix build --no-link .#checks.x86_64-linux.proxy-core` with the final hashes.
+4. Run `python3 scripts/maintainer.py --plan-pins` and review the four Mihomo fingerprint fields. Sync with `python3 scripts/maintainer.py`, then run `proxy-upgrade-review` and the [selected checks](#source-compatibility-checks). Keep the overlay, patch changes and fingerprint together.
+
+### Maintaining local patches
 
 The shared domain filter lives in [dns_filter.go](../system/programs/mihomo/mihomo/guard/dns_filter.go), [target_guard.go](../system/programs/mihomo/mihomo/guard/target_guard.go), and [blocklist.nix](../system/config/network/dns/blocklist.nix). Its hooks in `dns.newHandler` and `Resolver.ExchangeContext` must sit ahead of hosts, fake-IP, cached replies, and bootstrap upstream queries (including non-address RR types), and application targets must pass the suffix filter before private-domain exemptions. Keep `dnsmasq`'s longest-suffix and tie-breaking exception semantics intact, reject unreadable/invalid immutable list data, include filter payloads/tests in the package fileset, and keep the `./dns` Go tests passing.
 
@@ -105,7 +121,7 @@ The [drop summary](operations.md#drop-counters) in [inspect.py](../system/config
 
 ### Source compatibility checks
 
-`sources.json` records the source, vendored dependency, and primary Nixpkgs recipe fingerprints that normal system builds compare with the selected packages. It also lists entrypoints, invariants, and regression checks per component. A Mihomo fingerprint change selects checks for its vendored `sing-tun` and `socks` dependencies. [Fingerprint inventory](../system/config/network/maintenance/sources.json) · [Fingerprint expressions](../system/config/network/maintenance/fingerprints.nix)
+`sources.json` records the source, vendored dependency, and primary package recipe fingerprints that normal system builds compare with the selected packages. The Mihomo recipe fingerprint covers the local overlay. The inventory also lists entrypoints, invariants, and regression checks per component. A Mihomo fingerprint change selects checks for its vendored `sing-tun` and SOCKS handling. [Fingerprint inventory](../system/config/network/maintenance/sources.json) · [Fingerprint expressions](../system/config/network/maintenance/fingerprints.nix)
 
 Preview lock and baseline changes (use `nix flake update <input>` to bump a single input, and `nix build --dry-run .#nixosConfigurations.lfour.config.system.build.toplevel` to preview downloads/builds):
 

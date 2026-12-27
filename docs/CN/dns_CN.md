@@ -82,6 +82,8 @@ my.proxy.dnsEncryption = "strict";
 
 受管 DNS 定义在 [profile.nix](../../system/config/network/proxy/profile.nix)。TUN 模式用 fake-IP（默认 `198.18.0.1/16`）、固定 blacklist 过滤模式和 DNS hijack，本地域及部分连通性/STUN 名称返回真实地址（fake-IP 过滤只改解析不改路由）；HTTP-only 模式（`tunMode=false`）则用 `redir-host`。
 
+TUN 下，单跳和双跳的 `proxy-only` 都开启 `dns.fake-ip-disable-mapping`。真实地址应答不会把域名关联到访问同一 IP 的其他连接，合成地址仍可还原请求域名。`rules` 保留真实地址映射，让桌面 HTTPS 探针 `connectivitycheck.gstatic.com` 等例外仍能命中域名规则。这个模式下，共用同一真实 IP 的连接可能沿用最近解析的域名。
+
 启用 `localDnssec=true` 后，应用 DNS 转交给 `127.0.0.1:1055` 上的私有 Unbound，节点和解析器引导则走 `127.0.0.1:1056` 上的独立验证器——两者都住在核心命名空间里，和宿主机相同端口的服务井水不犯河水，各自维护从锁定 `dns-root-data` 初始化的持久 RFC 5011 信任锚并忽略客户端 CD 请求。它们再通过 TCP loopback 分别把查询转给私有 Mihomo 传输监听（应用用 1057，引导用 1058），原样传递 DNSSEC 材料，不做 hosts 替换、fake-IP 合成或普通缓存复用。
 
 应用验证器需要父区和目标区的 `DS`、`DNSKEY`、`NSEC`、`NSEC3` 等记录和 RFC 5011 密钥标签应答。私有分流和显式域名策略优先，匹配的查询始终使用指定的解析路径。其他校验查询在 `rules` 下先走默认上游。使用受控来源时，`lf-dns` 返回 `SERVFAIL`、`REFUSED`、截断应答或连接失败，核心会立即经 `lf-remote` 重试相同的 DoH 端点。首选路径 500 毫秒后还没答复时，备用路径也会开始查询。两条路径共用 1 秒，先拿到可用应答的路径胜出。

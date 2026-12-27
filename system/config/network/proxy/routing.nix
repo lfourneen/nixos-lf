@@ -28,6 +28,7 @@ let
       # Runtime proxy-only keeps every DNS role on the fixed remote leaf.
       validation-nameserver = [ ];
     };
+    "dns.fake-ip-disable-mapping" = p.tunMode;
     "dns.nameserver-policy" = { };
   } // lib.optionalAttrs (p.ipTunnel != null) { lf-ip-tunnel = p.ipTunnelPolicy; };
 

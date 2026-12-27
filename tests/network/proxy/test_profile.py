@@ -47,6 +47,7 @@ for case in json.loads(Path(sys.argv[1]).read_text()):
     assert all(data[key] == 0 for key in ('port', 'socks-port', 'redir-port'))
     assert all(key not in data for key in ('inet6-address', 'congestion-controller', 'route-exclude-address'))
     assert data['dns']['enhanced-mode'] == ('fake-ip' if expected['tun'] else 'redir-host')
+    assert data['dns']['fake-ip-disable-mapping'] is (expected['tun'] and expected['proxyOnly'])
     assert data['dns']['fake-ip-range'] == expected['fakeIpRange']
     assert all(name in data['dns']['fake-ip-filter'] for name in expected['realTimeNames'])
 

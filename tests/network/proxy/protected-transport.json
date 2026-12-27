@@ -1,4 +1,8 @@
 [
+  {"accept": false, "node": {"name": "Naive", "type": "naive"}},
+  {"accept": false, "node": {"name": "Sudoku v2", "type": "sudoku", "version": 2}},
+  {"accept": false, "node": {"name": "Tailscale", "type": "tailscale", "advertise-tags": ["tag:fixture"]}},
+  {"accept": false, "node": {"name": "GOST WebSocket", "type": "gost-relay", "network": "ws"}},
   {"accept": false, "node": {"name": "Legacy VMess", "type": "vmess", "tls": false, "alterId": 1, "cipher": "auto", "uuid": "b1b79275-9dea-4046-93b7-b06d7bc594a6"}},
   {"accept": false, "node": {"name": "VMess missing alterId", "type": "vmess", "cipher": "auto", "uuid": "b1b79275-9dea-4046-93b7-b06d7bc594a6"}},
   {"accept": false, "node": {"name": "VMess nil UUID", "type": "vmess", "cipher": "auto", "alterId": 0, "uuid": "00000000-0000-0000-0000-000000000000"}},

@@ -38,10 +38,10 @@
       "recipe": "a9dddb3b0292ecd8b3d3f57c28a9c793eeef0080aaf7581902b67e17423917f2"
     },
     "mihomo": {
-      "version": "1.19.34",
-      "source": "sha256-5sdl+Zodfvo/qaa5zLlj2PaaFoOf3xFScyRLw5a2Oqo=",
-      "dependencies": "sha256-29dWXUPyrlzHIxhss8aYuVmb8Wx4rPyNxjT2mmUI/LI=",
-      "recipe": "378b9928b67ef0ba3ed058ebccc50ff2396227418ba8316d3ea3ce87a623d1c8"
+      "version": "1.19.36",
+      "source": "sha256-5AxPq3unmIZ5GbUqlDq7nIoyRk+rGk/6fs6gRT/DG8I=",
+      "dependencies": "sha256-uTtvsG24Rn91I1g8pABR33B/1ViXnDUhrUjTqXWVg7A=",
+      "recipe": "be3e1907f6cfa3e24b12f438ffa90e4b4ee065425ceea83a0c5de83ecabd4dba"
     },
     "networkmanager": {
       "version": "1.58.1",
@@ -94,6 +94,8 @@
       "checks": [
         "proxy-core",
         "proxy-profile",
+        "proxy-source",
+        "proxy-source-config",
         "proxy-regressions",
         "proxy-control-config",
         "proxy-control-vm",
@@ -114,8 +116,11 @@
         "proxy-ip-tunnel-vm"
       ],
       "entrypoints": [
+        "system/programs/mihomo/overlay.nix: MetaCubeX release, Go module hash and build flags",
+        "system/programs/mihomo/service/source_worker.py: ECH lookup and transport eligibility",
         "config/config.go: ParseRawConfig, RawConfig/RawTun schema and controller General",
-        "hub/route: router middleware and PATCH decode/validate/apply",
+        "hub/route: router middleware, group delay selection and PATCH decode/validate/apply",
+        "listener/inbound/base.go and common/utils/range.go: numeric listener ports and bounded ranges",
         "dns: middleware before hosts/cache/fake-IP, Resolver.ExchangeContext and DNS dial metadata",
         "adapter/adapter.go: actual selected TCP/UDP leaf; adapter/outbound/direct.go",
         "tunnel/tunnel.go and tunnel/connection.go: target pinning and reused UDP provenance",
@@ -127,6 +132,8 @@
       ],
       "invariants": [
         "Root profile, Merge template and live controller/health invariants agree; duplicate/noncanonical PATCH and unlisted writes fail closed.",
+        "Group delay requests preserve managed fixed selections. Dynamic ECH nodes stay out of bootstrap selectors and fixed exits.",
+        "Proxy-only fake-IP excludes real-answer domain mappings. Rules keeps domain routing for filtered names. Both retain synthetic address lookup.",
         "Shared suffix filtering precedes resolution and application dials; real addresses are pinned through remote leaves.",
         "proxyOnly refuses application DIRECT/COMPATIBLE, including renamed/nested leaves and rule-routed DNS; explicit bootstrap remains scoped.",
         "UDP mappings retain the actual leaf and target, and recheck current inlet/port/grants on cached writes.",

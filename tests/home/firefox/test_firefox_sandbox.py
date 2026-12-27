@@ -55,7 +55,7 @@ def publish(mode, variant=None):
         active.mkdir(exist_ok=True)
         (active / 'policy.json').unlink(missing_ok=True)
         (active / 'policy.json').symlink_to(path)
-        routing = dict(routing_requested=mode, routing_applied=mode, routing_epoch=version,
+        routing = dict(isolation_backend='microvm', routing_requested=mode, routing_applied=mode, routing_epoch=version,
                        routing_policy_digest=digest, routing_phase='ready',
                        egress_epoch=version, egress_requested='c' * 64 if mode == 'proxy-only' else None)
         state.update(routing, routing_schema=1, authorization_lease_seconds=60)

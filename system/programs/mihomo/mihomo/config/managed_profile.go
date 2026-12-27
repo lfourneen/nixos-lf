@@ -375,6 +375,16 @@ func lfManagedProfileDefaults(raw *RawConfig) error {
 			}
 		}
 	}
+	// JSON numbers arrive as floats. Restore exact integer ports so Mihomo's
+	// listener parser sees the same values as in YAML and checks their range.
+	for _, listener := range raw.Listeners {
+		port := reflect.ValueOf(listener["port"])
+		if port.Kind() == reflect.Float64 || port.Kind() == reflect.Float32 {
+			if n := port.Float(); n == float64(int(n)) {
+				listener["port"] = int(n)
+			}
+		}
+	}
 	if value, ok := policy["geo-auto-update"].(bool); ok {
 		raw.GeoAutoUpdate = value
 	}
@@ -383,6 +393,9 @@ func lfManagedProfileDefaults(raw *RawConfig) error {
 	}
 	if enabled, ok := policy["dns.ipv6"].(bool); ok {
 		raw.DNS.IPv6 = enabled
+	}
+	if disable, ok := policy["dns.fake-ip-disable-mapping"].(bool); ok {
+		raw.DNS.FakeIPDisableMapping = disable
 	}
 	if enabled, ok := policy["sniffer.enable"].(bool); ok {
 		// The strict system policy owns sniffing, including cached profiles.

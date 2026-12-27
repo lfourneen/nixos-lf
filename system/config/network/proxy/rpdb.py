@@ -21,7 +21,11 @@ def normalize(rule):
             del value['protocol']
     if 'ipproto' in value:
         protocol = str(value['ipproto'])
-        value['ipproto'] = {'icmp': '1', 'ipv6-icmp': '58', 'icmpv6': '58'}.get(protocol, protocol)
+        # ip -N -j can render ICMP selectors as ipproto-<number>.
+        value['ipproto'] = {
+            'icmp': '1', 'ipproto-1': '1',
+            'ipv6-icmp': '58', 'icmpv6': '58', 'ipproto-58': '58',
+        }.get(protocol, protocol)
     if 'fwmark' in value:
         value['fwmark'] = int(str(value['fwmark']), 0)
         if 'fwmask' in value and int(str(value['fwmask']), 0) == 0xffffffff:

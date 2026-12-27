@@ -411,10 +411,8 @@ replace(root / "hub/route/server.go", "\tr := chi.NewRouter()\n\tcors.Apply(r)",
         "\tr := chi.NewRouter()\n\tlfPolicyUse(r)\n\tcors.Apply(r)")
 replace(root / "hub/route/server.go", '\t\tunixServer = server',
         '\t\tserver.ConnContext = lfControllerPeer\n\t\tunixServer = server')
-replace(root / "hub/route/proxies.go", '\n\t"strconv"\n\t"time"\n', '\n')
-replace(root / "hub/route/proxies.go", '\n\t"github.com/metacubex/mihomo/common/utils"', '')
 replace(root / "hub/route/proxies.go", '\t\tr.Get("/delay", getProxyDelay)',
-        '\t\tr.Get("/delay", lfDesktopRequest(getProxyDelay, false))\n\t\tr.Get("/session", lfSessionCheck)\n'
+        '\t\tr.Get("/delay", lfDelayHandler(getProxyDelay, false))\n\t\tr.Get("/session", lfSessionCheck)\n'
         '\t\tr.Get("/recovery-delay", lfRecoveryDelay)\n'
         '\t\tr.Get("/speed", lfSpeed)\n'
         '\t\tr.Get("/selection", lfSelection)\n\t\tr.Put("/selection", lfSelection)\n'
@@ -451,84 +449,29 @@ replace(selector, '\treturn &Selector{',
         '\ts := &Selector{')
 replace(selector, '\t\tselected:   selectorOption.DefaultSelected,\n', '')
 replace(selector, '\t}, nil\n}', '\t}\n\ts.ForceSet(selectorOption.DefaultSelected)\n\treturn s, nil\n}')
-replace(root / "hub/route/proxies.go", '''	query := r.URL.Query()
-	url := query.Get("url")
-	timeout, err := strconv.ParseInt(query.Get("timeout"), 10, 16)
-	if err != nil {
-		render.Status(r, http.StatusBadRequest)
-		render.JSON(w, r, ErrBadRequest)
-		return
-	}
-
-	expectedStatus, err := utils.NewUnsignedRanges[uint16](query.Get("expected"))
-	if err != nil {
-		render.Status(r, http.StatusBadRequest)
-		render.JSON(w, r, ErrBadRequest)
-		return
-	}
-
-	proxy := r.Context().Value(CtxKeyProxy).(C.Proxy)
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*time.Duration(timeout))
-	defer cancel()
-
-	delay, err := proxy.URLTest(ctx, url, expectedStatus)
-	if ctx.Err() != nil {''', '''	call := lfStartDelay(w, r, "")
-	if call == nil { return }
-	defer call.stop()
-	proxy := r.Context().Value(CtxKeyProxy).(C.Proxy)
-	delay, err := proxy.URLTest(call.ctx, call.target, call.expected)
-	if call.refuseRevoked(w, r) { return }
-	if call.ctx.Err() != nil {''')
-replace(root / "hub/route/groups.go", '\n\t"context"\n\t"strconv"\n\t"time"\n', '')
-replace(root / "hub/route/groups.go", '\n\t"github.com/metacubex/mihomo/common/utils"', '')
+# Let the upstream handlers parse the authorized query and implement keep-fixed.
+# Individual probes also need to inherit desktop cancellation, as groups already do.
 replace(root / "hub/route/groups.go", 'r.Get("/delay", getGroupDelay)',
-        'r.Get("/delay", lfDesktopRequest(getGroupDelay, false))')
-replace(root / "hub/route/groups.go", '''	if selectAble, ok := proxy.Adapter().(outboundgroup.SelectAble); ok && proxy.Type() != C.Selector {
-		selectAble.ForceSet("")
-		cachefile.Cache().SetSelected(proxy.Name(), "")
-	}
-
-	query := r.URL.Query()
-	url := query.Get("url")
-	timeout, err := strconv.ParseInt(query.Get("timeout"), 10, 32)
-	if err != nil {
-		render.Status(r, http.StatusBadRequest)
-		render.JSON(w, r, ErrBadRequest)
-		return
-	}
-
-	expectedStatus, err := utils.NewUnsignedRanges[uint16](query.Get("expected"))
-	if err != nil {
-		render.Status(r, http.StatusBadRequest)
-		render.JSON(w, r, ErrBadRequest)
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), time.Millisecond*time.Duration(timeout))
-	defer cancel()
-
-	dm, err := group.URLTest(ctx, url, expectedStatus)''', '''	call := lfStartDelay(w, r, proxy.Name())
-	if call == nil { return }
-	defer call.stop()
-	if selectAble, ok := proxy.Adapter().(outboundgroup.SelectAble); ok && proxy.Type() != C.Selector {
-		selectAble.ForceSet("")
-		cachefile.Cache().SetSelected(proxy.Name(), "")
-	}
-	dm, err := group.URLTest(call.ctx, call.target, call.expected)
-	if call.refuseRevoked(w, r) { return }''')
+        'r.Get("/delay", lfDelayHandler(getGroupDelay, true))')
+replace(root / "hub/route/proxies.go", 'context.WithTimeout(context.Background(),',
+        'context.WithTimeout(r.Context(),')
+for filename, call in [
+        ("groups.go", "dm, err := group.URLTest(ctx, url, expectedStatus)"),
+        ("proxies.go", "delay, err := proxy.URLTest(ctx, url, expectedStatus)")]:
+    replace(root / "hub/route" / filename, call,
+            call + '\n\tif lfRefuseRevoked(w, r, ctx) { return }')
 replace(root / "hub/route/provider.go", '\t"context"',
         '\t"context"\n\n\t"github.com/metacubex/mihomo/component/lfguard"')
 replace(root / "hub/route/provider.go", 'r.Get("/healthcheck", healthCheckProvider)',
         'r.Get("/healthcheck", lfDesktopRequest(healthCheckProvider, false))')
 replace(root / "hub/route/provider.go", 'r.Get("/healthcheck", getProxyDelay)',
-        'r.Get("/healthcheck", lfDesktopRequest(getProxyDelay, false))')
+        'r.Get("/healthcheck", lfDelayHandler(getProxyDelay, false))')
 replace(root / "hub/route/provider.go", '\tprovider.HealthCheck()\n\trender.NoContent(w, r)', '''	if lfguard.ManagedDelay() {
 		call := lfProviderDelay(w, r, provider.Name())
 		if call == nil { return }
 		defer call.stop()
 		lfguard.TestDelayBatch(call.ctx, provider.Proxies(), call.target, nil)
-		if call.refuseRevoked(w, r) { return }
+		if lfRefuseRevoked(w, r, call.ctx) { return }
 		if call.ctx.Err() != nil {
 			lfRefuseDelay(w, r, http.StatusGatewayTimeout, "provider delay tests timed out")
 			return
@@ -541,22 +484,6 @@ replace(root / "hub/route/dns.go", 'r.Get("/query", queryDNS)',
         'r.Get("/query", lfDesktopRequest(queryDNS, true))')
 replace(root / "hub/route/dns.go", 'context.WithTimeout(context.Background(), resolver.DefaultDNSTimeout)',
         'context.WithTimeout(r.Context(), resolver.DefaultDNSTimeout)')
-# Weak decoding renders a float as a string with 'E' notation, so a JSON
-# round-tripped port such as 7898 becomes "7.898E+03" and the listener range
-# parser rejects the whole profile. Format like upstream mapstructure instead.
-replace(root / "common/structure/structure.go",
-        "val.SetString(strconv.FormatFloat(dataVal.Float(), 'E', -1, dataVal.Type().Bits()))",
-        "val.SetString(strconv.FormatFloat(dataVal.Float(), 'f', -1, dataVal.Type().Bits()))")
-# Decimal float ports now reach the unsigned range parser. Reject values that
-# do not fit its target type instead of wrapping (for example 65536 to port 0).
-replace(root / "common/utils/range.go",
-        "func parseUnsigned[T constraints.Unsigned](s string) (T, error) {\n"
-        "\tif val, err := strconv.ParseUint(s, 10, 64); err == nil {\n"
-        "\t\treturn T(val), nil",
-        "func parseUnsigned[T constraints.Unsigned](s string) (T, error) {\n"
-        "\tif val, err := strconv.ParseUint(s, 10, 64); err == nil {\n"
-        "\t\tif uint64(T(val)) != val { return 0, strconv.ErrRange }\n"
-        "\t\treturn T(val), nil")
 source = Path(__file__).parent.parent
 replace(root / "main.go", 'if len(os.Args) > 1 && os.Args[1] == "convert-ruleset" {',
         'if len(os.Args) == 2 && os.Args[1] == "lf-probe-exits" {\n'

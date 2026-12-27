@@ -841,6 +841,15 @@ func (p *policy) checkProtectedTransport(mapping map[string]any) bool {
 	if !strictCertificateChecks(mapping) {
 		return false
 	}
+	// A restored fixed exit or chain must be dialable before its own
+	// encrypted DNS transport is available. Keep ordinary Rules nodes usable.
+	if options, ok := fields["ech-opts"].(map[string]any); ok {
+		ech := transportFields(options)
+		inline, _ := ech["config"].(string)
+		if ech == nil || ((p.SingleEgress || p.Chain) && ech["enable"] != false && strings.TrimSpace(inline) == "") {
+			return false
+		}
+	}
 	kind, _ := fields["type"].(string)
 	network := ""
 	if value, present := fields["network"]; present {

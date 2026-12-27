@@ -95,6 +95,8 @@ pkgs.runCommand "source-and-browser-config" { nativeBuildInputs = [ pkgs.python3
   assert transport['proxy-server-nameserver'] == ['https://223.5.5.5/dns-query']
   assert policy['dns.proxy-server-nameserver'] == ['tcp://127.0.0.1:${toString c.my.machine.ports.socketGuestDns}#DIRECT']
   strict = json.loads(Path('${c.my.proxy.routingPolicies.proxy-only}').read_text())
+  assert policy['dns.fake-ip-disable-mapping'] is False
+  assert strict['dns.fake-ip-disable-mapping'] is True
   assert strict['lf-private-targets']['single-egress'] is True
   assert strict['lf-private-targets']['require-protected-node-transport'] is True
   assert routing['validator_port'] != routing['infrastructure_validator_port']
@@ -105,6 +107,7 @@ pkgs.runCommand "source-and-browser-config" { nativeBuildInputs = [ pkgs.python3
   assert strict['lf-dns-transport']['validation-nameserver'] == []
   for mode in ('rules', 'proxy-only'):
       chain = json.loads(Path(routing['policies']['chain-' + mode]).read_text())
+      assert chain['dns.fake-ip-disable-mapping'] is (mode == 'proxy-only')
       guard = chain['lf-private-targets']
       assert guard['chain'] and guard['proxy-only'] == (mode == 'proxy-only')
       assert guard['strict-inlets'] == ['lf-strict', 'lf-identity']

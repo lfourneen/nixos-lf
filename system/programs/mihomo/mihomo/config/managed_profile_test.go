@@ -225,6 +225,30 @@ func TestLFManagedSystemControlsShadowGUIConfig(t *testing.T) {
 	}
 }
 
+func TestLFManagedDNSMappingFollowsPolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.json")
+	t.Setenv("LF_MANAGED_PROXY_POLICY", path)
+	for _, disable := range []bool{true, false} {
+		policy, _ := json.Marshal(map[string]bool{"dns.fake-ip-disable-mapping": disable})
+		if err := os.WriteFile(path, policy, 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Older snapshots omit this field. A conflicting input cannot decide it either.
+		for _, input := range []string{"", fmt.Sprintf("dns:\n  fake-ip-disable-mapping: %t", !disable)} {
+			raw, err := UnmarshalRawConfig([]byte(input))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := lfValidateRaw(raw); err != nil || raw.DNS.FakeIPDisableMapping != disable {
+				t.Fatalf("policy disable=%t, input %q: %v", disable, input, err)
+			}
+		}
+		if err := ValidateManagedPatch(map[string]any{"dns": map[string]any{"fake-ip-disable-mapping": !disable}}); err == nil {
+			t.Fatal("accepted a DNS mapping policy change")
+		}
+	}
+}
+
 func TestLFManagedDNSTransportCannotAdoptModeAUpstreams(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "policy.json")
 	expected := map[string]any{
@@ -654,8 +678,8 @@ func TestLFManagedInjectedListenerPort(t *testing.T) {
 	if _, err := lfValidateRaw(raw); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw.Listeners) != 1 || raw.Listeners[0]["port"] != float64(7898) {
-		t.Fatal("policy did not inject the JSON numeric listener port")
+	if len(raw.Listeners) != 1 || raw.Listeners[0]["port"] != int(7898) {
+		t.Fatal("policy did not restore the JSON listener port to an integer")
 	}
 	listeners, err := parseListeners(raw)
 	if err != nil {
@@ -691,6 +715,11 @@ func TestLFManagedTProxyPort(t *testing.T) {
 }
 
 func TestLFManagedNumericListenerPortBounds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy.json")
+	if err := os.WriteFile(path, []byte(`{"geodata-mode":false}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LF_MANAGED_PROXY_POLICY", path)
 	for _, test := range []struct {
 		name string
 		port any
@@ -715,6 +744,9 @@ func TestLFManagedNumericListenerPortBounds(t *testing.T) {
 				"name": "port-test", "type": "mixed", "listen": "127.0.0.1",
 				"port": test.port, "udp": false,
 			}}
+			if err := lfManagedProfileDefaults(raw); err != nil {
+				t.Fatal(err)
+			}
 			listeners, err := parseListeners(raw)
 			if test.want == "" {
 				if err == nil {

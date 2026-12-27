@@ -396,8 +396,13 @@ def selected_egress(document):
 
 def ech_lookup(node):
     """True when dialing the node needs a DNS lookup for its ECH configuration."""
-    options = node.get('ech-opts')
-    return isinstance(options, dict) and not options.get('config')
+    # The adapter decoder accepts case and underscore aliases at both levels.
+    options = transport_fields(node).get('ech-opts')
+    if not isinstance(options, dict):
+        return False
+    fields = transport_fields(options)
+    config = fields.get('config')
+    return fields.get('enable') is not False and not (isinstance(config, str) and config.strip())
 
 
 def transport_fields(node):

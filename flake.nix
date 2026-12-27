@@ -89,6 +89,9 @@
               # Custom overlays
               (import ./overlays)
 
+              # Mihomo
+              (import ./system/programs/mihomo/overlay.nix)
+
               # MCP NixOS overlay
               (final: prev: {
                 mcp-nixos = inputs.mcp-nixos.packages.${prev.stdenv.hostPlatform.system}.default;

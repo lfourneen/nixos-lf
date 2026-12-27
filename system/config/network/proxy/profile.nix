@@ -109,7 +109,11 @@ in
     type = lib.types.attrs;
     internal = true;
     readOnly = true;
-    default = encryptedDns // lib.optionalAttrs p.localDnssec {
+    default = encryptedDns // {
+      # Rules needs the domain of real-address exceptions for split routing.
+      # Uniform routing can keep literal destinations independent of that cache.
+      fake-ip-disable-mapping = p.tunMode && p.proxyOnly;
+    } // lib.optionalAttrs p.localDnssec {
       use-hosts = false;
 
       # Two local validators have separate request lists, descriptors and caches.

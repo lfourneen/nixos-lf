@@ -8,7 +8,7 @@ Matrix 管理员可按[设备密钥续期与换机](hermes-matrix_CN.md#设备�
 
 ## 构建接入
 
-[flake.lock](../../flake.lock) 固定了上游源码：稳定版 Nixpkgs 提供 Gost、`dnsmasq`、Unbound 和 Firefox，Unstable 提供 Mihomo 核心，而本机 WebUI 和来源 broker 直接由仓库自身代码提供，不再依赖外部独立打包的图形客户端。
+[flake.lock](../../flake.lock) 锁定的稳定版 Nixpkgs 提供 Gost、`dnsmasq`、Unbound 和 Firefox。[Mihomo overlay](../../system/programs/mihomo/overlay.nix) 直接固定 MetaCubeX 发布版本和 Go 依赖，Unstable 提供 Go 构建工具。服务、校验器、出口虚拟机和测试使用带本地补丁的 `my.proxy.managedCore`。IP 隧道 VM 的远端中继使用同版本、未打补丁的 `pkgs.mihomo`。
 
 [managed-core.nix](../../system/programs/mihomo/managed-core.nix) 构建受管核心，[package.nix](../../system/programs/gost/package.nix) 构建 relay，Go 补丁在各自构建阶段运行——新增补丁和测试时记得加进对应的 fileset。
 
@@ -33,6 +33,22 @@ Matrix 管理员可按[设备密钥续期与换机](hermes-matrix_CN.md#设备�
 | Sunshine | [sunshine.nix](../../system/programs/sunshine.nix) | 默认关闭，按需启动 Desktop 串流，管理仅本机、关闭 UPnP；保留 CUDA，以禁止本地编译的方式验证所配置 CUDA 缓存中的精确包 |
 
 ## Mihomo
+
+### 更新上游版本
+
+1. 查阅 [MetaCubeX 发布记录](https://github.com/MetaCubeX/mihomo/releases)，从当前版本起逐个比较标签，核对下方补丁入口和内嵌的 `sing-tun` 差异。单独升级核心时保持 `flake.lock` 不变。
+2. 修改 [overlay.nix](../../system/programs/mihomo/overlay.nix) 的 `version`。用以下命令获取对应标签解包后的源码哈希，填入 `hash`。
+
+   ```sh
+   version=$(nix eval --raw .#nixosConfigurations.lfour.pkgs.mihomo.version)
+   nix store prefetch-file --unpack --name source --json \
+     "https://github.com/MetaCubeX/mihomo/archive/refs/tags/v$version.tar.gz"
+   ```
+
+3. 临时设置 `vendorHash = lib.fakeHash;`，运行 `nix build --no-link .#nixosConfigurations.lfour.pkgs.mihomo.goModules`。复核依赖差异后，把报错中 `got` 的哈希填回 `vendorHash`，再用 `nix build --no-link .#checks.x86_64-linux.proxy-core` 构建受管核心。
+4. 用 `python3 scripts/maintainer.py --plan-pins` 核对 Mihomo 的四项指纹，运行 `python3 scripts/maintainer.py` 同步，再跑 `proxy-upgrade-review` 和[选中的检查](#源码兼容性检查)。一起提交 overlay、补丁变更和指纹。
+
+### 维护补丁
 
 共享域名过滤放在 [dns_filter.go](../../system/programs/mihomo/mihomo/guard/dns_filter.go)、[target_guard.go](../../system/programs/mihomo/mihomo/guard/target_guard.go) 和 [blocklist.nix](../../system/config/network/dns/blocklist.nix)。`dns.newHandler` 与 `Resolver.ExchangeContext` 的接入点必须留在 hosts、fake-IP、缓存答案和引导上游查询前面（覆盖非地址 RR 类型），应用目标也得先过后缀过滤再看私网域名豁免；保留与 `dnsmasq` 一致的最长后缀、同精度例外优先语义，拒绝不可读/无效名单，记得把过滤代码和测试加进 fileset 并留着 `./dns` Go 测试。
 
@@ -105,7 +121,7 @@ Firefox 定制在打包层加不可变 policy、AutoConfig、字体、preflight 
 
 ### 源码兼容性检查
 
-正常系统构建会比较所选网络包的源码、vendored 依赖和主要 Nixpkgs 配方指纹。`sources.json` 记录这些指纹以及各组件的入口、不变量和回归检查。Mihomo 的指纹变动也会选中 vendored `sing-tun` 和 `socks` 的检查。[指纹清单](../../system/config/network/maintenance/sources.json) · [求值表达式](../../system/config/network/maintenance/fingerprints.nix)
+正常系统构建会比较所选网络包的源码、vendored 依赖和主要打包配方指纹，Mihomo 的配方指纹覆盖本地 overlay。`sources.json` 记录这些指纹以及各组件的入口、不变量和回归检查。Mihomo 的指纹变动也会选中内嵌 `sing-tun` 和 SOCKS 处理逻辑的检查。[指纹清单](../../system/config/network/maintenance/sources.json) · [求值表达式](../../system/config/network/maintenance/fingerprints.nix)
 
 先预览锁定输入和网络基线变动（单升一个应用用 `nix flake update <input>`，提前看下载和本地编译路径用 `nix build --dry-run .#nixosConfigurations.lfour.config.system.build.toplevel`）：
 
