@@ -67,7 +67,9 @@ sudo systemctl start matrix-mode-gate.service
 
 ## 同一部手机切换 VPN
 
-使用电脑热点时，可以只开官方 Tailscale。离开热点后，可以只开 FlClash 规则模式，把电脑域名和双栈地址的 TCP 443 交给[内置 Tailscale 出站](https://wiki.metacubex.one/config/proxies/tailscale/)。在当前订阅的「扩展 → 扩展脚本」绑定脚本，保留已登录的状态目录。两种客户端各有一个设备身份，共用原有的 Element X 会话。切换网络无需重新注册或修改服务器。
+手机只需访问 tailnet 时，可以直接用官方 Tailscale 客户端。要同时使用代理，先断开官方客户端的 VPN，然后打开 FlClash 的[「工具 → 高级配置 → Tailscale」](https://github.com/concord-net/FlClash/issues/3270)，启用 Tailscale 并登录同一个 tailnet，无需给订阅添加扩展脚本。
+
+两个客户端在 Tailscale 中各有一个设备身份。要在两者之间切换，请在 Tailscale 的 grants 中分别允许这两个设备的 IPv4 和 IPv6 地址访问电脑的 TCP 443，并在 Matrix 中登记两个身份。之后切换客户端就能沿用原来的 Element X 会话。
 
 已有部署用 SOPS 编辑 `matrix_policy`。将登录名和完整地址列表按设备分别放进 `devices` 数组，每项包含 `login` 和 `addresses`。保留其余字段。旧版顶层 `login`、`addresses` 仍可单独使用，不能与 `devices` 并存。切换系统后确认 `matrix-ingress` 已重新加载凭据。`matrix-doctor` 按策略顺序报告每台设备。只要其中一个未过期的身份在网络映射中完整匹配，协调在线且 B 授权有效，就可用 `matrix-on` 恢复入口。`matrix-off` 同时关闭两条路径。Moonlight 的[串流端口](operations_CN.md#远程桌面)单独授权。
 

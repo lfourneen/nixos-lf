@@ -67,7 +67,9 @@ If only one seed fails, check which directory is still empty and retry only that
 
 ## Switching VPN clients on one phone
 
-On the computer's hotspot, run the official Tailscale app alone. Away from the hotspot, FlClash can handle the phone's VPN in rule mode. Route TCP 443 for the computer's name and both addresses through its [Tailscale outbound](https://wiki.metacubex.one/en/config/proxies/tailscale/). Select the extension script on the active subscription and keep the existing state directory. Each client has its own device identity. Switching between them preserves the Element X session and requires no changes on the server.
+Use the official Tailscale app when you only need tailnet access. To use a proxy at the same time, disconnect the official app's VPN, enable Tailscale in FlClash under [Tools → Advanced configuration → Tailscale](https://github.com/concord-net/FlClash/issues/3270) and sign in to the same tailnet. No subscription script is needed.
+
+Tailscale treats the two clients as separate devices. To switch between them, grant each device's IPv4 and IPv6 addresses access to TCP 443 on the computer and register both identities in Matrix. You can then keep the same Element X session when switching clients.
 
 For an existing deployment, edit `matrix_policy` with SOPS. Put each device's `login` and complete `addresses` list in a separate object in the `devices` array. Preserve the other fields. The legacy top-level `login` and `addresses` still work alone. Combining them with `devices` is invalid. After switching, confirm that `matrix-ingress` reloaded its credentials. Run `matrix-doctor` to check each device in policy order. With a valid B lease and online coordination, `matrix-on` requires at least one exact, unexpired device match in the network map. Turning access off with `matrix-off` closes both paths. Grant [Moonlight streaming ports](operations.md#remote-desktop) separately.
 
