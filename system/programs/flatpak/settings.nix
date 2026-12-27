@@ -56,12 +56,13 @@ in
       };
     };
 
-    # Keep QQ on the Wayland backend (launcher passes --ozone-platform=wayland
-    # when WAYLAND_DISPLAY is set) so the CSD titlebar stays draggable.
-    # Its clipboard code also uses the X11 socket.
+    # Run QQ through XWayland. Its Wayland backend crashes with SIGPIPE when
+    # selecting text, and its X11 clipboard is isolated from the host when the
+    # launcher falls back to Xvfb (no X11 socket). With X11 only, the launcher
+    # passes --ozone-platform=x11 and XWayland bridges the clipboard to Wayland.
     overrides.settings."com.qq.QQ" = {
       Context = {
-        sockets = [ "wayland" "x11" ];
+        sockets = [ "!wayland" "x11" ];
       };
     };
 
