@@ -52,12 +52,14 @@ const terms = {
   unknown: "暂无结果",
   "leaf-unavailable": "节点不可达",
   "mixed-request": "混合请求失败",
+  "selection-changed": "严格入口已切换，正在重新验证",
   node: "节点不可用",
   obs: "健康观察失败",
   tun: "TUN 不可用",
   dns: "DNS 验证失败",
   route: "路由不可用",
   "controller-unavailable": "核心控制器不可用",
+  "core-gone": "未找到与当前配置匹配的核心进程",
   application: "应用路径失败",
   "local-dnssec": "本机 DNSSEC",
   "encrypted-core": "核心加密解析",
@@ -287,10 +289,14 @@ const english = {
   "受管 DNS": "Managed DNS",
   "系统 DNS": "System DNS",
   "近 30 分钟 DNS 候选已测 {tested}/{total}，可用 {ok}": "DNS sessions over 30 min · {tested}/{total} sampled, {ok} passed",
-  "{time} 已自动切换 lf-remote，双栈出口比对一致。": "lf-remote switched automatically at {time} after both exit addresses matched.",
-  "{time} 已自动切换默认应用节点，双栈出口比对一致。": "The default application node switched automatically at {time} after both exit addresses matched.",
+  "{time} 已自动切换 lf-remote，出口城市一致。": "lf-remote switched automatically at {time} after verifying the original exit city.",
+  "{time} 已自动切换默认应用节点，出口城市一致。": "The default application node switched automatically at {time} after verifying the original exit city.",
   "{group} 有 {count} 个备选通过独立 HTTPS 检查。": "{count} alternatives passed the independent HTTPS check for {group}.",
-  "{group} 出口 IP 不一致，保留原选择。": "{group} kept its selection because exit IPs differ.",
+  "{group} 出口城市不同，保留原选择。": "{group} kept its selection because the exit cities differ.",
+  "{group} 仅核实了 IPv4 出口城市，IPv6 未建立会话。": "{group} verified the exit city over IPv4 only. No IPv6 session was established.",
+  "{group} 无法核实 IPv4 出口，保留原选择。": "{group} kept its selection because the IPv4 exit could not be verified.",
+  "{group} 无法核实 IPv6 出口，保留原选择。": "{group} kept its selection because the IPv6 exit could not be verified.",
+  "{group} 无法确定唯一的出口城市，保留原选择。": "{group} kept its selection because the exit city is uncertain.",
   "{group} 缺少有效的出口基准，保留原选择。": "{group} kept its selection because there is no fresh exit reference.",
   "{group} 无法核实双栈出口，保留原选择。": "{group} kept its selection because both exit addresses could not be verified.",
   "未响应": "No response",
@@ -494,6 +500,11 @@ const english = {
   "「{group}」延迟测试完成，{count}/{total} 个节点返回延迟。": "Latency tests in {group} finished. {count} of {total} nodes returned a result.",
   "选作出口": "Select exit",
   "选择": "Choose",
+  "仅此组": "This group only",
+  "切换并恢复": "Switch & recover",
+  "“切换并恢复”将默认应用组和 lf-remote 一起切到该节点。仅切换应用组无法修复严格入口。": "Switch & recover selects this node for both the default application group and lf-remote. Changing just the application group leaves the strict inlet unchanged.",
+  "已为默认应用和严格入口选择「{name}」。完整验证通过后会自动恢复。": "Selected “{name}” for applications and the strict inlet. Traffic will resume after full verification.",
+  "默认应用组已切换，严格入口尚未确认。请检查 lf-remote。": "The default application group changed. Check lf-remote because the strict selection is unconfirmed.",
   "所有受管应用和 DNS 将只通过该节点出网，规则中的 DIRECT 不再生效。系统会先进入保护模式 C，验证失败会停在 C。": "All managed apps and DNS will egress only through this node; DIRECT entries no longer apply. The system enters protected mode C first and stays in C if verification fails.",
   "「{group}」已切换到「{name}」。已有连接可能继续使用原节点。": "Switched “{group}” to “{name}”. Existing connections may keep using the previous node.",
   "已通过": "Passed",
@@ -590,12 +601,14 @@ const englishTerms = {
   unknown: "no result",
   "leaf-unavailable": "node unreachable",
   "mixed-request": "mixed request failed",
+  "selection-changed": "strict inlet changed, verifying again",
   node: "node unavailable",
   obs: "health observation failed",
   tun: "TUN unavailable",
   dns: "DNS verification failed",
   route: "route unavailable",
   "controller-unavailable": "core controller unavailable",
+  "core-gone": "no running core matches the current configuration",
   application: "application path failed",
   "local-dnssec": "local DNSSEC",
   "encrypted-core": "encrypted core DNS",
@@ -1855,7 +1868,11 @@ function exitChecks(extra, group, sample) {
   if (Number.isInteger(sample.alternatives_ok)) {
     extra.push(tr("{group} 有 {count} 个备选通过独立 HTTPS 检查。", {group, count: sample.alternatives_ok}));
   }
-  const reason = {different: "{group} 出口 IP 不一致，保留原选择。",
+  const reason = {different: "{group} 出口城市不同，保留原选择。",
+    "ready-ipv4": "{group} 仅核实了 IPv4 出口城市，IPv6 未建立会话。",
+    "ipv4-unavailable": "{group} 无法核实 IPv4 出口，保留原选择。",
+    "ipv6-unavailable": "{group} 无法核实 IPv6 出口，保留原选择。",
+    "unknown-city": "{group} 无法确定唯一的出口城市，保留原选择。",
     unobserved: "{group} 缺少有效的出口基准，保留原选择。",
     unavailable: "{group} 无法核实双栈出口，保留原选择。"}[sample.exit_check];
   if (reason) extra.push(tr(reason, {group}));
@@ -1901,14 +1918,14 @@ function renderNodeChecks(status) {
   }
   if (recovery || status.mode === "proxy") exitChecks(extra, "lf-remote", health);
   if (health.remote_recovered_at) {
-    extra.push(tr("{time} 已自动切换 lf-remote，双栈出口比对一致。", {
+    extra.push(tr("{time} 已自动切换 lf-remote，出口城市一致。", {
       time: new Date(health.remote_recovered_at * 1000).toLocaleTimeString()}));
   }
   const sample = status.application_health;
   const visible = status.mode === "proxy" && status.routing_applied === "rules" && sample?.checks;
   if (visible) exitChecks(extra, "MATCH", sample);
   if (visible && sample.recovered_at) {
-    extra.push(tr("{time} 已自动切换默认应用节点，双栈出口比对一致。", {
+    extra.push(tr("{time} 已自动切换默认应用节点，出口城市一致。", {
       time: new Date(sample.recovered_at * 1000).toLocaleTimeString()}));
   }
   hidden("node-checks", !visible && !extra.length);
@@ -1962,7 +1979,9 @@ function renderNodeGroups(group) {
   let hint = "";
   if (group?.name === "lf-dns") hint = tr("这个组负责受管 DNS。解析失败时，系统会自动尝试其他节点，验证通过后才切换。");
   else if (group?.name === "lf-remote") hint = tr("切换这个组会影响严格入口和健康探测，普通应用仍按订阅规则分流。");
-  else if (preferred && group === preferred) hint = tr("未命中其他规则的新连接走这个组。健康探测通过时，应用请求仍可能失败。");
+  else if (preferred && group === preferred) hint = rulesRecovery() && remoteMembers().size
+    ? tr("“切换并恢复”将默认应用组和 lf-remote 一起切到该节点。仅切换应用组无法修复严格入口。")
+    : tr("未命中其他规则的新连接走这个组。健康探测通过时，应用请求仍可能失败。");
   else if (!preferred && !group?.name && state.groups.length) {
     const target = state.ruleEgress?.group;
     hint = target ? tr("默认出口「{target}」无法直接手选。可以测速，也可以手动选择其他规则组。", {target})
@@ -2117,6 +2136,8 @@ function renderNodes() {
   if (!recovery || testReady()) element("nodes-description").append(" " + tr("上下行速率为短样本估计值。单节点最多 6 MiB，测速站可见出口 IP。"));
   hidden("node-group-wrapper", fixed);
   const group = selectedNodeGroup();
+  const strict = recovery && group && group === defaultNodeGroup()
+    ? state.groups.find(item => item.name === "lf-remote") : null;
   if (fixed) hidden("node-group-help", true);
   else renderNodeGroups(group);
   const targets = speedTargets();
@@ -2164,8 +2185,12 @@ function renderNodes() {
         element("chain-save").focus();
       }, selected));
     } else if (group.name) {
-      actions.append(control(tr("选择"), () => useNode(group.name, name), selected || state.selecting,
+      const linked = strict && eligible.has(name) && strict.selected !== name;
+      actions.append(control(tr(linked ? "仅此组" : "选择"), () => useNode(group.name, name), selected || state.selecting,
         state.pending && !recovery));
+      if (linked) {
+        actions.append(control(tr("切换并恢复"), () => useNode(group.name, name, true), state.selecting, false));
+      }
     }
     list.append(item);
   }
@@ -2233,6 +2258,7 @@ function setPending(value) {
 }
 
 function failureSummary(status) {
+  if (status?.reason === "core-gone") return term(status.reason);
   const health = status?.last_proxy_health;
   if (health && health.ok === false) {
     const stages = Array.isArray(health.failure_stages) ? health.failure_stages : [];
@@ -2323,17 +2349,36 @@ async function refreshStatus() {
   }
 }
 
-async function useNode(group, name) {
+async function useNode(group, name, linked = false) {
   const token = state.token;
   if (state.selecting || !token || (state.pending && !rulesRecovery())) return;
+  const initial = state.status;
+  const canLink = () => rulesRecovery() && !state.status.chain && state.status.routing_epoch === initial.routing_epoch
+    && state.status.node_generation === initial.node_generation && state.status.node_source === initial.node_source
+    && group === defaultNodeGroup()?.name && remoteMembers().has(name);
+  if (linked && !canLink()) return;
   stopSpeed();
   state.selecting = true;
   renderNodes();
+  let changed = false;
   try {
-    await request("/api/action", {action: "nodes.use", group, name});
-    if (token === state.token) notice("「{group}」已切换到「{name}」。已有连接可能继续使用原节点。", "", {group, name});
+    if (!linked || defaultNodeGroup().selected !== name) {
+      await request("/api/action", {action: "nodes.use", group, name});
+      changed = true;
+    }
+    if (token !== state.token) return;
+    if (linked) {
+      if (!canLink()) {
+        if (changed) notice("默认应用组已切换，严格入口尚未确认。请检查 lf-remote。", "error");
+        return;
+      }
+      await request("/api/action", {action: "nodes.use", group: "lf-remote", name});
+      if (token === state.token) notice("已为默认应用和严格入口选择「{name}」。完整验证通过后会自动恢复。", "", {name});
+    } else {
+      notice("「{group}」已切换到「{name}」。已有连接可能继续使用原节点。", "", {group, name});
+    }
   } catch (error) {
-    if (token === state.token) notice(error.message, "error");
+    if (token === state.token) notice(changed ? "默认应用组已切换，严格入口尚未确认。请检查 lf-remote。" : error.message, "error");
   } finally {
     state.selecting = false;
     renderNodes();

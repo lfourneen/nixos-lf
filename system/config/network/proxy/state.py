@@ -95,7 +95,8 @@ def application_health(root=Path('/run')):
     checks = {key: checks[key] for key in APPLICATION_PROBE_STAGES
               if checks.get(key) in ('passed', 'failed', 'not-probed')}
     result = dict(checks=checks, at=at)
-    if record.get('exit_check') in ('ready', 'matched', 'different', 'unobserved', 'unavailable'):
+    if record.get('exit_check') in ('ready', 'ready-ipv4', 'matched', 'different', 'unobserved', 'unavailable',
+                                    'ipv4-unavailable', 'ipv6-unavailable', 'unknown-city'):
         result['exit_check'] = record['exit_check']
     if type(record.get('alternatives_ok')) is int and 0 <= record['alternatives_ok'] <= 5:
         result['alternatives_ok'] = record['alternatives_ok']

@@ -511,7 +511,8 @@ def public_status(settings):
                   if sample["checks"].get(key) in ("passed", "failed", "not-probed")}
         if checks:
             public["application_health"] = {"at": int(sample["at"]), "checks": checks}
-            if sample.get("exit_check") in ("ready", "different", "matched", "unavailable", "unobserved"):
+            if sample.get("exit_check") in ("ready", "ready-ipv4", "different", "matched", "unavailable", "unobserved",
+                                            "ipv4-unavailable", "ipv6-unavailable", "unknown-city"):
                 public["application_health"]["exit_check"] = sample["exit_check"]
             if type(sample.get("alternatives_ok")) is int and 0 <= sample["alternatives_ok"] <= 5:
                 public["application_health"]["alternatives_ok"] = sample["alternatives_ok"]

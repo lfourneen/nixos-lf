@@ -195,6 +195,8 @@ in
   # recovery routes in A.
   systemd.services.dns-upstream = {
     description = "Select the DNS route for the enforced network policy";
+    # Reload the same core identity check as proxy-mode after activation.
+    stopIfChanged = false;
     wants = [ "dnsmasq.service" ];
     after = [ "network.target" "nftables.service" "dnsmasq.service" "unbound.service" ];
     wantedBy = [ "multi-user.target" ];

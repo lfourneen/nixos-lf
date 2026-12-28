@@ -248,6 +248,14 @@ def blocked_node_recovery():
 
 
 def automatic_recovery():
+    generation = Path('/run/current-system/specialisation/next-supervisors')
+    run(generation / 'bin/switch-to-configuration', 'test', timeout=140)
+    for unit in ('proxy-mode', 'dns-upstream'):
+        early = int(Path(f'/run/{unit}.activation-pid').read_text())
+        active = int(run('systemctl', 'show', '-p', 'MainPID', '--value', unit + '.service').stdout)
+        assert early > 0 and active > 0 and active != early, (unit, early, active)
+        assert b'LF_TEST_GENERATION=next' in Path(f'/proc/{active}/environ').read_bytes().split(b'\0')
+    print('Both supervisors use the new generation after an early start request.', flush=True)
     route('rules')
     desktop = runpy.run_path('/etc/netsec_desktop.py')
     def control(name, *args):
@@ -255,6 +263,9 @@ def automatic_recovery():
                      'curl', '--noproxy', '*', '--max-time', '3', '-fsS', '--unix-socket', desktop['SOCKET'],
                      *args, f'http://localhost/proxies/{name}').stdout
         return json.loads(output)['now'] if output else None
+
+    def select(group, name):
+        control(group, '-X', 'PUT', '-H', 'Content-Type: application/json', '--data-binary', json.dumps({'name': name}))
 
     runtime = Path('/run/proxy-mode')
     report = Path('/run/proxy-application-health/status.json')
@@ -274,6 +285,17 @@ def automatic_recovery():
     health = runtime / 'health.json'
     wait(lambda: json.loads(report.read_text()).get('exit_check') == 'ready'
          and json.loads(health.read_text()).get('exit_check') == 'ready', timeout=100)
+    # A fresh manual choice starts without a reference. Only the strict
+    # inlet sees two IPv6 connections close before TLS. MATCH retains both.
+    no_ipv6 = Path('/run/netsec-no-v6-session')
+    no_ipv6.touch()
+    try:
+        select('lf-remote', 'Fixture')
+        wait(lambda: json.loads(health.read_text()).get('exit_check') == 'ready-ipv4', timeout=65)
+        assert json.loads(report.read_text())['exit_check'] == 'ready'
+    finally:
+        no_ipv6.unlink()
+    print('The strict inlet established an IPv4 city after two IPv6 session failures.', flush=True)
     digest = (runtime / 'config-digest').read_text()
     peer = json.loads(Path('/run/netsec-node.json').read_text())
     peer['listeners'][0]['port'] = 18084
@@ -293,20 +315,37 @@ def automatic_recovery():
     assert control('Choice') == control('lf-remote') == 'Fixture'
     assert json.loads(health.read_text())['alternatives_ok'] == 1
     request('domestic.fixture.example', allowed=False)
-    print('A responsive node with a different IPv6 exit could only carry DNS.', flush=True)
+    print('A responsive node in a different city could only carry DNS.', flush=True)
+    Path('/run/netsec-new-exit').touch()
     different.unlink()
     wait(lambda: status()['mode'] == 'proxy', timeout=120)
     ready_proxy('rules')
     wait(lambda: json.loads(report.read_text()).get('recovered_at', 0) >= started, timeout=100)
     assert all(control(group) == 'Standby' for group in groups)
-    assert all('2001:4860:4860:' not in path.read_text() for path in
-               (report, health, runtime / 'health-observations.json'))
+    for path in (report, health, runtime / 'health-observations.json'):
+        assert not any(address in path.read_text() for pair in TRACE_EXITS.values() for address in pair[:2])
     assert digest == (runtime / 'config-digest').read_text()
     checks = json.loads(report.read_text())['checks']
     assert checks['rules-https'] == checks['system-dns'] == 'passed', checks
     history = json.loads((runtime / 'health-observations.json').read_text())
     assert any(item.get('remote_leaf_rotated') and item['ok'] and item['at'] >= started for item in history)
     print('DNS, strict and desktop HTTPS recovered automatically on the same snapshot.', flush=True)
+
+    # Choose the dead node explicitly. This clears the city reference, so
+    # recovery now needs the two ordinary desktop PUTs used by the WebUI.
+    stamp = json.loads(health.read_text())['core_stamp']
+    select('lf-remote', 'Fixture')
+    select('Choice', 'Fixture')
+    wait(lambda: status()['mode'] == 'blocked', timeout=110)
+    select('Choice', 'Standby')
+    assert control('Choice') == 'Standby' and control('lf-remote') == 'Fixture'
+    assert status()['mode'] == 'blocked'
+    select('lf-remote', 'Standby')
+    wait(lambda: status()['mode'] == 'proxy', timeout=60)
+    ready_proxy('rules')
+    assert json.loads(health.read_text())['core_stamp'] == stamp
+    assert all(control(group) == 'Standby' for group in groups)
+    print('Manual recovery passed without changing DNS or restarting the core.', flush=True)
     run('proxy-control', 'off')
 
 
@@ -573,6 +612,14 @@ def cold_start():
     print('The first start waited through cold health targets in C and committed B.', flush=True)
 
 
+# Trace response data only. No connections leave the fixture network.
+TRACE_EXITS = {
+    'initial': ('203.198.1.1', '2404:c800::1', 'HK'),
+    'different': ('223.5.5.5', '2400:3200::1', 'CN'),
+    'new': ('203.198.1.2', '2406:da1e::1', 'HK'),
+}
+
+
 def delay_origin(automatic=False):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -581,9 +628,11 @@ def delay_origin(automatic=False):
         def do_GET(self):
             if automatic and self.path == '/cdn-cgi/trace':
                 assert self.headers['Host'] == 'one.one.one.one'
-                v6 = '2001:4860:4860::8844' if Path('/run/netsec-different-exit').exists() else '2001:4860:4860::8888'
-                ip = v6 if self.connection.family == socket.AF_INET6 else '8.8.8.8'
-                body = f'ip={ip}\n'.encode()
+                key = next((key for key in ('different', 'new')
+                            if Path(f'/run/netsec-{key}-exit').exists()), 'initial')
+                v4, v6, country = TRACE_EXITS[key]
+                ip = v6 if self.connection.family == socket.AF_INET6 else v4
+                body = f'ip={ip}\nloc={country}\n'.encode()
                 self.send_response(200)
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
@@ -617,10 +666,21 @@ def delay_origin(automatic=False):
     if automatic:
         class IPv6Server(ThreadingHTTPServer):
             address_family = socket.AF_INET6
+
+            def get_request(self):
+                connection, client = super().get_request()
+                if Path('/run/netsec-no-v6-session').exists():
+                    with connection:
+                        connection.settimeout(1)
+                        connection.recv(8192)
+                    raise OSError('IPv6 session unavailable')
+                return context.wrap_socket(connection, server_side=True), client
+
         for family, host in ((ThreadingHTTPServer, '203.0.113.10'), (ThreadingHTTPServer, '1.0.0.1'),
                              (IPv6Server, '2606:4700:4700::1001')):
             desktop = family((host, 443), Handler)
-            desktop.socket = context.wrap_socket(desktop.socket, server_side=True)
+            if family is not IPv6Server:
+                desktop.socket = context.wrap_socket(desktop.socket, server_side=True)
             threading.Thread(target=desktop.serve_forever, daemon=True).start()
     DELAY_READY.touch()
     server.serve_forever()

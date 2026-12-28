@@ -75,6 +75,7 @@ let
     inherit pkgs;
     core = p.managedCore;
     unbound = config.services.unbound.package;
+    recoverExits = p.recoverStrictExit || p.recoverApplicationExit;
   };
   vmSettings = pkgs.writeText "mihomo-microvm.json" (builtins.toJSON (vm // {
     network = settings;

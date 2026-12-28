@@ -23,6 +23,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 SNAPSHOT_TOOLS = {}
 FAILED_DOH_SAMPLES = {'node-auth', 'session-unavailable'}
+EXIT_ISSUES = ('unobserved', 'ipv4-unavailable', 'ipv6-unavailable', 'unknown-city', 'different', 'unavailable')
 # Leave time for the selection trial, DNS answer and final config proof.
 DNS_TRIAL_RESERVE = 8
 SESSION_MIN_REMAINING = 2
@@ -43,6 +44,7 @@ def failure_stage(detail):
     """Persist the failed step without addresses, node names or curl output."""
     for prefix, stage in (
         ('mixed HTTP request failed', 'mixed-request'),
+        ('strict selection changed', 'selection-changed'),
         ('sampled sessions passed but HTTP targets', 'target-unavailable'),
         ('managed proxy path did not answer', 'leaf-unavailable'),
         ('sampled leaves rejected authentication', 'node-auth'),
@@ -781,8 +783,16 @@ class Probe:
 
     def tun_target(self, name, log_path, *, url=None):
         diagnostic = url is not None
-        url = url or f'http://{name}/'
+        # Keep the independent fake-IP flow, but use the configured HTTPS
+        # resource instead of assuming HEAD / on port 80 is a health check.
+        if not diagnostic:
+            # The blocked policy permits root fake-IP HTTP(S) on 80/443.
+            url = next((target for target in self.settings.get('urls', ())
+                        if target.startswith('https://') and (endpoint := urlsplit(target)).hostname == name
+                        and endpoint.port in (None, 443)),
+                       f'http://{name}/')
         parsed = urlsplit(url)
+        registered = not diagnostic and parsed.scheme == 'https'
         port = parsed.port or (443 if parsed.scheme == 'https' else 80)
         fake_ip = self.fake_ip(name)
         dig = self.settings['dig']
@@ -816,7 +826,8 @@ class Probe:
         if (not diagnostic and self.routing.get('chain') and self.tun_attempts
                 and self.tun_attempts[-1]['result'] == 'timeout'):
             limit = max(limit, min(5, self.settings['request_timeout_seconds'], self.deadline - self.clock() - 3))
-        output, records = self.timed('tun_http', lambda: self.request([self.settings["curl"], "--noproxy", "*", "--head", "-sS",
+        method = [] if registered else ['--head']
+        output, records = self.timed('tun_http', lambda: self.request([self.settings["curl"], "--noproxy", "*", *method, "-sS",
                                "-o", "/dev/null", "--max-time", str(limit), "--max-filesize", "1048576",
                                "--resolve", f"{name}:{port}:{fake_ip}",
                                "-w", "%{http_code} %{local_port} %{local_ip}", url], limit + .2, name, port))
@@ -825,11 +836,14 @@ class Probe:
             self.tun_attempts.append(dict(target=names.index(name) + 1 if name in names else 1,
                                           ms=self.timings['tun_http'], result='response'))
         fields = output.split()
-        if len(fields) != 3 or fields[0] not in {"200", "204", "301", "302", "307", "308"} \
+        accepted = {"200", "204"} if registered else {"200", "204", "301", "302", "307", "308"}
+        if len(fields) != 3 or fields[0] not in accepted \
                 or not fields[1].isdigit():
             cause = getattr(self, 'last_error', '') or 'response'
             if not diagnostic:
                 self.tun_attempts[-1]['result'] = cause
+                if fields and re.fullmatch('[1-5][0-9]{2}', fields[0]):
+                    self.tun_attempts[-1]['status'] = int(fields[0])
             raise ProbeFailure('obs', f'fake-IP TCP probe failed: {cause}')
         if not diagnostic:
             self.tun_attempts[-1]['result'] = 'ok'
@@ -1149,17 +1163,37 @@ class Probe:
             if (previous['ok'] is not False or previous['digest'] != self.snapshot
                     or previous['boot_id'] != (runtime / 'boot-id').read_text().strip()
                     or previous['policy_version'] != int((runtime / 'version').read_text())
-                    or previous.get('remote_selection') != token or previous.get('managed_dns_ok') is not True
-                    or previous.get('reason') not in ('node', 'obs')
-                    or previous.get('failure_stage') not in ('leaf-unavailable', 'target-unavailable')
-                    or 'mixed-request' not in previous['failure_stages']
+                    or previous.get('remote_selection') != token
                     or not 0 <= time.clock_gettime(time.CLOCK_BOOTTIME) - previous['monotonic_seconds'] <= 35
                     or not all(previous.get(key) == value for key, value in self.routing.items())):
                 return None
-            self.remote_cursor = previous.get('remote_cursor', 0)
+            # A rolled-back trial is not evidence against the restored node.
+            # Keep only the sampling position across its next failed round.
+            if type(previous.get('remote_cursor')) is int:
+                self.remote_cursor = previous['remote_cursor']
+                self.diagnostics.setdefault('remote_cursor', self.remote_cursor)
+            if (previous.get('managed_dns_ok') is not True or previous.get('reason') not in ('node', 'obs')
+                    or previous.get('failure_stage') not in ('leaf-unavailable', 'target-unavailable')
+                    or 'mixed-request' not in previous['failure_stages']):
+                return None
             return current, members, binding
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return None
+
+    def confirm_strict_selection(self):
+        # A manual PUT may race either HTTP proof, including a same-name PUT.
+        # A C -> B transition must use evidence for the final selection.
+        token = self.diagnostics.get('remote_selection')
+        if token is None:
+            return
+        current, _ = self.selector('lf-remote')
+        if current:
+            binding = self.selection_binding('lf-remote', current)
+            identity = hashlib.sha256(current.encode()).hexdigest()
+            if (hashlib.sha256(binding['token'].encode()).hexdigest() == token
+                    and all(self.exit_identities.get(key) == identity for key in ('mixed', 'TUN'))):
+                return
+        raise ProbeFailure('obs', 'strict selection changed during verification')
 
     def observe_exit(self, binding, current):
         return self.api(binding['path'], 2.9, body=dict(
@@ -1189,15 +1223,17 @@ class Probe:
         """Independent HTTPS tests qualify candidates only for exit comparison."""
         if not members or not url.startswith('https://'):
             return None
-        preferred = self.survey(members)[:2]
-        if self.dns_transport_leaf in members:
-            preferred = [self.dns_transport_leaf, *preferred[:1]]
-        # Interleave regions and advance by actual samples. A fixed timer
-        # interval can otherwise keep landing on the same few positions.
-        ordered = self.interleaved(members)
+        # Nearby labels often describe the same pool. They only affect
+        # sampling order. The core compares actual exits before any trial.
+        label = current.casefold()
+        ordered = sorted(self.interleaved(members),
+                         key=lambda name: -len(os.path.commonprefix((label, name.casefold()))))
         offset = self.remote_cursor % len(ordered) if type(self.remote_cursor) is int else 0
         rotating = (ordered[offset:] + ordered[:offset])[:5]
-        candidates = list(dict.fromkeys(preferred + rotating))[:5]
+        preferred = self.survey(members)[:2]
+        if self.dns_transport_leaf in members:
+            preferred.insert(0, self.dns_transport_leaf)
+        candidates = list(dict.fromkeys(rotating[:3] + preferred[:2] + rotating[3:]))[:5]
 
         def check(name):
             path = '/proxies/' + quote(name, safe='') + '/health-delay?' + urlencode(dict(url=url))
@@ -1222,13 +1258,12 @@ class Probe:
             healthy = [name for name, ok in zip(candidates, results) if ok is True]
             self.diagnostics['remote_leaf_ok'] = live
             self.diagnostics['alternatives_ok'] = len(healthy)
-            choices = healthy[:1]
-            for index, name in enumerate(rotating):
-                if name not in candidates:
-                    break
+            # Advance only past leaves actually considered. Static DNS
+            # favorites must not take up a comparison on every round.
+            choices = healthy[:2]
+            for index, name in enumerate(rotating[:3]):
                 self.diagnostics['remote_cursor'] = (offset + index + 1) % len(ordered)
-                if name in healthy and name not in choices:
-                    choices.append(name)
+                if len(choices) == 2 and name == choices[-1]:
                     break
             if live is not False or not choices:
                 return None
@@ -1236,8 +1271,10 @@ class Probe:
         for name, result in zip(choices, results):
             if result == 'matched':
                 self.diagnostics['exit_check'] = result
+                if name in rotating[:3]:
+                    self.diagnostics['remote_cursor'] = (offset + rotating.index(name) + 1) % len(ordered)
                 return name
-        self.diagnostics['exit_check'] = next((key for key in ('different', 'unobserved')
+        self.diagnostics['exit_check'] = next((key for key in EXIT_ISSUES
                                                 if key in results), 'unavailable')
         return None
 
@@ -1263,6 +1300,14 @@ class Probe:
             return False
         current, members, binding = selection
         candidate = self.remote_alternative(current, members, url, binding)
+        # The last failed mixed target might be unavailable through every
+        # node. Use at most one other registered endpoint for the same batch.
+        if (not candidate and self.diagnostics.get('remote_leaf_ok') is False
+                and self.diagnostics.get('alternatives_ok') == 0 and self.deadline - self.clock() >= 8):
+            other = next((item for item in self.settings['urls'] if item != url and item.startswith('https://')), None)
+            if other:
+                url = other
+                candidate = self.remote_alternative(current, members, url, binding)
         if not candidate or self.deadline - self.clock() < 4 or self.blocked_selection() != selection:
             return False
         identity = hashlib.sha256(candidate.encode()).hexdigest()
@@ -1278,7 +1323,12 @@ class Probe:
                 raise ProbeFailure('interrupted', 'routing changed during recovery')
             return True
 
-        if self.try_leaf(binding, candidate, prove):
+        try:
+            committed = self.try_leaf(binding, candidate, prove)
+        finally:
+            # Both commit and rollback advance the controller revision.
+            self.diagnostics['remote_selection'] = hashlib.sha256(binding['token'].encode()).hexdigest()
+        if committed:
             self.diagnostics['remote_leaf_rotated'] = True
             self.diagnostics['remote_leaf_ok'] = True
             return True
@@ -1637,6 +1687,13 @@ class Probe:
                     raise
                 self.note_failure(failure_stage(failure.detail))
                 dns_error = failure
+            # In C the previous round already sampled DNS. Reserve enough
+            # time for a real trial before spending the rest on another
+            # background survey. A DNS repair gets the original route first.
+            attempted = (selection is not None and resolved_name == name
+                         and not self.diagnostics.get('dns_leaf_rotated'))
+            if attempted and self.timed('strict_recovery', lambda: self.recover_strict(selection, url, log_path)):
+                return
             # A cached validator answer can coexist with a dead DoH transport.
             # Normal background sampling is skipped during a failed mixed round.
             if (resolved_name and self.settings.get('survey_dns')
@@ -1664,7 +1721,7 @@ class Probe:
                     raise ProbeFailure('node', 'sampled leaves rejected authentication') from None
                 if dns_error:
                     raise dns_error from None
-                if self.timed('strict_recovery', lambda: self.recover_strict(selection, url, log_path)):
+                if not attempted and self.timed('strict_recovery', lambda: self.recover_strict(selection, url, log_path)):
                     return
                 self.timed('application_path', self.application_path)
                 if 'ok' in observed:
@@ -1776,6 +1833,7 @@ class Probe:
                             raise
                 if outage is None:
                     self.observe_strict()
+                    self.confirm_strict_selection()
                 self.diagnostics['config_ok'] = False
                 final = check_config(self.api("/configs"), self.settings)
                 if final != fingerprint:
@@ -1839,11 +1897,16 @@ def main():
             stages = ' -> '.join(probe.failure_stages) or 'unknown'
             snapshot = probe.snapshot[:12] if probe.snapshot else 'unknown'
             print(f'proxy health warning: {classification} · {stages} · snapshot {snapshot}', file=sys.stderr)
+            if 'alternatives_ok' in result:
+                verdict = result.get('exit_check')
+                if verdict not in (*EXIT_ISSUES, 'matched'):
+                    verdict = 'not-compared'
+                print(f"strict recovery candidates={result['alternatives_ok']} exit={verdict}", file=sys.stderr)
         record = {key: result[key] for key in ('ok', 'reason', 'duration_ms', 'layers')}
         if probe.tun_attempts:
             record['tun_attempts'] = probe.tun_attempts
             if len(probe.tun_attempts) > 1 or not result['ok']:
-                attempts = ','.join(f"{a['target']}={a['result']}/{a['ms']}ms" for a in probe.tun_attempts)
+                attempts = ','.join(f"{a['target']}={a.get('status', a['result'])}/{a['ms']}ms" for a in probe.tun_attempts)
                 print(f"transparent HTTP attempts {attempts} proof={probe.diagnostics['tun_ok']}", file=sys.stderr)
         record.update(probe.diagnostics, route_sources=probe.route_sources)
         record.update(probe.routing, core_mode=probe.core_mode)

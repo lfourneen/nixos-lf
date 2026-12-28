@@ -1,6 +1,6 @@
 # A shared immutable userspace and a small boot ramdisk. The second virtio
 # block device is a fresh, sealed in-memory projection made at service start.
-{ pkgs, core, unbound }:
+{ pkgs, core, unbound, recoverExits ? false }:
 
 let
   kernel = pkgs.linux;
@@ -54,6 +54,7 @@ let
   start = pkgs.writeShellScript "start" ''
     export PATH=${pkgs.lib.makeBinPath [ pkgs.coreutils pkgs.iproute2 pkgs.nftables pkgs.util-linux pkgs.procps ]}
     export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+    ${pkgs.lib.optionalString recoverExits "export LF_RULES_CITY_DB=${pkgs.dbip-city-lite.mmdb}"}
     exec ${pkgs.python3}/bin/python3 -I /usr/guest.py ${pkgs.lib.getExe core} ${unbound}/bin/unbound ${pkgs.dns-root-data}/root.key
   '';
 

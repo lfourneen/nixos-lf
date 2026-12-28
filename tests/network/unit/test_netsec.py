@@ -178,7 +178,7 @@ class ApplicationHealthTests(unittest.TestCase):
         binding = dict(snapshot='f' * 64, routing_epoch=7, routing_policy_digest='abc')
         passed = {'system-dns': 'passed', 'rules-https': 'passed'}
         failed = passed | {'rules-https': 'failed'}
-        tools = unittest.mock.Mock()
+        tools = unittest.mock.Mock(EXIT_ISSUES=health.EXIT_ISSUES)
         probe = tools.Probe.return_value
         probe.application_selection.side_effect = [
             ('a', ['b'], {'token': token}) for token in ('healthy', 'initial', 'operator', 'operator')]
@@ -1191,6 +1191,28 @@ class HealthTests(unittest.TestCase):
                 self.assertEqual(probe.tun_attempts[0]['result'], 'timeout')
                 self.assertEqual(probe.tun_attempts[0]['ms'], 2500)
                 self.assertNotIn('.test', str(probe.tun_attempts))
+
+    def test_transparent_https_uses_the_registered_path_and_a_separate_fake_ip_flow(self):
+        url = 'https://probe.test/generate_204'
+        probe = health.Probe(dict(budget_seconds=12, dig='dig', curl='curl',
+                                  urls=['https://probe.test:17443/other', url]))
+        probe.fake_ips['probe.test'] = '198.18.1.2'
+        probe.command = lambda argv, maximum: '198.18.1.2'
+        with patch.object(probe, 'request', return_value=('204 43120 127.0.0.1', [])) as request, \
+                patch.object(probe, 'prove_route') as verify:
+            probe.tun_target('probe.test', None)
+            args = request.call_args.args[0]
+            self.assertIn('probe.test:443:198.18.1.2', args)
+            self.assertEqual(args[-1], url)
+            self.assertNotIn('--head', args)
+            self.assertNotIn('-x', args)
+            self.assertEqual(verify.call_args.kwargs['destination_port'], 443)
+            self.assertEqual(verify.call_args.args[5:7], ('TUN', 'proxy'))
+            request.return_value = ('302 43121 127.0.0.1', [])
+            with self.assertRaises(health.ProbeFailure):
+                probe.tun_target('probe.test', None)
+            self.assertEqual(probe.tun_attempts[-1]['status'], 302)
+            verify.assert_called_once()
 
     def test_transparent_probe_reports_only_failure_categories(self):
         probe = health.Probe(dict(budget_seconds=12, dig='dig', curl='curl'))

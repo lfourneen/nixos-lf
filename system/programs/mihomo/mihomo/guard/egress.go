@@ -8,21 +8,97 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/oschwald/maxminddb-golang"
 )
 
-// The addresses are private to the running core. A partial observation cannot
-// authorize a trial, even when only one address family works on the uplink.
+// Single-hop Rules retains only a city. Keep the raw addresses inside the
+// core, including when a provider rotates addresses between connections.
 type ObservedExit struct {
-	v4, v6 netip.Addr
+	country, region, city string
+	issue                 string
+	ipv4Only              bool
 }
 
-func (e ObservedExit) Complete() bool { return e.v4.Is4() && e.v6.Is6() }
+func (e ObservedExit) Complete() bool { return e.country != "" && e.city != "" && e.issue == "" }
+
+func (e ObservedExit) Status() string {
+	if e.Complete() {
+		if e.ipv4Only {
+			return "ready-ipv4"
+		}
+		return "ready"
+	}
+	if e.issue != "" {
+		return e.issue
+	}
+	return "unavailable"
+}
+
+// Never lose an observed address family after an automatic switch or
+// renewal. A dual-stack replacement may strengthen an IPv4 reference.
+func (e ObservedExit) Compare(candidate ObservedExit) string {
+	if !e.Complete() {
+		return "unobserved"
+	}
+	if !candidate.Complete() {
+		return candidate.Status()
+	}
+	if candidate.ipv4Only && !e.ipv4Only {
+		return "ipv6-unavailable"
+	}
+	if e.country != candidate.country || e.region != candidate.region || e.city != candidate.city {
+		return "different"
+	}
+	return "matched"
+}
+
+// Use the same DB-IP City Lite fields and Hong Kong boundary as chain.location.
+type cityRecord struct {
+	Country struct {
+		Code string `maxminddb:"iso_code"`
+	} `maxminddb:"country"`
+	City         cityNames   `maxminddb:"city"`
+	Subdivisions []cityNames `maxminddb:"subdivisions"`
+}
+
+type cityNames struct {
+	Names struct {
+		English string `maxminddb:"en"`
+	} `maxminddb:"names"`
+}
+
+func (r cityRecord) location(country string) ObservedExit {
+	if country == "" || country != r.Country.Code {
+		return ObservedExit{}
+	}
+	if country == "HK" {
+		return ObservedExit{country: country, city: "Hong Kong"}
+	}
+	city := strings.TrimSpace(r.City.Names.English)
+	switch strings.ToLower(city) {
+	case "", "unknown", "n/a", "-":
+		return ObservedExit{}
+	}
+	var region string
+	if len(r.Subdivisions) > 0 {
+		region = strings.TrimSpace(r.Subdivisions[0].Names.English)
+	}
+	if region == "" && (country == "US" || country == "JP") {
+		return ObservedExit{}
+	}
+	return ObservedExit{country: country, region: region, city: city}
+}
 
 func traceAddress(body []byte, v4 bool) netip.Addr {
 	var ip netip.Addr
@@ -57,10 +133,10 @@ func traceFailure(ctx context.Context, err error) string {
 	switch {
 	case ctx.Err() != nil || errors.As(err, &timeout) && timeout.Timeout():
 		return "timeout"
-	case errors.Is(err, errTraceDial):
-		return "dial"
 	case errors.As(err, &certificate):
 		return "tls-certificate"
+	case errors.Is(err, errTraceDial):
+		return "dial"
 	default:
 		return "transport"
 	}
@@ -156,7 +232,7 @@ func MeasureHopWeb(ctx context.Context, leaf C.Proxy, peer netip.Addr) HopSessio
 
 // Force the destination family *inside* the approved remote adapter. Never
 // dial the observer from the host, follow redirects or accept caller URLs.
-func traceBody(ctx context.Context, leaf C.Proxy, target netip.Addr) ([]byte, string) {
+func traceBody(ctx context.Context, leaf C.Proxy, target netip.Addr, singleHop bool) ([]byte, string) {
 	transport := &http.Transport{
 		DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16384,
 		DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
@@ -179,9 +255,22 @@ func traceBody(ctx context.Context, leaf C.Proxy, target netip.Addr) ([]byte, st
 	}
 	req.Header.Set("Cache-Control", "no-store")
 	req.Header.Set("User-Agent", "")
+	var connected atomic.Bool
+	if singleHop && target.Is6() {
+		req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+		}))
+	}
 	res, err := transport.RoundTrip(req)
 	if err != nil {
-		return nil, traceFailure(ctx, err)
+		failure := traceFailure(ctx, err)
+		// Some IPv4-only relays accept CONNECT then close immediately.
+		// A timeout, certificate error or failure after TLS cannot establish this.
+		if singleHop && target.Is6() && !connected.Load() && (failure == "dial" ||
+			failure == "transport" && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET))) {
+			return nil, "no-ipv6-session"
+		}
+		return nil, failure
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
@@ -194,13 +283,7 @@ func traceBody(ctx context.Context, leaf C.Proxy, target netip.Addr) ([]byte, st
 	return body, ""
 }
 
-func traceExit(ctx context.Context, leaf C.Proxy, target netip.Addr) netip.Addr {
-	body, _ := traceBody(ctx, leaf, target)
-	return traceAddress(body, target.Is4())
-}
-
-// Only the isolated probe command makes these observations. Never publish
-// either address in a controller response or on disk.
+// The isolated chain helper carries its sample over its private pipe.
 type hopSample struct {
 	address netip.Addr
 	country string
@@ -283,7 +366,7 @@ func ObserveHop(ctx context.Context, leaf C.Proxy) hopObservation {
 	sample := func(address string) familyObservation {
 		target := netip.MustParseAddr(address)
 		return p.observeFamily(target.Is4(), func() ([]byte, string) {
-			return traceBody(ctx, leaf, target)
+			return traceBody(ctx, leaf, target, false)
 		})
 	}
 	result := make(chan familyObservation, 1)
@@ -292,9 +375,50 @@ func ObserveHop(ctx context.Context, leaf C.Proxy) hopObservation {
 	return combineHop(v4, v6)
 }
 
+func (p *policy) observeCity(v4 bool, request func() ([]byte, string), lookup func(hopSample) ObservedExit) ObservedExit {
+	var first ObservedExit
+	for attempt := 0; attempt < 2; attempt++ {
+		body, failure := request()
+		if !v4 && failure == "no-ipv6-session" && !first.Complete() {
+			first.issue = failure
+			continue
+		}
+		sample := hopTrace(body, v4)
+		if failure != "" || !sample.address.IsValid() || p.blocked(sample.address) {
+			if v4 {
+				return ObservedExit{issue: "ipv4-unavailable"}
+			}
+			return ObservedExit{issue: "ipv6-unavailable"}
+		}
+		place := lookup(sample)
+		if !place.Complete() || attempt > 0 && place != first {
+			return ObservedExit{issue: "unknown-city"}
+		}
+		first = place
+	}
+	return first
+}
+
+func commonCity(a, b ObservedExit) ObservedExit {
+	if !a.Complete() {
+		return a
+	}
+	if b.issue == "no-ipv6-session" {
+		a.ipv4Only = true
+		return a
+	}
+	if !b.Complete() {
+		return b
+	}
+	if a != b {
+		return ObservedExit{issue: "unknown-city"}
+	}
+	return a
+}
+
 func ObserveExit(parent context.Context, leaf C.Proxy) ObservedExit {
 	p := current.Load()
-	if p == nil || !p.RequireProtectedTransport || p.ProxyOnly || p.SingleEgress || !ManagedDelay() {
+	if p == nil || !p.RequireProtectedTransport || p.Chain || p.ProxyOnly || p.SingleEgress || !ManagedDelay() {
 		return ObservedExit{}
 	}
 	switch leaf.Type() {
@@ -304,16 +428,27 @@ func ObserveExit(parent context.Context, leaf C.Proxy) ObservedExit {
 	}
 	ctx, cancel := context.WithTimeout(parent, 2500*time.Millisecond)
 	defer cancel()
-	// Use two fresh connections per family to catch rotating pools.
-	observe := func(address string) netip.Addr {
-		target := netip.MustParseAddr(address)
-		first := traceExit(ctx, leaf, target)
-		if !first.IsValid() || p.blocked(first) || first != traceExit(ctx, leaf, target) {
-			return netip.Addr{}
-		}
-		return first
+	// The image builder supplies the read-only database. A subscription
+	// cannot name a file or provide a city.
+	db, err := maxminddb.Open(os.Getenv("LF_RULES_CITY_DB"))
+	if err != nil {
+		return ObservedExit{issue: "unknown-city"}
 	}
-	v6 := make(chan netip.Addr, 1)
+	defer db.Close()
+	lookup := func(sample hopSample) ObservedExit {
+		var record cityRecord
+		if db.Lookup(sample.address.AsSlice(), &record) != nil {
+			return ObservedExit{}
+		}
+		return record.location(sample.country)
+	}
+	observe := func(address string) ObservedExit {
+		target := netip.MustParseAddr(address)
+		return p.observeCity(target.Is4(), func() ([]byte, string) {
+			return traceBody(ctx, leaf, target, true)
+		}, lookup)
+	}
+	v6 := make(chan ObservedExit, 1)
 	go func() { v6 <- observe("2606:4700:4700::1001") }()
-	return ObservedExit{observe("1.0.0.1"), <-v6}
+	return commonCity(observe("1.0.0.1"), <-v6)
 }

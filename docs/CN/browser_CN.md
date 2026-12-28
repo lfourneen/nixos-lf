@@ -62,7 +62,7 @@
 
 核心侧的固定入口 `lf-strict` 走 `lf-remote`，拒绝 `DIRECT`、`COMPATIBLE` 和私网目标。`rules` 模式下这个组可以单独选节点；到了运行时 `proxy-only` 下，它会被绑死到和普通应用、DNS 相同的固定叶子，只有 root 出口事务才能换。WebUI 选组或 Global 模式都放宽不了这些规则，浏览器也没法直接碰宿主 TCP、LAN、本机 DNS 或公网。当然，已经排进队列或发出去的字节没法撤回，同桌面 UID 下其他未隔离的程序也依然受信任。
 
-在 `rules` 下，**C** 中连续失败后，[严格入口自动恢复](proxy_CN.md)会单独测试其他节点。只有备选节点可用且 IPv4 和 IPv6 出口都与 `lf-remote` 的基准一致时，系统才会试切严格 Firefox 的出口。否则，监督器会保留原选择并继续复查。测试站看到的 IP 相同，仍无法保证所有网站看到的 IP 都相同。固定出口不会自动轮换。
+在 `rules` 下，**C** 中连续失败后，[严格入口自动恢复](proxy_CN.md)会单独测试其他节点。只有备选节点可用、实测出口城市相同并覆盖 `lf-remote` 已核实的所有地址族时，系统才会试切严格 Firefox 的出口。否则，监督器会保留原选择并继续复查。`ready-ipv4` 表示只核实了 IPv4。同城切换也可能改变网站看到的公网 IP。固定出口不会自动轮换。
 
 日常和身份 profile 都锁定了 HTTPS-only 以及反钓鱼、恶意软件和下载保护，禁止绕过证书警告（不过 Safe Browsing 可能会披露查询或下载元信息，具体见 [Mozilla 说明](https://support.mozilla.org/en-US/kb/how-does-phishing-and-malware-protection-work)）。
 

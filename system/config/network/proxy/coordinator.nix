@@ -70,8 +70,16 @@ let
   '';
 
   tunProbeName = config.my.proxy.tunProbeName;
+  # Controlled profiles already force the HTTPS probe domains through the
+  # remote group. Reuse those routes without changing the source manifest.
+  httpsNames = lib.concatMap (url:
+    let match = builtins.match "https://([A-Za-z0-9.-]+)(:443)?(/.*)?" url;
+    in lib.optional (match != null && builtins.match "[0-9.]+" (builtins.head match) == null)
+      (builtins.head match)
+  ) config.my.proxy.nodeProbeUrls;
+  tunNames = lib.unique (lib.optionals config.my.proxy.controlledSources httpsNames ++ config.my.proxy.tunProbeNames);
   domesticProbe = config.my.proxy.rulesDomesticProbeUrl;
-  applicationDnsProbe = name: {
+  applicationDnsProbe = names: {
     description = "Check the system DNS stub with an application identity";
     serviceConfig = {
       Type = "oneshot";
@@ -88,8 +96,14 @@ let
     };
     script = ''
       set -o pipefail
-      ${pkgs.dnsutils}/bin/dig @127.0.0.53 +time=2 +tries=1 +short ${lib.escapeShellArg name} A \
-        | ${pkgs.gnugrep}/bin/grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' >/dev/null
+      # A single negative answer does not establish a system resolver outage.
+      for name in ${lib.escapeShellArgs names}; do
+        if ${pkgs.dnsutils}/bin/dig @127.0.0.53 +time=2 +tries=1 +short "$name" A \
+          | ${pkgs.gnugrep}/bin/grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' >/dev/null; then
+          exit 0
+        fi
+      done
+      exit 1
     '';
   };
 
@@ -213,7 +227,7 @@ let
     require_tun = requireTun;
     fake_ip_net = config.my.proxy.fakeIpNet;
     tun_probe_name = tunProbeName;
-    tun_probe_names = config.my.proxy.tunProbeNames;
+    tun_probe_names = tunNames;
     tun_route_classes = config.my.proxy.subscriptionAuditProtectedRoutes;
 
     expected = {
@@ -1022,6 +1036,7 @@ let
         fi
       elif [ "$reason" != "$want_reason" ]; then
         reason="$want_reason"
+        if [ "$mode" = blocked ]; then log "blocked ($reason)"; fi
         publish_state observation
       fi
 
@@ -1788,9 +1803,10 @@ in
     ];
     environment.systemPackages = [ proxyControl ];
 
-    systemd.services.proxy-application-dns-probe = lib.mkIf config.services.resolved.enable (applicationDnsProbe tunProbeName);
+    systemd.services.proxy-application-dns-probe = lib.mkIf config.services.resolved.enable
+      (applicationDnsProbe (lib.take 2 (lib.unique ([ tunProbeName ] ++ tunNames))));
     systemd.services.proxy-domestic-dns-probe = lib.mkIf (config.services.resolved.enable && domesticProbe != null)
-      (applicationDnsProbe (builtins.head (builtins.match "https?://([A-Za-z0-9.-]+)(:[0-9]+)?(/[^[:space:]]*)?" domesticProbe)));
+      (applicationDnsProbe [ (builtins.head (builtins.match "https?://([A-Za-z0-9.-]+)(:[0-9]+)?(/[^[:space:]]*)?" domesticProbe)) ]);
 
     assertions = [{
       assertion = !resident || config.my.proxy.authorizationLeaseSeconds != null;
@@ -1836,6 +1852,9 @@ in
       requires = [ "nftables.service" ];
       unitConfig.OnFailure = [ "netsec-alert@%n.service" ];
       wantedBy = [ "multi-user.target" ];
+      # A queued verifier can pull this service back in before daemon-reload.
+      # Restart once with the new unit so the binary check follows the new VM.
+      stopIfChanged = false;
       unitConfig.StartLimitIntervalSec = 0;
       serviceConfig = {
         Type = "notify";

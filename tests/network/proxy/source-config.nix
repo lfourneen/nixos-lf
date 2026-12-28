@@ -9,6 +9,8 @@ let
 
 in
 assert c.my.proxy.controlledSources && c.my.proxy.strictBrowser;
+assert c.systemd.services.proxy-mode.restartIfChanged && !c.systemd.services.proxy-mode.stopIfChanged;
+assert c.systemd.services.dns-upstream.restartIfChanged && !c.systemd.services.dns-upstream.stopIfChanged;
 assert builtins.length entries == 2;
 assert c.systemd.sockets.mihomo-strict.socketConfig.ListenStream == "/run/mihomo-strict/proxy.sock";
 assert builtins.elem "sockets.target" c.systemd.sockets.mihomo-strict.wantedBy;

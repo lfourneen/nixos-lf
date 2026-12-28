@@ -739,6 +739,7 @@ async function check(browser, {fixed, language, width}) {
     if (paired) localStorage.setItem("mihomo-ui-session", JSON.stringify({token: "x".repeat(40), expiresAt: Date.now() + 60000}));
   }, fixed);
   let hold = null, single = null, holdSources = null;
+  let rejectStrict = false;
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     assert.equal(url.origin, "http://console.invalid");
@@ -783,7 +784,11 @@ async function check(browser, {fixed, language, width}) {
         return route.fulfill({json: {ok: true, result: {result: "applied"}}});
       }
       if (body.action === "nodes.use") {
-        groups[2].selected = rule.node = body.name;
+        if (body.group === "lf-remote" && rejectStrict) {
+          return route.fulfill({status: 503, json: {ok: false, error: "controller-unavailable"}});
+        }
+        groups.find(group => group.name === body.group).selected = body.name;
+        if (body.group === appGroup) rule.node = body.name;
         return route.fulfill({json: {ok: true, result: {selected: body.name}}});
       }
       if (body.action === "nodes.delay") {
@@ -961,7 +966,11 @@ async function check(browser, {fixed, language, width}) {
       assert.equal(await picker.inputValue(), appGroup);
       assert.match(await page.locator("#source-detail").textContent(), cn ? /重试.*节点地址/ : /retrying.*node address/);
       assert.match(await page.locator("#node-checks").innerText(), /MATCH Aurora.*lf-remote Orion.*lf-dns Aurora/);
-      assert.match(await page.locator("#node-checks").innerText(), cn ? /2 个备选.*出口 IP 不一致/ : /2 alternatives.*exit IPs differ/);
+      assert.match(await page.locator("#node-checks").innerText(), cn ? /2 个备选.*出口城市不同/ : /2 alternatives.*exit cities differ/);
+      assert.match(await page.locator("#node-group-help").innerText(), cn ? /切换并恢复.*lf-remote/ : /Switch & recover.*lf-remote/);
+      const missing = await page.evaluate(() => failureSummary({...state.status, reason: "core-gone"}));
+      assert.match(missing, cn ? /匹配的核心进程/ : /core matches/);
+      assert.equal(await page.locator("#node-list .data-row").last().locator("button").count(), 3);
       assert.doesNotMatch(await first.innerText(), /23 ms/);
       await page.locator("#test-paths").click();
       await page.waitForFunction(() => document.querySelector("#node-checks").innerText.includes("MATCH Aurora 32 ms"));
@@ -977,14 +986,40 @@ async function check(browser, {fixed, language, width}) {
       const second = page.locator("#node-list .data-row").nth(1);
       await second.locator("button").last().click();
       await page.waitForFunction(() => document.querySelector("#current-egress").textContent === "Gemini");
+      await page.waitForFunction(() => document.querySelector("#node-checks").textContent.includes("lf-remote Gemini"));
       assert.deepEqual(calls.slice(14), [{action: "nodes.delay-group", group: appGroup, recovery: true},
-        {action: "nodes.use", group: appGroup, name: "Gemini"}]);
+        {action: "nodes.use", group: appGroup, name: "Gemini"},
+        {action: "nodes.use", group: "lf-remote", name: "Gemini"}]);
+      assert.equal(groups[1].selected, "Aurora");
+      assert.match(await page.locator("#notice").innerText(), cn ? /完整验证通过后/ : /after full verification/);
       release();
       await page.waitForSelector("#test-all-nodes:enabled");
       assert.match(await first.innerText(), /41 ms/);
       assert.match(await second.innerText(), cn ? /未响应/ : /No response/);
       await page.evaluate(() => refresh());
       assert.match(await first.innerText(), /41 ms/);
+      await first.locator("button").nth(2).click();
+      await page.waitForFunction(() => document.querySelector("#node-checks").textContent.includes("MATCH Aurora"));
+      assert.equal(groups[0].selected, "Gemini");
+      assert.deepEqual(calls.at(-1), {action: "nodes.use", group: appGroup, name: "Aurora"});
+      await first.locator("button").last().click();
+      await page.waitForFunction(() => document.querySelector("#node-checks").textContent.includes("lf-remote Aurora"));
+      assert.deepEqual(calls.at(-1), {action: "nodes.use", group: "lf-remote", name: "Aurora"});
+      rejectStrict = true;
+      await second.locator("button").last().click();
+      await page.waitForFunction(() => document.querySelector("#notice").dataset.kind === "error");
+      assert.match(await page.locator("#notice").innerText(), cn ? /严格入口尚未确认/ : /strict selection is unconfirmed/);
+      assert.equal(groups[2].selected, "Gemini");
+      assert.equal(groups[0].selected, "Aurora");
+      rejectStrict = false;
+      for (const family of ["ipv4", "ipv6"]) {
+        status.last_proxy_health.exit_check = family + "-unavailable";
+        await page.evaluate(() => refresh());
+        assert.match(await page.locator("#node-checks").innerText(), new RegExp("IPv" + family.at(-1)));
+      }
+      status.last_proxy_health.exit_check = "ready-ipv4";
+      await page.evaluate(() => refresh());
+      assert.match(await page.locator("#node-checks").innerText(), cn ? /仅核实了 IPv4/ : /over IPv4 only/);
       status.node_generation = ids[2];
       await page.evaluate(() => refresh());
       assert.doesNotMatch(await first.innerText(), /41 ms/);

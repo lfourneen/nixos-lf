@@ -149,7 +149,7 @@ def repair(settings, binding, previous, sample, authorized, root, *, healthy=Fal
         if healthy:
             if authorized():
                 result = probe.observe_exit(selector, current)
-                if activity is not None and result in ('ready', 'different', 'unavailable'):
+                if activity is not None and result in ('ready', 'ready-ipv4', *health.EXIT_ISSUES):
                     activity['exit_check'] = result
             return None, None
         stamp = hashlib.sha256(selector['token'].encode()).hexdigest()

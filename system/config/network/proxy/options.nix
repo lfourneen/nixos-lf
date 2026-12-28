@@ -453,13 +453,13 @@ in
   options.my.proxy.recoverStrictExit = lib.mkOption {
     type = lib.types.bool;
     default = false;
-    description = "Recover lf-remote after repeated blocked Rules failures only through a leaf with matching dual-stack Cloudflare exit observations.";
+    description = "Recover lf-remote after repeated blocked Rules failures only through a leaf in the observed exit city, retaining all verified address families.";
   };
 
   options.my.proxy.recoverApplicationExit = lib.mkOption {
     type = lib.types.bool;
     default = false;
-    description = "Verify desktop HTTPS in ready Rules mode and recover a failed manual MATCH selector only through a remote leaf with matching dual-stack Cloudflare exit observations.";
+    description = "Verify desktop HTTPS in ready Rules mode and recover a failed manual MATCH selector only through a remote leaf in the observed exit city, retaining all verified address families.";
   };
 
   options.my.proxy.delayTestFallbackUrl = lib.mkOption {
@@ -520,7 +520,7 @@ in
   options.my.proxy.tunProbeNames = lib.mkOption {
     type = lib.types.nonEmptyListOf (lib.types.strMatching "[a-zA-Z0-9][a-zA-Z0-9.-]*[a-zA-Z0-9]");
     default = lib.unique [ config.my.proxy.tunProbeName "cp.cloudflare.com" ];
-    description = "TUN DNS/HTTP candidates under the shared health deadline. All names are warmed; TCP tries candidates in this order.";
+    description = "TUN DNS/HTTP candidates under the shared health deadline. Controlled profiles also try the registered HTTPS health domains on port 443. DNS runs concurrently and ready candidates follow the configured order.";
   };
 
   options.my.proxy.tunProbeName = lib.mkOption {

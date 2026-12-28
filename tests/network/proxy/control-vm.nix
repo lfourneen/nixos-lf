@@ -175,9 +175,22 @@ pkgs.testers.runNixOSTest {
       probeIpv6 = "2606:4700:1111::99";
     };
 
-    specialisation = lib.mkIf ipTunnel {
+    specialisation = lib.optionalAttrs ipTunnel {
       rotated-peer.configuration.my.proxy.ipTunnel.endpointPort = lib.mkForce 51822;
       subscription-only.configuration.my.proxy.ipTunnel = lib.mkForce null;
+    } // lib.optionalAttrs automaticRecovery {
+      next-supervisors.configuration = {
+        systemd.services.proxy-mode.environment.LF_TEST_GENERATION = "next";
+        systemd.services.dns-upstream.environment.LF_TEST_GENERATION = "next";
+        # Reproduce a pending verifier pulling in a changed unit before
+        # daemon-reload. A later start alone would keep the old process.
+        system.activationScripts.requestSupervisors.text = ''
+          for service in proxy-mode dns-upstream; do
+            ${pkgs.systemd}/bin/systemctl start "$service.service"
+            ${pkgs.systemd}/bin/systemctl show -p MainPID --value "$service.service" > "/run/$service.activation-pid"
+          done
+        '';
+      };
     };
 
     my.proxy.proxyOnlyDnsUpstreams = lib.mkIf routing
@@ -185,12 +198,15 @@ pkgs.testers.runNixOSTest {
     my.proxy.strictBrowser = managedSources;
     my.proxy.subscriptionTrust = lib.mkIf managedSources "fixed";
     my.proxy.remoteOnlyCatchAll = managedSources;
-    my.proxy.nodeProbeUrls = if automaticRecovery then [ "https://node.fixture.example:17443/probe" ]
+    my.proxy.nodeProbeUrls = if automaticRecovery then [ "https://node.fixture.example/probe" ]
       else [ "http://node.fixture.example:8080/" ];
     my.proxy.delayTestUrl = lib.mkIf (automaticRecovery || egressBrowser != null || chain)
-      (if automaticRecovery then "https://node.fixture.example:17443/probe" else "https://v4.egress.fixture.example:18443/delay");
+      (if automaticRecovery then "https://node.fixture.example/probe" else "https://v4.egress.fixture.example:18443/delay");
 
     my.proxy.tunProbeName = "tun.fixture.example";
+    # Require an actual fake-IP HTTPS GET and route proof for the registered
+    # resource, on top of the independent mixed-port request.
+    my.proxy.tunProbeNames = lib.mkIf automaticRecovery [ "node.fixture.example" ];
     my.proxy.subscriptionAuditProtectedRoutes."tun.fixture.example" = lib.mkIf (!uniformProxy && !managedSources) "direct";
     my.proxy.healthBudgetSeconds = lib.mkIf assurance 18;
     my.proxy.dnsEncryption = if strictDns || managedSources || assurance then "strict" else "opportunistic";
@@ -826,7 +842,7 @@ pkgs.testers.runNixOSTest {
     ${pkgs.lib.optionalString automaticRecovery ''
     with subtest("DNS recovers independently and both application paths require matching exit observations"):
         try:
-            print(machine.succeed("python3 -u /etc/netsec-routing.py automatic-recovery", timeout=470))
+            print(machine.succeed("python3 -u /etc/netsec-routing.py automatic-recovery", timeout=780))
         except Exception:
             print(machine.execute("cat /run/proxy-mode/{state,routing,health,health-observations}.json /run/proxy-application-health/status.json; journalctl -u proxy-mode -u mihomo -u proxy-application-health --no-pager -n 55"))
             raise

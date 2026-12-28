@@ -1071,15 +1071,45 @@ class HealthLeafTests(unittest.TestCase):
     def test_independent_success_does_not_move_the_selector_without_matching_exits(self):
         with tempfile.TemporaryDirectory() as directory:
             runtime = Path(directory)
-            for verdict in ('different', 'unavailable', 'unobserved', None, True):
+            for verdict in (*health_probe.EXIT_ISSUES, None, True):
                 probe = self.blocked_probe(runtime, verdict=verdict)
                 self.previous_failure(runtime, probe)
                 with self.assertRaises(health_probe.ProbeFailure):
                     probe.data_paths(None)
                 self.assertEqual(probe.diagnostics['alternatives_ok'], 1)
                 self.assertFalse(probe.diagnostics['remote_leaf_ok'])
+                self.assertEqual(probe.diagnostics['exit_check'], verdict if isinstance(verdict, str) else 'unavailable')
                 self.assertEqual(self.trials(probe), [])
                 probe.tun_test.assert_not_called()
+
+    def test_strict_trial_uses_the_responding_target_before_another_dns_survey(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            probe = self.blocked_probe(runtime)
+            self.previous_failure(runtime, probe)
+            blocked = 'https://down.example/204'
+            probe.settings['urls'] = [self.url, blocked]
+            probe.last_target = blocked
+            probe.observe_dns_leaf = Mock(side_effect=AssertionError('survey consumed recovery budget'))
+            original = probe.api.side_effect
+            probe.api.side_effect = lambda path, *args, **kwargs: (
+                {'ok': False} if '/health-delay?' in path and 'down.example' in path
+                else original(path, *args, **kwargs))
+            probe.data_paths(None)
+            self.assertEqual(self.trials(probe), [('lf-remote', 'c')])
+            probe.target.assert_called_once_with(self.url, None, maximum=2.5)
+            probe.tun_test.assert_called_once()
+
+    def test_similar_labels_are_checked_first_but_cannot_authorize_an_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            members = ['elsewhere', 'other', 'far', 'last', 'HK-2', 'HK-3']
+            probe = self.blocked_probe(Path(directory), live=members, verdict='different')
+            probe.survey = Mock(return_value=members[:2])
+            self.assertIsNone(probe.remote_alternative('hk-1', members, self.url, dict(path='/selection', token='v1')))
+            compared = {call.kwargs['body']['name'] for call in probe.api.call_args_list
+                        if call.kwargs.get('body', {}).get('action') == 'compare'}
+            self.assertEqual(compared, {'HK-2', 'HK-3'})
+            self.assertEqual(self.trials(probe), [])
 
     def test_exit_checks_advance_even_with_the_same_two_preferred_nodes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1144,6 +1174,32 @@ class HealthLeafTests(unittest.TestCase):
                 probe.data_paths(None)
             self.assertEqual(failure.exception.layer, 'route')
             self.assertEqual(probe.selection_requests[-1][1]['action'], 'rollback')
+
+            # The next full round must test the restored selector first.
+            # Keep the cursor, not the failure of the rejected candidate.
+            token = str(len(probe.selection_requests))
+            self.assertEqual(probe.diagnostics['remote_selection'], hashlib.sha256(token.encode()).hexdigest())
+            after = self.blocked_probe(runtime)
+            after.selection_binding = Mock(return_value={'path': '/selection', 'token': token})
+            self.previous_failure(runtime, after, remote_selection=probe.diagnostics['remote_selection'],
+                                  remote_cursor=probe.diagnostics['remote_cursor'], reason='route')
+            self.assertIsNone(after.blocked_selection())
+            self.assertEqual(after.diagnostics['remote_cursor'], probe.diagnostics['remote_cursor'])
+
+    def test_return_to_b_requires_one_current_selection_for_both_http_proofs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            probe = self.blocked_probe(Path(directory))
+            probe.blocked_selection()
+            identity = hashlib.sha256(b'b').hexdigest()
+            probe.exit_identities = {'mixed': identity, 'TUN': identity}
+            probe.confirm_strict_selection()
+            probe.exit_identities['TUN'] = 'earlier'
+            with self.assertRaises(health_probe.ProbeFailure):
+                probe.confirm_strict_selection()
+            probe.exit_identities['TUN'] = identity
+            probe.selection_binding = Mock(return_value={'token': 'manual-same-name'})
+            with self.assertRaises(health_probe.ProbeFailure):
+                probe.confirm_strict_selection()
 
     def test_healthy_dns_observation_keeps_the_cursor_and_minute_interval(self):
         with tempfile.TemporaryDirectory() as directory:

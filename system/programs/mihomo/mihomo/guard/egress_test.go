@@ -108,7 +108,7 @@ func TestLFManagedHopRequiresOneCountry(t *testing.T) {
 func TestLFManagedExitObservationsRequireOneCompletePublicAddressPerFamily(t *testing.T) {
 	v4 := traceAddress([]byte("fl=dummy\nip=8.8.8.8\nhttp=http/1.1\n"), true)
 	v6 := traceAddress([]byte("ip=2001:4860:4860::8888\n"), false)
-	if !(ObservedExit{v4, v6}).Complete() || (ObservedExit{v4: v4}).Complete() || (ObservedExit{v6: v6}).Complete() {
+	if !v4.Is4() || !v6.Is6() {
 		t.Fatal("an incomplete reference must never match")
 	}
 	for _, line := range []string{"", "ip=8.8.8.8", "ip=8.8.8.8\nip=8.8.8.8\n", "ip=10.0.0.1\n",
@@ -119,5 +119,68 @@ func TestLFManagedExitObservationsRequireOneCompletePublicAddressPerFamily(t *te
 	}
 	if traceAddress([]byte("ip=2001:4860:4860::8888%eth0\n"), false).IsValid() {
 		t.Fatal("accepted a scoped observation")
+	}
+}
+
+func TestLFManagedRulesCityProof(t *testing.T) {
+	p := &policy{}
+	place := func(country, region, city string) cityRecord {
+		record := cityRecord{Subdivisions: make([]cityNames, 1)}
+		record.Country.Code = country
+		record.City.Names.English = city
+		record.Subdivisions[0].Names.English = region
+		return record
+	}
+	metro := place("JP", "Tokyo", "Tokyo")
+	other := place("JP", "Osaka", "Osaka")
+	if metro.location("US").Complete() || place("JP", "", "Tokyo").location("JP").Complete() ||
+		place("US", "California", "unknown").location("US").Complete() ||
+		place("HK", "", "Central").location("HK") != place("HK", "Kowloon", "Hong Kong").location("HK") {
+		t.Fatal("inconsistent city normalization")
+	}
+	observe := func(v4 bool, second cityRecord, addresses ...string) ObservedExit {
+		records := []cityRecord{metro, second}
+		return p.observeCity(v4, func() ([]byte, string) {
+			address := addresses[0]
+			addresses = addresses[1:]
+			if strings.HasPrefix(address, "!") {
+				return nil, address[1:]
+			}
+			return []byte("ip=" + address + "\nloc=JP\n"), ""
+		}, func(sample hopSample) ObservedExit {
+			record := records[0]
+			records = records[1:]
+			return record.location(sample.country)
+		})
+	}
+	v4 := observe(true, metro, "8.8.8.8", "8.8.4.4")
+	v6 := observe(false, metro, "2001:4860:4860::8888", "2001:4860:4860::8844")
+	if !commonCity(v4, v6).Complete() || commonCity(v4, v6) != metro.location("JP") {
+		t.Fatal("same-city address rotation prevented recovery")
+	}
+	if commonCity(v4, other.location("JP")).Status() != "unknown-city" ||
+		commonCity(v4, observe(false, metro, "8.8.8.8")).Status() != "ipv6-unavailable" ||
+		observe(true, other, "8.8.8.8", "8.8.4.4").Complete() ||
+		observe(true, metro, "10.0.0.1").Complete() {
+		t.Fatal("accepted a partial, private, or cross-city observation")
+	}
+	if data, _ := json.Marshal(v4); string(data) != "{}" {
+		t.Fatal("exported location")
+	}
+	const missing = "!no-ipv6-session"
+	single := commonCity(v4, observe(false, metro, missing, missing))
+	dual := commonCity(v4, v6)
+	if single.Status() != "ready-ipv4" || single.Compare(single) != "matched" ||
+		single.Compare(dual) != "matched" || dual.Compare(single) != "ipv6-unavailable" ||
+		single.Compare(other.location("JP")) != "different" {
+		t.Fatal("invalid IPv4 city comparison or downgrade of an existing IPv6 proof")
+	}
+	for _, attempts := range [][]string{
+		{missing, "2001:4860:4860::8888"}, {"2001:4860:4860::8888", missing},
+		{missing, "!timeout"}, {"!tls-certificate"}, {"!http-status"}, {missing, "invalid"},
+	} {
+		if commonCity(v4, observe(false, metro, attempts...)).Complete() {
+			t.Fatal("incomplete or invalid IPv6 evidence accepted", attempts)
+		}
 	}
 }

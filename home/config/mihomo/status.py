@@ -16,7 +16,8 @@ DNS = {'dot': 'Unbound · authenticated DoT', 'proxy': 'Mihomo · managed DNS', 
        'resolver-error': 'Resolver identity check failed', 'split-error': 'Split DNS configuration error'}
 REASONS = {'controller-unavailable': 'Core controller unavailable', 'node': 'Managed proxy path failed the HTTP probe', 'dns': 'Managed DNS check failed',
            'application': 'System DNS probe failed for an application user', 'tun': 'Transparent path check failed',
-           'no-tun': 'TUN device or routes unavailable', 'core-gone': 'Proxy core is not running', 'config': 'Core configuration or listener identity mismatch',
+           'no-tun': 'TUN device or routes unavailable', 'core-gone': 'No running core matches the current configuration',
+           'config': 'Core configuration or listener identity mismatch',
            'route': 'Probe did not use the authorized proxy path', 'obs': 'Connection observation unavailable', 'direct-mode': 'Core is in Direct mode',
            'observer-unavailable': 'Local network observation temporarily unavailable', 'authorization-expired': 'Kernel proxy authorization expired or invalidated',
            'request': 'Waiting for proxy startup', 'reload': 'Reloading policy', 'stopping': 'Stopping services',
@@ -24,6 +25,7 @@ REASONS = {'controller-unavailable': 'Core controller unavailable', 'node': 'Man
            'policy-repair': 'Repairing policy', 'policy-repair-failed': 'Policy repair failed',
            'policy-repair-backoff': 'Waiting to retry policy repair', 'interrupted': 'Probe cancelled by supervisor'}
 HEALTH_STAGES = {'mixed-request': 'Mixed HTTP request failed',
+                 'selection-changed': 'Strict selection changed, verifying again',
                  'leaf-unavailable': 'Managed proxy path unavailable',
                  'target-unavailable': 'HTTP targets unavailable after successful proxy sessions',
                  'remote-outage': 'Remote proxy path unavailable',
@@ -51,9 +53,15 @@ def exit_evidence(sample):
     parts = []
     if type(sample.get('alternatives_ok')) is int:
         parts.append(f"{sample['alternatives_ok']} alternatives passed independent HTTPS")
-    result = {'ready': 'Dual-stack reference available', 'unobserved': 'No fresh reference, keeping selection',
-              'different': 'Exit IP mismatch, keeping selection', 'unavailable': 'Dual-stack check incomplete, keeping selection',
-              'matched': 'Both exit addresses matched'}.get(sample.get('exit_check'))
+    result = {'ready': 'Exit city verified over IPv4 and IPv6',
+              'ready-ipv4': 'Exit city verified over IPv4 only, no IPv6 session',
+              'unobserved': 'No fresh reference, keeping selection',
+              'different': 'Exit city mismatch, keeping selection',
+              'ipv4-unavailable': 'IPv4 exit unverified, keeping selection',
+              'ipv6-unavailable': 'IPv6 exit unverified, keeping selection',
+              'unknown-city': 'Missing or inconsistent exit city, keeping selection',
+              'unavailable': 'Exit check incomplete, keeping selection',
+              'matched': 'Exit city matched'}.get(sample.get('exit_check'))
     if result:
         parts.append(result)
     return ' · '.join(parts)
@@ -309,7 +317,7 @@ def rows(state):
         if evidence := exit_evidence(application):
             yield 'MATCH exit check', evidence
         if application.get('recovered_at'):
-            yield 'Default application exit', 'Switched automatically after both exit addresses matched · ' + stamp(application['recovered_at'])
+            yield 'Default application exit', 'Switched automatically within the same city · ' + stamp(application['recovered_at'])
     if state.get('mode') == 'direct':
         encryption = {'strict': 'Strict encryption', 'opportunistic': 'Bounded plaintext recovery allowed'}.get(state.get('dns_encryption'), 'Unknown policy')
         yield 'DNS policy', encryption
@@ -352,9 +360,9 @@ def rows(state):
         if evidence := exit_evidence(health):
             yield 'lf-remote exit check', evidence
         if health.get('remote_recovered_at'):
-            yield 'Strict exit', 'lf-remote switched automatically after both exit addresses matched · ' + stamp(health['remote_recovered_at'])
+            yield 'Strict exit', 'lf-remote switched automatically within the same city · ' + stamp(health['remote_recovered_at'])
         if mode == 'blocked' and state.get('routing_requested') == 'rules':
-            yield 'Recovery', 'Automatic rechecks · optional session tests in mihomo-ui → Nodes'
+            yield 'Recovery', 'Automatic rechecks · select lf-remote in mihomo-ui → Routes & nodes'
         if samples := health.get('leaf_sessions'):
             yield 'Leaf session sample', f"{samples['ok']} passed · {samples['node-auth']} auth rejected · {samples['session-unavailable']} unavailable at DoH endpoints"
         fields = [('data_plane_ok', 'Mixed HTTP'), ('route_ok', 'Route'),

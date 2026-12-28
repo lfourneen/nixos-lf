@@ -47,15 +47,22 @@ func lfHealthDelay(w http.ResponseWriter, r *http.Request) {
 
 const selectionTrialTimeout = 7 * time.Second
 
+type exitMatch struct {
+	at   time.Time
+	exit lfguard.ObservedExit
+}
+
 type selectionState struct {
 	proxy     C.Proxy
 	revision  uint64
 	original  string
 	timer     *time.Timer
 	exit      lfguard.ObservedExit
+	exitIssue string
 	observed  time.Time
 	nextCheck time.Time
-	matches   map[string]time.Time
+	matches   map[string]exitMatch
+	trialExit lfguard.ObservedExit
 }
 
 var selections = struct {
@@ -74,6 +81,7 @@ func (s *selectionState) advance() {
 	}
 	s.original = ""
 	s.matches = nil
+	s.trialExit = lfguard.ObservedExit{}
 }
 
 func (s *selectionState) freshExit(now time.Time) bool {
@@ -95,12 +103,18 @@ func (s *selectionState) compareExit(ctx context.Context, selector *outboundgrou
 		}
 		if now.Before(s.nextCheck) {
 			if s.freshExit(now) {
-				return "ready"
+				return s.exit.Status()
+			}
+			if s.exitIssue != "" {
+				return s.exitIssue
 			}
 			return "unavailable"
 		}
 		s.nextCheck = now.Add(time.Minute)
 	} else if name == current || !s.freshExit(now) {
+		if s.exitIssue != "" {
+			return s.exitIssue
+		}
 		return "unobserved"
 	}
 	leaves, _ := lfRecoveryLeaves(s.proxy, tunnel.Proxies()["lf-remote"])
@@ -123,30 +137,32 @@ func (s *selectionState) compareExit(ctx context.Context, selector *outboundgrou
 	}
 	now = time.Now().Round(0)
 	if action == "observe" {
-		if !exit.Complete() || s.exit.Complete() && exit != s.exit {
+		if !exit.Complete() || s.exit.Complete() && s.exit.Compare(exit) != "matched" {
 			// A failed renewal may indicate a rotating pool. Do not let
 			// earlier observations authorize a switch after that signal.
 			s.observed = time.Time{}
 			s.matches = nil
-			if exit.Complete() {
-				return "different"
+			s.exitIssue = exit.Status()
+			if s.exit.Complete() {
+				s.exitIssue = s.exit.Compare(exit)
 			}
-			return "unavailable"
+			return s.exitIssue
 		}
+		s.exitIssue = ""
 		s.exit, s.observed, s.nextCheck = exit, now, now.Add(5*time.Minute)
-		return "ready"
+		return exit.Status()
 	}
 	delete(s.matches, name)
-	if !exit.Complete() || !s.freshExit(now) {
+	if !s.freshExit(now) {
 		return "unavailable"
 	}
-	if exit != s.exit {
-		return "different"
+	if verdict := s.exit.Compare(exit); verdict != "matched" {
+		return verdict
 	}
 	if s.matches == nil {
-		s.matches = make(map[string]time.Time)
+		s.matches = make(map[string]exitMatch)
 	}
-	s.matches[name] = now
+	s.matches[name] = exitMatch{now, exit}
 	return "matched"
 }
 
@@ -185,6 +201,7 @@ func lfChangedSelection(proxy C.Proxy) {
 	if state := selections.slots[proxy.Name()]; state != nil {
 		state.advance()
 		state.exit = lfguard.ObservedExit{}
+		state.exitIssue = ""
 		state.observed, state.nextCheck = time.Time{}, time.Time{}
 	}
 }
@@ -289,10 +306,11 @@ func lfSelection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		original := selector.Now()
+		match := state.matches[request.Name]
 		if proxy.Name() != "lf-dns" {
 			now := time.Now().Round(0)
-			proved := state.matches[request.Name]
-			if !state.freshExit(now) || now.Before(proved) || now.Sub(proved) > 5*time.Second {
+			if !state.freshExit(now) || now.Before(match.at) || now.Sub(match.at) > 5*time.Second ||
+				state.exit.Compare(match.exit) != "matched" {
 				lfRefuseDelay(w, r, http.StatusForbidden, "matching exit observation required")
 				return
 			}
@@ -303,6 +321,7 @@ func lfSelection(w http.ResponseWriter, r *http.Request) {
 		}
 		state.advance()
 		state.original = original
+		state.trialExit = match.exit
 		revision := state.revision
 		state.timer = time.AfterFunc(selectionTrialTimeout, func() {
 			selections.Lock()
@@ -322,6 +341,11 @@ func lfSelection(w http.ResponseWriter, r *http.Request) {
 		if request.Action == "rollback" {
 			_ = selector.Set(state.original)
 		} else {
+			// Commit a stronger family requirement without extending the
+			// original observation's lifetime. Rollback keeps the original.
+			if state.trialExit.Complete() {
+				state.exit = state.trialExit
+			}
 			// As with a normal committed selector update, retain the choice.
 			lfSaveSelection(proxy, selector.Now())
 		}

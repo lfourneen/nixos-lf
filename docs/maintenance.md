@@ -184,7 +184,7 @@ The checks below are exposed as `checks.x86_64-linux.*` in [tests/checks.nix](..
 | `proxy-connmarks` | Named marks in the compiled A/B/C policies and runtime routing, source-recovery matches, veth flag collision rejection, and reachability of nonempty chains from their hooks |
 | `proxy-routing-vm` | Registered sources and production namespace: bidirectional `rules`/`proxy-only` switching, original rules restored, physical-peer node-only evidence, real DNS/source refresh, old replies, guest refusals, idempotence, concurrent selection, off/on, reboot, and kernel expiry |
 | `proxy-routing-recovery-vm` | Cached source recovery, DNS sampling, limited node checks and manual recovery in C, and inactive routing in A |
-| `proxy-routing-automatic-vm` | DNS recovers while a different IPv6 exit keeps both selectors in place. Matching dual-stack observations allow automatic recovery on the same snapshot. |
+| `proxy-routing-automatic-vm` | Early start requests during activation leave both supervisors on the new generation. A different city permits only DNS recovery. Both selectors recover on the same snapshot when both IPs change within the original city. |
 | `proxy-single-egress-vm` | Two controlled exits: `rules` selector separation, fixed-leaf dual-stack TCP/UDP and DNS observations, actual Firefox and strict inlet, unsupported/lost UDP, old flows, concurrent refresh, uplink/node failure, plus routing and lease regressions |
 | `proxy-ip-tunnel-vm` | Dual-stack WireGuard echo, fixed TCP/UDP exit, relay restricted to declared peer, source acceptance, lease revocation, and peer rotation |
 | `proxy-rules`, `proxy-egress-rules` | Complete compatibility/restricted mode rules parsed by the build-time LKL `nft` environment |
