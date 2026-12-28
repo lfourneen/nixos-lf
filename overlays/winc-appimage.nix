@@ -2,10 +2,10 @@
 
 let
   pname = "winc";
-  version = "0.3.1030";
+  version = "0.4.0";
   src = pkgs.fetchurl {
     url = "https://github.com/DEEIX-AI/Winc/releases/download/v${version}/Winc-${version}-linux-x64.AppImage";
-    hash = "sha256-hqpG3vCk7Iw2/009g3PP3SL+phrJ4SU+yG0uxKub1OQ=";
+    hash = "sha256-12wHO65jUA0CWRkJkirTF68ZK5zTic9gFH6bNIcFq3s=";
   };
   appDir = pkgs.appimageTools.extract { inherit pname version src; };
 
