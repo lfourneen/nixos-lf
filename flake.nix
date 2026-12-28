@@ -52,7 +52,7 @@
       type = "github";
       owner = "NousResearch";
       repo = "hermes-agent";
-      ref = "v1.1.1";
+      ref = "v1.1.2";
     };
 
     llm-agents.url = "github:numtide/llm-agents.nix";
