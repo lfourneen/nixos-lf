@@ -27,7 +27,7 @@
       "pins": [],
       "flake": {
         "input": "nixpkgs",
-        "rev": "a70507a5bf7d2cf17e49402ec3da4471a4d2867d"
+        "rev": "6aa7b2cef3e53e8098d6f01a7dc8f54b350f4957"
       }
     },
     {
@@ -84,7 +84,7 @@
       "pins": [],
       "flake": {
         "input": "llm-agents",
-        "rev": "75f416d86b997f81c08f01bfe01e7e1779dbe3a3"
+        "rev": "175cb3f4eee2da1d1013c69de25bc2a2eec32e35"
       }
     },
     {
@@ -122,7 +122,7 @@
       "pins": [],
       "flake": {
         "input": "umbriel",
-        "rev": "19e814cae20129755d3d038484bfda4739b05dfd"
+        "rev": "658c3dde622848d3c6e0fe5f059bb731941031bc"
       }
     },
     {
@@ -685,5 +685,5 @@
       "network_ref": "browser-isolation"
     }
   ],
-  "lock_graph_sha256": "01a21b052fced7889ead7fa8817c048bc066383aac043fb57e5930d046503438"
+  "lock_graph_sha256": "b2a296dbdf66f2581f4ee3ae07b90ee21d91cf1d5b186b6c8395d965e172cf0a"
 }
