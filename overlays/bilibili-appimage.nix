@@ -5,8 +5,8 @@ let
   version = "1.21.2";
   # Upstream appends a packaging revision to the release tag.
   src = pkgs.fetchurl {
-    url = "https://github.com/msojocs/bilibili-linux/releases/download/v${version}-1/bilibili-${version}-x86_64.AppImage";
-    hash = "sha256-JfHRRq/5DbAbpGI1DaBJWoktFBe40sbuoP7wnUI1JTs=";
+    url = "https://github.com/msojocs/bilibili-linux/releases/download/v${version}-2/bilibili-${version}-x86_64.AppImage";
+    hash = "sha256-RRuUaeDdIcruQD9fCUUlqCpD9f7PZ9bIMazYooQmcng=";
   };
   appimageContents = pkgs.appimageTools.extract { inherit pname version src; };
 
