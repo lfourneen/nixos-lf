@@ -1,13 +1,16 @@
 { agentReadOnlyPaths, config, inputs, lib, pkgs, ... }:
 
 let
+  agents = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system};
   codexConfig = config.home.file.".codex/config.toml".source;
 
 in
 {
+  home.packages = [ agents.chatgpt ];
+
   programs.codex = {
     enable = true;
-    package = inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.codex;
+    package = agents.codex;
     enableMcpIntegration = true;
     settings = {
       approval_policy = "on-request";

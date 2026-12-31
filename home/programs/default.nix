@@ -18,7 +18,7 @@
     # Files
     #./antigravity.nix
     ./brush.nix
-    ./codex.nix
+    ./chatgpt.nix
     ./easyeda-bridge.nix
     ./llm.nix
     ./opencode.nix
