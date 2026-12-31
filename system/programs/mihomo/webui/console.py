@@ -456,6 +456,12 @@ def public_status(settings):
         if (isinstance(fault, dict) and type(fault.get("at")) is int and fault.get("role") in CHAIN_ROLES
                 and fault.get("issue") in issues and valid_digest(fault.get("node"))):
             public["chain_fault"] = {k: fault[k] for k in ("at", "role", "node", "issue")}
+    auto = state.get("auto_update")
+    if "chain" in public:
+        public["source_schedule"] = "paused-chain"
+    elif (isinstance(auto, dict) and auto.get("state") == "controlled"
+          and auto.get("schedule") in ("scheduled", "queued", "waiting-stable", "waiting-health", "waiting-protection")):
+        public["source_schedule"] = auto["schedule"]
     for key in fields:
         if key not in state:
             continue
@@ -497,6 +503,8 @@ def public_status(settings):
                 item[field] = code
         if key == "profile_refresh" and record.get("reason") == "operator authorization required":
             item["reason"] = "authorization-required"
+        if key == "source_fetch" and type(record.get("at")) in (int, float) and 0 < record["at"] < 4102444800:
+            item["at"] = int(record["at"])
         if key in ("profile_refresh", "source_fetch"):
             issues = record.get("selection_issues")
             codes = ("choice-missing", "peer-changed", "group-unconfirmed", "group-changed",

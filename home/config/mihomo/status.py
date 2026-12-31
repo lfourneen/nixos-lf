@@ -110,7 +110,13 @@ def stamp(at):
 def auto_update_text(value):
     state = value.get('state')
     if state == 'controlled':
-        return 'root · startup and scheduled · managed profile preferences · default 30m'
+        return {
+            'paused-chain': 'Paused while chaining is enabled. Switch to a single hop to resume.',
+            'waiting-protection': 'Queued until network protection clears',
+            'waiting-stable': 'Queued until the proxy is stable',
+            'waiting-health': 'Queued until the proxy passes its health checks',
+            'queued': 'Queued',
+        }.get(value.get('schedule'), 'Managed at startup and every 30 minutes')
     if state == 'ok':
         return (f"every {value['interval']}m · last fetch {stamp(value['updated'])}"
                 f" · next ~{stamp(value['next_due'])}")
@@ -223,9 +229,9 @@ def rows(state):
         yield 'Dropped leaves', f"{trust['dropped']} · {detail or 'unresolved, loopback or unapproved TLS'}"
     yield 'Publisher signature', 'Not checked · verification is not implemented'
     fetch = state.get('source_fetch') or {}
-    if fetch:
+    if fetch and fetch['result'] != 'deferred':
         label = {'fetching': 'fetching', 'retrying': 'retrying', 'downloaded': 'downloaded · import and health are separate',
-                 'failed': 'failed', 'deferred': 'deferred', 'discarded': 'request changed'}[fetch['result']]
+                 'failed': 'failed', 'discarded': 'request changed'}[fetch['result']]
         if fetch.get('application') == 'pending':
             label = 'downloaded · waiting to apply'
         elif fetch.get('application') == 'names-deferred':
@@ -239,7 +245,8 @@ def rows(state):
         detail = fetch.get('reason') or fetch.get('phase') or ''
         if fetch.get('http_status'):
             detail += f" · HTTP {fetch['http_status']}"
-        yield 'Subscription download', label + (' · ' + detail if detail else '') + ' · ' + stamp(fetch['at'])
+        yield 'Last download' if auto.get('schedule') == 'paused-chain' else 'Subscription download', (
+            label + (' · ' + detail if detail else '') + ' · ' + stamp(fetch['at']))
     if state.get('profile_refresh'):
         findings = state['profile_refresh'].get('audit')
         if findings:
@@ -488,7 +495,7 @@ def main():
         '/nonexistent/mihomo-profiles' if args.controlled_source or not args.profiles else args.profiles, state.get('profile_refresh'),
         fetch=state.get('source_fetch'))
     if args.controlled_source:
-        state['auto_update'] = {'state': 'controlled'}
+        state['auto_update'] = {'state': 'controlled', 'schedule': source.controlled_schedule(state)}
     elif args.profiles:
         state['auto_update'] = source.auto_update(args.profiles)
         state['profile_vs_runtime'] = source.profile_vs_runtime(args.profiles)

@@ -397,7 +397,8 @@ class ChainTests(unittest.TestCase):
         self.places.update(dict.fromkeys(sample(3)[:2], self.osaka))
         calls = []
         online = True
-        def measure(_settings, _chain, _policy, outer, inner):
+        def measure(_settings, _chain, _policy, outer, inner, *, baseline):
+            self.assertEqual(baseline, online)
             index = self.nodes.index(outer) + 1
             calls.append((index, bool(inner)))
             if index == 1 and not online:
@@ -569,7 +570,8 @@ class ChainTests(unittest.TestCase):
         monitor.reference = {role: sample(i) for i, role in enumerate(watch.ROLES, 1)}
         monitor.until = watch.clock() + 900
         calls = []
-        def measure(_settings, _chain, _policy, outer, inner):
+        def measure(_settings, _chain, _policy, outer, inner, *, baseline):
+            self.assertFalse(baseline)
             first = self.nodes.index(outer) + 1
             last = self.nodes.index(inner) + 1 if inner else None
             calls.append((first, last))
@@ -663,10 +665,16 @@ class ChainTests(unittest.TestCase):
         with patch('builtins.print') as output:
             for _ in range(2):
                 monitor.probe_status('baseline', 'entry', partial, {})
+                for reason in ('timeout', 'timeout', 'private-node'):
+                    failed = watch.decode_probe(dict(valid, dns='unavailable', dns_reason=reason), require_dns=True)
+                    self.assertIsNone(failed.sample)
+                    monitor.probe_status('baseline', 'exit', failed, {})
             monitor.probe_status('candidate', 'entry', watch.decode_probe(
                 dict(valid, sample=[addresses[0], '2001:4860:4860::8844', 'DE'])), {addresses[0]: self.tokyo})
-        self.assertEqual(output.call_count, 2)
+        self.assertEqual(output.call_count, 6)
         lines = str(output.call_args_list)
+        self.assertEqual(lines.count('dns_reason=timeout'), 2)
+        self.assertNotIn('private-node', lines)
         self.assertIn('role=entry ipv4=ok ipv6=timeout comparison=incomplete', lines)
         self.assertIn('comparison=ipv6+country', lines)
         self.assertIn('city=missing-v6', lines)

@@ -170,7 +170,7 @@ python3 tests/deployment/test_deployment.py scripts/push-to-dir.sh
 | 检查 | 范围 |
 |---|---|
 | `proxy-control` | 临时文件验证快照授权、过期、重启、恶意输入和权限，以及 B 租约证明单次消费、休眠/代次拒绝 |
-| `proxy-refresh` | 离线审计、有界 HTTP 检查、本地更新状态和通知去重 |
+| `proxy-refresh` | 离线审计、有界 HTTP 检查、双跳暂停与下载队列状态、历史结果和通知去重 |
 | `proxy-source` | 登记来源下载与渲染、只读比较、自动批准绑定、重启导入、候选预检及运行恢复 |
 | `proxy-source-config` | 来源与浏览器配置、私有 DNS 路径、下载和策略能力分离 |
 | `proxy-refresh-vm` | 真实 auto/enforce Mihomo 核心：健康接受、坏候选回退、pin 重启、回滚及 desired-state 恢复 |
@@ -185,7 +185,7 @@ python3 tests/deployment/test_deployment.py scripts/push-to-dir.sh
 | `proxy-routing-vm` | 登记来源与生产命名空间：双向子模式切换、原始规则恢复、物理对端仅节点外发、真实 DNS/来源刷新、旧回复、访客拒绝、幂等、并发选择、off/on、重启及内核到期撤权 |
 | `proxy-routing-recovery-vm` | C 中恢复缓存来源、轮测 DNS、受限节点检查与手动恢复，以及回到 A 后结束旧路由代次 |
 | `proxy-routing-automatic-vm` | 切换代次时更新监督器，验证器冷启动时独立检查严格入口，拒绝跨国家或地区的替换，恢复严格入口与普通应用，并核对订阅自动刷新、选择保留和健康失败回滚 |
-| `proxy-microvm-vm` | 双跳跨城市基准、同一国家或地区内的自动和手选备用、原路重试冷却、阻断和回到 B，以及网页成功时的 DoH 故障诊断 |
+| `proxy-microvm-vm` | 双跳跨城市基准、后台定位和 DoH 并行复核、同一国家或地区内的自动和手选备用、原路重试冷却、阻断和回到 B，以及网页成功时的 DoH 故障诊断 |
 | `proxy-webui` | 控制台会话、测试权限、延迟分类和脱敏状态。另用装有 Playwright 和 Chromium 的 Node.js 环境运行 `node tests/network/proxy/webui.cjs`，检查浏览器交互和双跳工具栏位置 |
 | `proxy-single-egress-vm` | 两个可控出口：`rules` 独立选组复现、固定叶子的双栈 TCP/UDP 与 DNS 观测、实际 Firefox 和严格入口、UDP 不支持/故障、旧流、并发刷新、上行/节点故障，以及路由与租约回归 |
 | `proxy-ip-tunnel-vm` | 双栈 WireGuard echo、固定 TCP/UDP 出口、relay 限于所声明对端、来源验收、租约撤销和对端换代 |

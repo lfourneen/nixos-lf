@@ -17,6 +17,7 @@ type hopSessionLeaf struct {
 	C.Proxy
 	targets []string
 	fail    error
+	onTest  func(context.Context) error
 }
 
 func (p *hopSessionLeaf) URLTest(ctx context.Context, target string, _ utils.IntRanges[uint16]) (uint16, error) {
@@ -24,10 +25,105 @@ func (p *hopSessionLeaf) URLTest(ctx context.Context, target string, _ utils.Int
 		panic("unapproved session")
 	}
 	p.targets = append(p.targets, target)
+	if p.onTest != nil {
+		return 1, p.onTest(ctx)
+	}
 	if len(p.targets) == 1 {
 		return 0, p.fail
 	}
 	return 1, nil
+}
+
+func TestLFManagedBaselineSharesDeadlineWithSession(t *testing.T) {
+	targets := []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"}
+	if err := Configure(map[string]any{"prefixes": []string{"10.0.0.0/8"}, "delay-test-url": targets[0]}, targets...); err != nil {
+		t.Fatal(err)
+	}
+	defer Configure(nil)
+	trace := func() hopObservation {
+		return hopObservation{Sample: []string{"8.8.8.8", "2001:4860:4860::8888", "US"}, IPv4: "ok", IPv6: "ok"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	// Hold the trace until the backup starts. Serial sampling cannot pass.
+	backup := make(chan struct{})
+	leaf := &hopSessionLeaf{}
+	leaf.onTest = func(attempt context.Context) error {
+		end, ok := attempt.Deadline()
+		if !ok || end.After(deadline) {
+			t.Error("unbounded session")
+		}
+		if len(leaf.targets) == 1 {
+			if deadline.Sub(end) < 1500*time.Millisecond || time.Until(end) <= 1200*time.Millisecond {
+				t.Error("primary did not share the baseline budget with the backup")
+			}
+			return context.DeadlineExceeded
+		}
+		close(backup)
+		return nil
+	}
+	got := observePath(ctx, leaf, targets, true, func() hopObservation {
+		select {
+		case <-backup:
+		case <-ctx.Done():
+			t.Fatal("slow trace starved the resolver checks")
+		}
+		return trace()
+	})
+	if got.Sample == nil || got.DNS != "ok" || len(leaf.targets) != 2 || leaf.targets[1] != targets[1] {
+		t.Fatal("incomplete baseline or unnecessary retries", got)
+	}
+	leaf = &hopSessionLeaf{onTest: func(context.Context) error { return errors.New("private peer") }}
+	got = observePath(ctx, leaf, targets, true, trace)
+	if got.Sample != nil || got.DNS != "unavailable" || got.DNSReason != "transport" || len(leaf.targets) != 2 {
+		t.Fatal("accepted a trace without a working resolver session", got)
+	}
+	leaf = &hopSessionLeaf{}
+	observePath(ctx, leaf, nil, true, trace)
+	observePath(ctx, leaf, targets, false, func() hopObservation { return hopObservation{IPv6: "invalid-country"} })
+	if len(leaf.targets) != 0 {
+		t.Fatal("an entry or unverified candidate opened a session")
+	}
+	got = observePath(ctx, leaf, targets, false, func() hopObservation {
+		if len(leaf.targets) != 0 {
+			t.Fatal("trial contacted a resolver before completing the trace")
+		}
+		return trace()
+	})
+	if len(leaf.targets) != 1 || got.DNS != "ok" {
+		t.Fatal("trial did not check its primary resolver")
+	}
+}
+
+func TestLFManagedFailedTraceCancelsBaselineSession(t *testing.T) {
+	targets := []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"}
+	if err := Configure(map[string]any{"prefixes": []string{"10.0.0.0/8"}, "delay-test-url": targets[0]}, targets...); err != nil {
+		t.Fatal(err)
+	}
+	defer Configure(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	started := make(chan struct{}, 2)
+	leaf := &hopSessionLeaf{onTest: func(attempt context.Context) error {
+		started <- struct{}{}
+		<-attempt.Done()
+		if attempt.Err() != context.Canceled {
+			t.Error("failed trace left a session running until timeout")
+		}
+		return attempt.Err()
+	}}
+	got := observePath(ctx, leaf, targets, true, func() hopObservation {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("missing concurrent session")
+		}
+		return hopObservation{IPv4: "ok", IPv6: "country-mismatch"}
+	})
+	if got.Sample != nil || got.DNS != "" || got.IPv6 != "country-mismatch" || len(leaf.targets) != 1 {
+		t.Fatal("failed trace lost its reason or started a backup session", got)
+	}
 }
 
 func TestLFManagedHopSessionFallback(t *testing.T) {

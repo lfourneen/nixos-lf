@@ -245,6 +245,14 @@ def origin():
                 country = 'DE' if mismatch else 'JP'
                 if peer == EXITS[3][1] and Path('/run/chain-incomplete').exists():
                     country = 'XX'
+                if peer == EXITS[2][0] and Path('/run/chain-await-session').exists():
+                    # A serial session check could never release this response.
+                    until = time.monotonic() + 3
+                    while not Path('/run/chain-session-seen').exists():
+                        if time.monotonic() >= until:
+                            self.send_error(504)
+                            return
+                        time.sleep(.02)
                 # Return addresses in the pinned DB-IP Tokyo and Osaka ranges.
                 # No traffic leaves the outside fixture namespace.
                 number = 2 if peer in BACKUP_TRACE else next(index for index, pair in EXITS.items() if peer in pair)
@@ -962,9 +970,15 @@ chain peer { type filter hook input priority -10; policy accept;
     assert target() == EXITS[1][0] and status()['routing_epoch'] == baseline
     incomplete = Path('/run/chain-incomplete')
     incomplete.touch()
+    gate = Path('/run/chain-await-session')
+    gate.write_text(EXITS[2][0])
     run(*cli, 'proxy-only', '--chain', 'on', entry, second, '--identity-exit', third)
     wait(lambda: status()['ready'])
     wait(lambda: watch('unavailable', 'identity'))
+    assert status()['auto_update']['schedule'] == 'paused-chain'
+    assert Path('/run/chain-session-seen').exists()
+    gate.unlink()
+    print('The selected exit reached DoH before its trace completed. Refresh paused on chain.', flush=True)
     lines = run('journalctl', '-b', '-u', 'mihomo-chain-watch', '--no-pager', '-o', 'cat').stdout
     assert 'role=identity ipv4=ok ipv6=invalid-country comparison=incomplete' in lines
     assert not any(address in lines for pair_ips in EXITS.values() for address in pair_ips)

@@ -16,6 +16,11 @@ const terms = {
   registered: "已登记",
   selected: "已选择",
   queued: "已排队",
+  scheduled: "按计划检查",
+  "paused-chain": "双跳期间暂停",
+  "waiting-stable": "等待代理稳定",
+  "waiting-health": "等待代理通过健康检查",
+  "waiting-protection": "等待解除网络阻断",
   pending: "待验证",
   staged: "已暂存",
   ready: "就绪",
@@ -172,7 +177,6 @@ const english = {
   "当前已放行": "Traffic allowed",
   "节点不可用": "Node unavailable",
   "端点冲突": "Endpoint conflict",
-  "DNS 会话失败": "DNS session failed",
   "受入口影响": "Entry unavailable",
   "观测不完整": "Inconclusive",
   "故障位置待确认": "Fault not yet isolated",
@@ -232,7 +236,9 @@ const english = {
   "选择已审核节点": "Choose an approved node",
   "已生效": "Active",
   "未放行": "Blocked",
-  "双跳期间暂停订阅切换、刷新和缓存恢复。": "Turn off the chain to switch sources, refresh or restore a cached download.",
+  "双跳期间暂停自动刷新。切回单跳后可刷新、切换订阅或恢复缓存。": "Automatic refresh is paused. Switch to a single hop to refresh, change sources or restore a cached download.",
+  "自动刷新 · {state}": "Automatic refresh · {state}",
+  "上次下载": "Last download",
   "需要已审核的本地订阅": "An approved local subscription is required",
   "关闭双跳后，身份浏览器将恢复原严格入口。": "Disabling the chain restores the original strict inlet for Firefox Identity.",
   "已提交路由更改。": "Routing changes submitted.",
@@ -361,7 +367,8 @@ const english = {
   "订阅状态": "Source status",
   "当前请求": "Requested source",
   "运行来源": "Running source",
-  "刷新结果": "Refresh result",
+  "自动刷新": "Auto refresh",
+  "最近验收": "Last profile check",
   "请求的来源未通过健康验证，系统仍在使用运行来源。可在“路由与节点”中选择该来源的固定出口重试。": "The requested source did not pass health verification, so the running source remains active. Choose a fixed egress from the requested source under Routes & nodes and retry.",
   "管理订阅": "Manage sources",
   "网络诊断": "Network diagnostics",
@@ -590,6 +597,11 @@ const englishTerms = {
   registered: "registered",
   selected: "selected",
   queued: "queued",
+  scheduled: "Scheduled",
+  "paused-chain": "Paused while chaining",
+  "waiting-stable": "Waiting for a stable proxy",
+  "waiting-health": "Waiting for proxy health checks",
+  "waiting-protection": "Waiting for network protection to clear",
   pending: "pending verification",
   staged: "staged",
   ready: "ready",
@@ -1073,6 +1085,9 @@ async function updateStatus() {
   }
   state.status = status;
   renderStatus();
+  if (Boolean(previous?.chain) !== Boolean(status.chain) || previous?.source_schedule !== status.source_schedule) {
+    renderSources();
+  }
   if (changed && state.view === "routes") renderNodes();
   return changed || previous?.chain_checks?.at !== status.chain_checks?.at
     || previous?.application_health?.recovered_at !== status.application_health?.recovered_at
@@ -1170,7 +1185,7 @@ function chainName(id) {
 const hopLabels = {entry: "入口", exit: "系统出口", identity: "身份出口", identity_entry: "身份入口"};
 const cityIssues = {"missing-v4": "IPv4 城市未知", "missing-v6": "IPv6 城市未知", "missing-both": "双栈城市未知",
   "country-mismatch": "国家或地区与观测不符", "family-mismatch": "IPv4 与 IPv6 城市不一致", different: "与首次实测的国家或地区不同"};
-const checkLabels = {ok: "双栈响应", "ok-ipv4": "仅 IPv4 已核实", ipv4: "IPv4 观测失败", ipv6: "IPv6 观测失败", dns: "DNS 会话失败",
+const checkLabels = {ok: "双栈响应", "ok-ipv4": "仅 IPv4 已核实", ipv4: "IPv4 观测失败", ipv6: "IPv6 观测失败", dns: "DoH 会话未建立",
   "ipv4-timeout": "IPv4 探测超时", "ipv6-timeout": "IPv6 探测超时",
   unreachable: "探测无响应", incomplete: "观测不完整", upstream: "受入口影响",
   "entry-service": "入口服务未运行", "core-service": "核心服务未运行"};
@@ -1842,6 +1857,7 @@ function renderStatus() {
   text("overview-managed-dns", probe ? resultText(probe.managed_dns_ok) : "—");
   text("overview-source-requested", state.sources?.selected || "—");
   text("overview-source-active", state.sources?.active_source || "—");
+  text("overview-source-schedule", term(status.source_schedule));
   const refreshResult = status.profile_refresh?.result || state.sources?.verification;
   const rolledBack = refreshResult === "rolled-back" || refreshResult === "rolled_back";
   text("overview-source-result", term(status.profile_refresh?.reason || refreshResult));
@@ -1880,17 +1896,25 @@ function renderSources() {
   hidden("source-empty", !note);
   text("source-empty", note);
   const blocked = state.status?.mode === "blocked";
+  const chained = Boolean(state.status?.chain);
+  const schedule = state.status?.source_schedule;
+  const hint = chained ? tr("双跳期间暂停自动刷新。切回单跳后可刷新、切换订阅或恢复缓存。")
+    : blocked ? tr("保护模式下，切换只会选择订阅。请使用可用缓存或授权重新下载，验证后才会启用。")
+    : schedule && schedule !== "scheduled" ? tr("自动刷新 · {state}", {state: term(schedule)}) : "";
+  text("source-schedule", hint);
+  hidden("source-schedule", !hint);
   const fetch = state.status?.source_fetch;
-  const info = fetch ? [fetch.result, fetch.phase, fetch.application].filter(Boolean).map(term) : [];
+  const info = [];
+  if (fetch && fetch.result !== "deferred") {
+    if (fetch.at) info.push(tr("上次下载"), new Date(fetch.at * 1000).toLocaleString(language === "en" ? "en" : "zh-CN"));
+    info.push(...[fetch.result, fetch.phase, fetch.application].filter(Boolean).map(term));
+  }
   if (fetch?.http_status) info.push("HTTP " + fetch.http_status);
   const refresh = state.status?.profile_refresh;
   for (const record of [fetch, refresh]) {
     if (record?.reason === "authorization-required") info.push(term(record.reason));
     for (const [role, issue] of Object.entries(record?.selection_issues || {})) info.push(role + " " + term(issue));
   }
-  const chained = Boolean(state.status?.chain);
-  if (chained) info.push(tr("双跳期间暂停订阅切换、刷新和缓存恢复。"));
-  else if (blocked) info.push(tr("保护模式下，切换只会选择订阅。请使用可用缓存或授权重新下载，验证后才会启用。"));
   text("source-detail", info.join(" · "));
   hidden("source-detail", !info.length);
   text("refresh-source", tr(blocked ? "重新下载" : "刷新当前订阅"));

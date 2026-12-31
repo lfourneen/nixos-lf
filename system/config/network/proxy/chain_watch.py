@@ -47,6 +47,7 @@ class Probe(NamedTuple):
     ipv4: str
     ipv6: str
     dns: str = 'skip'
+    dns_reason: str = ''
 
 
 def decode_probe(data, *, require_dns=False):
@@ -60,7 +61,10 @@ def decode_probe(data, *, require_dns=False):
     if v4 != 'ok' or not ipv4_only and v6 != 'ok':
         return Probe(None, v4, v6)
     if require_dns and data.get('dns') != 'ok':
-        return Probe(None, v4, v6, 'unavailable')
+        reason = data.get('dns_reason')
+        if reason not in ('timeout', 'tls-certificate', 'transport', 'dial', 'node-auth', 'policy'):
+            reason = ''
+        return Probe(None, v4, v6, 'unavailable', reason)
     sample = observation(data.get('sample'), ipv4_only=ipv4_only)
     if not sample:
         raise ValueError('incomplete probe report')
@@ -117,7 +121,7 @@ def path_checks(reports):
     return checks
 
 
-def observe(settings, chain, policy, entry, exit_node=None):
+def observe(settings, chain, policy, entry, exit_node=None, *, baseline=False):
     """Anonymous connections join the two UIDs. No listener accepts probe data."""
     probe = settings['exit_probe']
     resolvers = settings['chain']['resolvers'] if exit_node else []
@@ -128,6 +132,8 @@ def observe(settings, chain, policy, entry, exit_node=None):
         fds = [item.fileno() for item in streams]
         payload = dict(hop=True, nodes=[chain.leaf(node, 'lf-entry')], policy=policy, streams=fds,
                        target=target, resolvers=resolvers)
+        if baseline and exit_node is not None and not target:
+            payload['sample'] = 'baseline'
         return subprocess.run(command, input=json.dumps(payload).encode(), pass_fds=fds, extra_groups=[],
             cwd='/', stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=6,
             env={'SSL_CERT_FILE': '/etc/ssl/certs/ca-certificates.crt', 'SKIP_SYSTEM_IPV6_CHECK': '1'})
@@ -359,11 +365,12 @@ class Watch:
         if city == 'family-mismatch':
             a, b = (places[ip] for ip in probe.sample[:2])
             difference = ' differs=' + '+'.join(k for k in ('region', 'city') if a.get(k) != b.get(k))
-        info = (probe.ipv4, probe.ipv6, comparison, probe.dns, city, difference)
+        detail = ' dns_reason=' + probe.dns_reason if probe.dns_reason else ''
+        info = (probe.ipv4, probe.ipv6, comparison, probe.dns, city, difference, detail)
         last, until = self.last_probes.get(key, (None, 0))
         if info != last or clock() >= until:
             print(f'chain probe epoch={self.epoch} phase={phase} role={role} '
-                  f'ipv4={probe.ipv4} ipv6={probe.ipv6} comparison={comparison} dns={probe.dns} city={city}{difference}', flush=True)
+                  f'ipv4={probe.ipv4} ipv6={probe.ipv6} comparison={comparison} dns={probe.dns} city={city}{difference}{detail}', flush=True)
             self.last_probes[key] = (info, clock() + 300)
         return location, city
 
@@ -512,7 +519,7 @@ class Watch:
             def check(key):
                 entry = nodes[path[upstream(path, key)]]
                 return observe(settings, self.chain, policy, entry,
-                               None if key in ENTRIES else nodes[path[key]])
+                               None if key in ENTRIES else nodes[path[key]], baseline=phase == 'baseline')
             try:
                 with ThreadPoolExecutor(max_workers=len(checks)) as workers:
                     reports = dict(zip(checks, workers.map(check, checks)))

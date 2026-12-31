@@ -253,6 +253,25 @@ def source_fetch(root=Path('/run'), boot=None, now=None):
     return result
 
 
+def controlled_schedule(view, root=Path('/run')):
+    """A deferred fetch can outlive the queue that was waiting for the network."""
+    if view.get('chain'):
+        return 'paused-chain'
+    directory = Path(root) / 'proxy-mode'
+    if not (directory / 'source-refresh-pending').is_file():
+        return 'scheduled'
+    fetch = view.get('source_fetch') or {}
+    if fetch.get('result') == 'deferred' and not (directory / 'source-refresh-ready').exists():
+        if view.get('mode') == 'blocked':
+            return 'waiting-protection'
+        if view.get('mode') == 'proxy':
+            if (directory / 'source-refresh-stable.json').is_file():
+                return 'waiting-stable'
+            if fetch.get('reason') == 'waiting for healthy proxy':
+                return 'waiting-health'
+    return 'queued'
+
+
 def clean_refresh(value, now, maximum, full_digests=False):
     if not isinstance(value, dict) or not fresh(value.get('at'), now, maximum):
         return None

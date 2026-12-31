@@ -154,6 +154,41 @@ class StateTests(unittest.TestCase):
         refresh.update(result='accepted', at=1050)
         self.assertFalse(state.subscription_health('/missing/profiles', refresh, now=1100, fetch=value)['update_failed'])
 
+    def test_controlled_schedule_follows_the_live_queue_and_chain(self):
+        directory = self.root / 'proxy-mode'
+        record = dict(at=1000, boot_id=BOOT, result='deferred', reason='waiting for stable proxy')
+        (directory / 'source-fetch.json').write_text(json.dumps(record))
+        view = dict(mode='proxy', source_fetch=state.source_fetch(self.root, now=1100))
+        def schedule():
+            return state.controlled_schedule(view, self.root)
+        pending = directory / 'source-refresh-pending'
+        stable = directory / 'source-refresh-stable.json'
+        ready = directory / 'source-refresh-ready'
+        self.assertEqual(schedule(), 'scheduled')
+        pending.touch()
+        self.assertEqual(schedule(), 'queued')
+        stable.touch()
+        self.assertEqual(schedule(), 'waiting-stable')
+        view['chain'] = {'entry': 'selected'}
+        self.assertEqual(schedule(), 'paused-chain')
+        view['mode'] = 'blocked'
+        self.assertEqual(schedule(), 'paused-chain')
+        pending.unlink()
+        stable.unlink()
+        self.assertEqual(schedule(), 'paused-chain')
+        self.assertEqual(view['source_fetch']['reason'], record['reason'])
+        del view['chain']
+        self.assertEqual(schedule(), 'scheduled')
+        pending.touch()
+        self.assertEqual(schedule(), 'waiting-protection')
+        view['mode'] = 'proxy'
+        view['source_fetch']['reason'] = 'waiting for healthy proxy'
+        self.assertEqual(schedule(), 'waiting-health')
+        ready.touch()
+        self.assertEqual(schedule(), 'queued')
+        view['mode'] = 'direct'
+        self.assertEqual(schedule(), 'queued')
+
     def test_protection_deferral_is_visible_without_claiming_a_download_failure(self):
         path = self.root / 'proxy-mode/source-fetch.json'
         path.write_text(json.dumps(dict(at=1000, boot_id=BOOT, result='deferred', reason='network protection active')))

@@ -611,6 +611,24 @@ async function checkChain(page, calls, fixed, status, pause) {
   assert.match(await page.locator("#chain-checks").innerText(), /不会改走直连|never retries over a direct connection/);
   assert.match(await page.locator("#chain-identity-status").innerText(), /当前已放行|Traffic allowed/);
   assert.match(await page.locator("#chain-checks").innerText(), /城市不一致|cities differ/);
+  const previousFetch = status.source_fetch;
+  const previousRefresh = status.profile_refresh;
+  status.source_fetch = {result: "deferred", at: 1700000000};
+  status.profile_refresh = {result: "restored"};
+  await page.evaluate(() => refresh({full: false}));
+  assert.match(await page.locator("#overview-source-schedule").textContent(), /双跳期间暂停|Paused while chaining/);
+  assert.match(await page.locator("#overview-source-result").textContent(), /已恢复|restored/);
+  assert.match(await page.locator("#source-schedule").textContent(), /切回单跳|Switch to a single hop/);
+  assert.equal(await page.locator("#source-detail").textContent(), "");
+  assert(await page.locator("#refresh-source").isDisabled());
+  status.source_fetch = {result: "failed", at: 1700000000, http_status: 503};
+  status.profile_refresh = {result: "fallback", reason: "authorization-required"};
+  await page.evaluate(() => refresh({full: false}));
+  assert.match(await page.locator("#source-detail").textContent(),
+    /上次下载.*失败.*HTTP 503.*管理员授权|Last download.*failed.*HTTP 503.*operator authorization/);
+  assert.match(await page.locator("#overview-source-schedule").textContent(), /双跳期间暂停|Paused while chaining/);
+  status.source_fetch = previousFetch;
+  status.profile_refresh = previousRefresh;
   status.chain_recovery = {result: "ready-ipv4", at: 1700000060};
   await page.evaluate(() => refresh());
   assert.match(await page.locator("#chain-recovery").innerText(), /已记录出口基准|Exit references ready/);
@@ -729,6 +747,12 @@ async function checkChain(page, calls, fixed, status, pause) {
     chain: "off", ...(exit ? {egress: exit} : {})});
   assert.equal(await single.isVisible(), Boolean(exit));
   assert.match(await page.locator("#route-live").innerText(), /单跳|Single hop/);
+  assert.match(await page.locator("#overview-source-schedule").textContent(), /按计划检查|Scheduled/);
+  assert.equal(await page.locator("#source-schedule").textContent(), "");
+  assert(await page.locator("#refresh-source").isEnabled());
+  status.source_schedule = "waiting-stable";
+  await page.evaluate(() => refresh({full: false}));
+  assert.match(await page.locator("#source-schedule").textContent(), /等待代理稳定|Waiting for a stable proxy/);
 
   // A regular single-hop edit must not send chain fields or reuse an old binding.
   await page.waitForFunction(() => state.chainCatalog && !state.chainCatalog.chain);
@@ -751,7 +775,7 @@ async function check(browser, {fixed, language, width}) {
   page.setDefaultTimeout(8500);
   const errors = [], calls = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const status = {mode: "proxy", ready: true, delay_target: "delay.fixture.example", isolation_backend: "microvm", routing_applied: fixed ? "proxy-only" : "rules",
+  const status = {mode: "proxy", ready: true, source_schedule: "scheduled", delay_target: "delay.fixture.example", isolation_backend: "microvm", routing_applied: fixed ? "proxy-only" : "rules",
     routing_epoch: 1, speed_binding: ids[0], node_source: ids[0], egress_requested: fixed ? ids[1] : null};
   const groups = [
     {name: "lf-remote", selected: "Orion", members: leaves},
@@ -803,6 +827,7 @@ async function check(browser, {fixed, language, width}) {
         }
         const {entry, exit, identity} = body;
         Object.assign(status, {mode: "proxy", ready: true,
+          source_schedule: body.chain === "on" ? "paused-chain" : "scheduled",
           chain: body.chain === "on" ? {entry, exit, identity, backups: {entry: body.entry_backup},
             identity_entry: body.identity_entry === "follow" ? undefined : body.identity_entry} : null,
           routing_applied: body.mode, routing_requested: body.mode, egress_requested: exit || body.egress,

@@ -170,7 +170,7 @@ The checks below are exposed as `checks.x86_64-linux.*` in [tests/checks.nix](..
 | `checks.x86_64-linux.*` | Scope |
 |---|---|
 | `proxy-control` | Temporary-file snapshot authorization, expiry, restart, hostile inputs, permissions, and single-use B lease proofs / sleep & generation rejection |
-| `proxy-refresh` | Offline audit, bounded HTTP checks, local update state, and notification deduplication |
+| `proxy-refresh` | Offline audit, bounded HTTP checks, chain pauses, download queue state, historical results and notification deduplication |
 | `proxy-source` | Registered fetch/render, read-only comparison, automatic approval bindings, reboot import, candidate prechecks, and runtime recovery |
 | `proxy-source-config` | Source/browser configuration, private DNS paths, and separation of download and policy capabilities |
 | `proxy-refresh-vm` | Real auto/enforce Mihomo core: healthy acceptance, rejected-candidate fallback, pinned restarts, rollback, and desired-state recovery |
@@ -185,7 +185,7 @@ The checks below are exposed as `checks.x86_64-linux.*` in [tests/checks.nix](..
 | `proxy-routing-vm` | Registered sources and production namespace: bidirectional `rules`/`proxy-only` switching, original rules restored, physical-peer node-only evidence, real DNS/source refresh, old replies, guest refusals, idempotence, concurrent selection, off/on, reboot, and kernel expiry |
 | `proxy-routing-recovery-vm` | Cached source recovery, DNS sampling, limited node checks and manual recovery in C, and inactive routing in A |
 | `proxy-routing-automatic-vm` | Supervisor upgrade, strict exit comparisons during cold DNS, rejection across countries or territories, strict and desktop recovery, automatic refresh, selection retention and rollback on health failure |
-| `proxy-microvm-vm` | Two-hop references across cities, automatic and manual reserves within a country or territory, restart cooldown, blocking and recovery to B, and DoH failure alongside successful web requests |
+| `proxy-microvm-vm` | Two-hop references across cities, concurrent background trace and DoH checks, automatic and manual reserves within a country or territory, restart cooldown, blocking and recovery to B, and DoH failure alongside successful web requests |
 | `proxy-webui` | Console sessions, test authorization, latency classifications and redacted status. Run `node tests/network/proxy/webui.cjs` separately with Playwright and Chromium to check browser interactions and chain toolbar placement |
 | `proxy-single-egress-vm` | Two controlled exits: `rules` selector separation, fixed-leaf dual-stack TCP/UDP and DNS observations, actual Firefox and strict inlet, unsupported/lost UDP, old flows, concurrent refresh, uplink/node failure, plus routing and lease regressions |
 | `proxy-ip-tunnel-vm` | Dual-stack WireGuard echo, fixed TCP/UDP exit, relay restricted to declared peer, source acceptance, lease revocation, and peer rotation |

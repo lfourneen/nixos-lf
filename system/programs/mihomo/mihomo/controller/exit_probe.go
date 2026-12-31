@@ -205,17 +205,10 @@ func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []s
 			}
 			return json.NewEncoder(os.Stdout).Encode(lfguard.MeasureHopSpeed(ctx, proxy, direction, ip))
 		}
-		result := lfguard.ObserveHop(ctx, proxy)
-		// A responding trace site alone cannot prove that the new chain
-		// can establish a TLS session to a managed DNS upstream.
-		if len(fds) > 0 && result.Sample != nil {
-			if lfguard.MeasureHopSession(ctx, proxy, resolvers, 1200*time.Millisecond).Delay > 0 {
-				result.DNS = "ok"
-			} else {
-				result.DNS = "unavailable"
-				result.Sample = nil
-			}
+		if len(fds) > 0 && (len(resolvers) < 1 || len(resolvers) > 2) {
+			return fmt.Errorf("invalid observation resolvers")
 		}
+		result := lfguard.ObserveHop(ctx, proxy, resolvers, sample == "baseline")
 		return json.NewEncoder(os.Stdout).Encode(result)
 	}
 	dst, err := netip.ParseAddrPort(target)

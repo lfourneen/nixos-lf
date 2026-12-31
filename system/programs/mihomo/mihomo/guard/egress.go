@@ -178,8 +178,7 @@ func measureSessions(ctx context.Context, leaf C.Proxy, timeout time.Duration, c
 		if resolver == "" {
 			continue
 		}
-		// The chain watcher shares its deadline with the preceding trace
-		// requests. Reserve a turn for the backup even on a slow path.
+		// Reserve a share of the remaining deadline for the backup.
 		limit := timeout
 		if deadline, ok := ctx.Deadline(); ok {
 			if share := time.Until(deadline) / time.Duration(count-i); share < limit {
@@ -338,10 +337,11 @@ func hopTrace(body []byte, v4 bool) hopSample {
 // Only the private helper pipe carries Sample. An empty second address
 // requires two pre-TLS failures. All other partial reports omit Sample.
 type hopObservation struct {
-	Sample []string `json:"sample,omitempty"`
-	IPv4   string   `json:"ipv4"`
-	IPv6   string   `json:"ipv6"`
-	DNS    string   `json:"dns,omitempty"`
+	Sample    []string `json:"sample,omitempty"`
+	IPv4      string   `json:"ipv4"`
+	IPv6      string   `json:"ipv6"`
+	DNS       string   `json:"dns,omitempty"`
+	DNSReason string   `json:"dns_reason,omitempty"`
 }
 
 type familyObservation struct {
@@ -399,7 +399,7 @@ func combineHop(v4, v6 familyObservation) hopObservation {
 	return hopObservation{Sample: []string{v4.address.String(), v6.address.String(), v4.country}, IPv4: "ok", IPv6: "ok"}
 }
 
-func ObserveHop(ctx context.Context, leaf C.Proxy) hopObservation {
+func ObserveHop(ctx context.Context, leaf C.Proxy, resolvers []string, baseline bool) hopObservation {
 	p := current.Load()
 	if p == nil || !p.RequireProtectedTransport || !p.Chain || !ManagedDelay() {
 		return hopObservation{IPv4: "policy", IPv6: "policy"}
@@ -410,10 +410,51 @@ func ObserveHop(ctx context.Context, leaf C.Proxy) hopObservation {
 			return traceBody(ctx, leaf, target)
 		})
 	}
-	result := make(chan familyObservation, 1)
-	go func() { result <- sample("2606:4700:4700::1001") }()
-	v4, v6 := sample("1.0.0.1"), <-result
-	return combineHop(v4, v6)
+	return observePath(ctx, leaf, resolvers, baseline, func() hopObservation {
+		result := make(chan familyObservation, 1)
+		go func() { result <- sample("2606:4700:4700::1001") }()
+		v4, v6 := sample("1.0.0.1"), <-result
+		return combineHop(v4, v6)
+	})
+}
+
+func observePath(ctx context.Context, leaf C.Proxy, resolvers []string, baseline bool, trace func() hopObservation) hopObservation {
+	if len(resolvers) == 0 {
+		return trace() // An entry has no resolver streams.
+	}
+	var report hopObservation
+	var session HopSession
+	if baseline {
+		// Only a serving path in B can start its session alongside the two
+		// address families. All three share the original four-second deadline.
+		probe, cancel := context.WithCancel(ctx)
+		defer cancel()
+		done := make(chan HopSession, 1)
+		go func() { done <- MeasureHopSession(probe, leaf, resolvers, HealthSessionTimeout) }()
+		report = trace()
+		if report.Sample == nil {
+			cancel()
+		}
+		session = <-done
+	} else {
+		// Prove the path before contacting a resolver on a trial or recheck.
+		report = trace()
+		if report.Sample != nil {
+			session = MeasureHopSession(ctx, leaf, resolvers, 1200*time.Millisecond)
+		}
+	}
+	if report.Sample != nil {
+		if session.Delay > 0 && ctx.Err() == nil {
+			report.DNS = "ok"
+		} else {
+			report.Sample = nil
+			report.DNS, report.DNSReason = "unavailable", session.Reason
+			if ctx.Err() != nil {
+				report.DNSReason = "timeout"
+			}
+		}
+	}
+	return report
 }
 
 func (p *policy) observeCity(v4 bool, request func() ([]byte, string), lookup func(hopSample) ObservedExit) ObservedExit {

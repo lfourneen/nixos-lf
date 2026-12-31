@@ -156,6 +156,13 @@ if len(sys.argv) > 2:
         address_family = socket.AF_INET6
     if os.environ.get('NETSEC_TLS_TEST_DOH') == '1':
         class DoH(http.server.BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                # Only the selected exit's session can release its delayed trace.
+                gate = Path('/run/chain-await-session')
+                if self.path == '/dns-query' and gate.exists() and gate.read_text() == self.client_address[0]:
+                    Path('/run/chain-session-seen').touch()
+                self.send_error(501)
+
             def exchange(self, packet):
                 request = dns.message.from_wire(packet)
                 with open('/run/netsec-doh.jsonl', 'a') as log:

@@ -4081,6 +4081,21 @@ class SubscriptionAndStatusTests(unittest.TestCase):
         self.assertEqual(rows['Content audit'], 'Auto-approved')
         self.assertNotIn('Approved changes', rows)
 
+    def test_status_distinguishes_chain_pause_from_past_downloads(self):
+        status = module('status')
+        value = dict(mode='proxy', target='proxy', auto_update=dict(state='controlled', schedule='paused-chain'),
+                     source_fetch=dict(result='deferred', at=1200, reason='waiting for stable proxy'))
+        rows = dict(status.rows(value))
+        self.assertIn('Paused while chaining', rows['Auto update'])
+        self.assertNotIn('waiting for stable proxy', str(rows))
+        self.assertNotIn('Subscription download', rows)
+        value['source_fetch'] = dict(result='failed', reason='http rejected', http_status=403, at=1300)
+        self.assertIn('failed · http rejected · HTTP 403', dict(status.rows(value))['Last download'])
+        value['auto_update']['schedule'] = 'waiting-stable'
+        self.assertIn('until the proxy is stable', dict(status.rows(value))['Auto update'])
+        value['auto_update']['schedule'] = 'scheduled'
+        self.assertNotIn('Paused', dict(status.rows(value))['Auto update'])
+
     def test_status_reports_selection_deferral_separately_from_download(self):
         status = module('status')
         value = dict(mode='direct', target='direct',

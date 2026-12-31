@@ -643,6 +643,27 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertNotIn(SECRET_URL, json.dumps(reply))
 
+    def test_refresh_schedule_uses_current_chain_and_only_fixed_codes(self):
+        raw = dict(STATUS, auto_update=dict(state="controlled", schedule="waiting-stable", detail=SECRET_URL),
+                   source_fetch=dict(result="deferred", at=1700000000.25, reason=SECRET_URL))
+        def public():
+            with patch.object(console.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 0, stdout=json.dumps(raw).encode())):
+                return console.public_status(self.web.settings)
+        self.assertEqual(public()["source_schedule"], "waiting-stable")
+        raw["chain"] = dict(entry=EGRESS_A, exit=EGRESS_B)
+        self.assertEqual(public()["source_schedule"], "paused-chain")
+        self.assertEqual(public()["source_fetch"], dict(result="deferred", at=1700000000))
+        self.assertNotIn(SECRET_URL, str(public()))
+        del raw["chain"]
+        for schedule in ("paused-chain", SECRET_URL, [], "fast-track"):
+            raw["auto_update"]["schedule"] = schedule
+            raw["source_fetch"]["at"] = True
+            self.assertNotIn("source_schedule", public())
+            self.assertNotIn("at", public()["source_fetch"])
+        raw["auto_update"]["schedule"] = "scheduled"
+        self.assertEqual(public()["source_schedule"], "scheduled")
+
     def test_refresh_authorization_details_use_fixed_roles_and_reasons(self):
         state = {
             "profile_refresh": {"result": "fallback", "reason": "operator authorization required",

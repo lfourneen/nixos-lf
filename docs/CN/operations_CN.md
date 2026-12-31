@@ -189,9 +189,15 @@ sudo proxy-inspect --drops | jq '{available,error,policy,state_consistent,groups
 
 `proxy-status` 把更新信息拆到 `Auto update`（调度）、`Profile refresh`/`Update result`（最近刷新）和 `Profile vs runtime`（显式配置兼容导入时比对摘要），`proxy-policy` 带 `profile_refresh`，`proxy-inspect` 则提供最多 20 条脱敏历史。
 
+要确认受控订阅何时能刷新，可以看控制台概览的「自动刷新」或 `proxy-status --json` 的 `auto_update.schedule`。双跳期间会暂停自动刷新（`paused-chain`），切回单跳后恢复调度。没有待下载的请求时显示 `scheduled`，排队后显示 `queued`，或用 `waiting-stable`、`waiting-health`、`waiting-protection` 说明正在等代理稳定、健康检查通过或解除阻断。
+
+`source_fetch` 保留最近一次下载记录，其中的 `deferred` 只说明当时因网络保护暂缓下载，可能早于这次路由切换。暂缓下载不会触发失败通知。实际下载结果显示在 `Subscription download`，双跳期间这行改名为 `Last download`。
+
 自动下载最多尝试三次，间隔 15 秒。`retrying` 表示正在重试，只有整轮失败才产生下载失败提醒。`pin-addresses` 表示下载已经完成，失败发生在解析或校验节点地址时。保护条件变化导致的 `discarded` 会在间隔至少一分钟后重新参加调度，仍需满足健康条件。
 
-`Subscription download` 把拉取和下载错误与导入分开显示：`deferred` 表示网络保护顺延了尝试（不算失败、不弹窗），`Content audit` 报自动内容批准（不等同健康接受），`restored` 表示启动复用了已接受快照，`verifying` 表示正等健康结果，`fallback` 表示候选被拒、留住旧快照，`rolled_back` 表示恢复授权并请求换核（核心是否恢复看就绪字段）。最近更新失败和订阅年龄分开显示以保留上次接受时间，订阅年龄以已接受的来源记录为准，摘要不同也只说明内容不同而非谁更新。切换订阅共用同一 root 策略、不会扩大 `subscriptionAuditAllowedHosts`；受保护路由仍无法确定时，`enforce` 保留旧快照方便你先看审计分类再调策略。
+下载成功后还要核对导入结果。`Content audit` 只报告内容审核，`verifying` 表示还在等健康检查，`restored` 表示启动时复用了已验收的快照。若候选被拒，`fallback` 表示沿用旧快照，`rolled_back` 表示已恢复授权并请求更换核心，实际恢复情况看就绪字段。
+
+最近一次更新失败时仍能看到上次验收时间。订阅年龄按已验收的来源记录计算，单凭摘要不同无法判断新旧。切换订阅沿用同一套 root 策略，不会扩大 `subscriptionAuditAllowedHosts`。如果仍无法确定受保护路由，`enforce` 会保留旧快照，方便你先看审计分类再调整策略。
 
 用户通知 timer 每五分钟读一次本地文件，把更新和健康失败合并成每轮一条消息（刷新失败按结果和完整摘要去重，下载失败按尝试时间去重，健康失败按状态迁移提醒），状态私有存在 `$XDG_STATE_HOME/mihomo/refresh-notified.json` 且发送成功后才推进，不下载订阅，也不因成功更新、恢复、审计警告、订阅年龄弹窗。 对短暂的节点、解析或观测波动，第一次失败先留在状态里。配置和路由等明确故障仍会在下一次通知检查时报告。
 
