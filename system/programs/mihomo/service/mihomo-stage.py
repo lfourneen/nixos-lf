@@ -323,6 +323,16 @@ def clean_findings(findings):
     return result
 
 
+def selection_issues(value, fallback='selection-unconfirmed'):
+    """The audit worker must never publish a subscription name or raw error."""
+    codes = ('choice-missing', 'peer-changed', 'group-unconfirmed', 'group-changed',
+             'members-changed', 'default-changed', 'selection-unconfirmed')
+    roles = ('lf-remote', 'MATCH')
+    if isinstance(value, dict) and value and all(key in roles and code in codes for key, code in value.items()):
+        return value
+    return dict.fromkeys(roles, fallback)
+
+
 def clean_auto_approval(value):
     if not isinstance(value, dict):
         return None
@@ -343,6 +353,9 @@ def audit(state, result, policy, digest='', previous_digest='', reason=None, sna
     record = dict(at=time.time() if event_at is None else event_at, boot_id=boot_id(state), result=result, policy=policy,
                   digest=digest, previous_digest=previous_digest,
                   reason=reason if reason in REASONS or reason is None else 'unknown', snapshot_at=snapshot_at)
+    if reason == 'operator authorization required' and policy == 'auto':
+        record['selection_issues'] = selection_issues(
+            findings.get('selection_issues') if isinstance(findings, dict) else None)
     findings = clean_findings(findings)
     if findings is not None:
         record['audit'] = findings
@@ -363,6 +376,8 @@ def audit(state, result, policy, digest='', previous_digest='', reason=None, sna
     history = previous.get('history')
     history = history if isinstance(history, list) else []
     entry = {key: record[key] for key in ('at', 'result', 'reason', 'digest', 'snapshot_at')}
+    if 'selection_issues' in record:
+        entry['selection_issues'] = record['selection_issues']
     entry['policy'] = record['policy']
     if findings is not None:
         entry['audit'] = findings
@@ -591,9 +606,11 @@ def publish_effective(runtime, state):
                   dict(boot_id=boot_id(state), yaml_digest=hashlib.sha256(data).hexdigest()))
 
 
-def pin_candidate(state, digest, health=False):
-    atomic_record(state / 'profile-refresh-pin.json',
-                  dict(digest=digest, at=time.time(), ttl=PIN_TTL, health=health))
+def pin_candidate(state, digest, health=False, *, selection=False):
+    pin = dict(digest=digest, at=time.time(), ttl=PIN_TTL, health=health)
+    if selection and not health:
+        pin['selection'] = True
+    atomic_record(state / 'profile-refresh-pin.json', pin)
 
 
 def pinned(state, digest, *, prune=True):
@@ -605,6 +622,21 @@ def pinned(state, digest, *, prune=True):
     if prune:
         path.unlink(missing_ok=True)
     return False
+
+
+def recheck_pin(settings, pin, retained):
+    """Decide whether new evidence warrants repeating validation of a pinned candidate."""
+    if not settings.get('source_root') or pin.get('health') is True:
+        return False
+    if pin.get('selection') is True:
+        # Only the serving core can establish the live choices that were
+        # unavailable at cold start. An audit approval alone cannot do so.
+        return retained and settings.get('preserve_exits') and pin.get('health') is False
+    if (source_directory(settings) / 'approval.json').exists():
+        return True
+    return bool(settings.get('audit_auto_approve') and
+                read_record(Path(settings['state']) / 'profile-refresh.json').get('reason')
+                in ('blocked by audit', 'audit indeterminate'))
 
 
 def clear_refresh(state, runtime=None, keep_health_pin=False, settings=None, discard_commit=False):
@@ -1244,13 +1276,18 @@ def stage_locked(settings, config, validate):
             (candidate / 'cache.db').symlink_to(Path(settings['data']) / 'cache.db')
             provider_cache(candidate, settings['data'])
             candidate_digest = snapshot_digest(candidate)
+            pin = read_record(state / 'profile-refresh-pin.json')
             if ((prepared or previous is None and not authorized) and pinned(state, candidate_digest)
-                    and read_record(state / 'profile-refresh-pin.json').get('health') is True):
+                    and pin.get('health') is True):
                 raise RefreshError('recent health failure')
-            if not authorized and policy == 'auto' and previous is not None and pinned(state, candidate_digest) and not (
-                    settings.get('source_root') and ((source_directory(settings) / 'approval.json').exists() or
-                    (settings.get('audit_auto_approve') and read_record(state / 'profile-refresh.json').get('reason')
-                     in ('blocked by audit', 'audit indeterminate')))) and restart_eligible(settings, previous):
+            activation_current = (not authorized and permit.get('candidate') == candidate_digest
+                                  and permit.get('boot_id') == boot_id(state)
+                                  and type(permit.get('at')) in (int, float)
+                                  and 0 <= time.monotonic() - permit['at'] <= 90)
+            retained = (activation_current and bool(previous_digest)
+                        and permit.get('retained_baseline') == previous_digest)
+            if (not authorized and policy == 'auto' and previous is not None and pinned(state, candidate_digest)
+                    and not recheck_pin(settings, pin, retained) and restart_eligible(settings, previous)):
                 # Preserve rolled_back and the original sanitized rejection on
                 # service restarts; do not extend the pin's TTL.
                 verify(effective, digest, auth)
@@ -1275,12 +1312,13 @@ def stage_locked(settings, config, validate):
             if (settings.get('preserve_exits') and policy == 'auto' and baseline is not None
                     and candidate_digest != baseline_digest and (not prepared or automatic_recovery)
                     and routing_binding(settings).get('routing_requested') == 'rules'
-                    and not (not authorized and permit.get('candidate') == candidate_digest
-                             and permit.get('boot_id') == boot_id(state)
-                             and 0 <= time.monotonic() - permit.get('at', 0) <= 90)):
+                    and not retained and not (activation_current and permit.get('manual') is True)):
                 settings = dict(settings, _retain_defaults=True)
             findings = run_audit(settings, candidate, baseline)
             if settings.get('_retain_defaults') and not (findings and findings.pop('exits_preserved', False) is True):
+                if findings and (findings.get('unknown') or
+                        set(findings.get('deny', {})) - AUTO_APPROVAL_CATEGORIES):
+                    enforce_audit(settings, findings)
                 raise RefreshError('operator authorization required')
             auto_approve_semantics(settings, findings, candidate_digest, baseline_digest)
             findings, used_approval = apply_semantic_approval(settings, findings, candidate_digest, baseline_digest)
@@ -1322,10 +1360,10 @@ def stage_locked(settings, config, validate):
             else:
                 previous_digest = ''
             if not previous_digest:
-                audit(state, 'refused', policy, candidate_digest, reason=reason)
+                audit(state, 'refused', policy, candidate_digest, reason=reason, findings=findings)
                 raise RefreshError(reason) from None
             if candidate_digest:
-                pin_candidate(state, candidate_digest)
+                pin_candidate(state, candidate_digest, selection=reason == 'operator authorization required')
             audit(state, 'fallback', policy, candidate_digest, previous_digest, reason, previous_at,
                   findings)
             return

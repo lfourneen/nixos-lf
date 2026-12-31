@@ -47,7 +47,7 @@ func TestLFManagedRecoveryTestsOnlyApprovedLeafObjects(t *testing.T) {
 		}, "https://203.0.113.53/dns-query"); err != nil {
 			t.Fatal(err)
 		}
-		if ok := lfRecoverySample(context.Background(), leaf) > 0; ok == fixed {
+		if ok := lfguard.MeasureRecoverySession(context.Background(), leaf, lfguard.SingleSessionTimeout).Delay > 0; ok == fixed {
 			t.Fatal("unexpected recovery eligibility")
 		}
 	}

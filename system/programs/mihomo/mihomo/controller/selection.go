@@ -34,7 +34,7 @@ func lfHealthDelay(w http.ResponseWriter, r *http.Request) {
 			}
 			switch leaf.Type() {
 			case C.Shadowsocks, C.Socks5, C.Http, C.Vmess, C.Vless, C.Trojan, C.Hysteria2, C.Tuic, C.AnyTLS:
-				ctx, cancel := context.WithTimeout(lfguard.WithHealthDelay(r.Context()), 1200*time.Millisecond)
+				ctx, cancel := context.WithTimeout(lfguard.WithHealthDelay(r.Context()), lfguard.HealthSessionTimeout)
 				defer cancel()
 				_, err := leaf.URLTest(ctx, target, nil)
 				render.JSON(w, r, render.M{"ok": err == nil})
@@ -298,7 +298,11 @@ func lfSelection(w http.ResponseWriter, r *http.Request) {
 	switch request.Action {
 	case "observe", "compare":
 		result := state.compareExit(r.Context(), selector, request.Action, request.Name)
-		render.JSON(w, r, render.M{"exit": result})
+		reply := render.M{"exit": result}
+		if result == "matched" {
+			reply["same_city"] = state.exit.SameCity(state.matches[request.Name].exit)
+		}
+		render.JSON(w, r, reply)
 		return
 	case "trial":
 		if state.original != "" {

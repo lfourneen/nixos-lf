@@ -132,6 +132,7 @@ func lfProbeExits() error {
 // can carry a single connection from the exit helper to one approved endpoint.
 func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []string, direction, peer, sample string, index int, result *lfguard.HopSession) error {
 	budget, count := 4*time.Second, 4+len(resolvers)
+	sessionTimeout := lfguard.SingleSessionTimeout
 	switch direction {
 	case "web-delay":
 		budget, count = 8*time.Second, 1
@@ -148,7 +149,10 @@ func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []s
 			return fmt.Errorf("invalid managed delay targets")
 		}
 		count = len(resolvers)
-		budget *= time.Duration(count)
+		if result != nil {
+			sessionTimeout = lfguard.BatchSessionTimeout
+		}
+		budget = sessionTimeout * time.Duration(count)
 	case "":
 	default:
 		return fmt.Errorf("invalid measurement")
@@ -181,11 +185,12 @@ func lfProbeHop(node map[string]any, fds []uintptr, target string, resolvers []s
 	}
 	if target == "" {
 		if direction == "delay" {
+			measurement := lfguard.MeasureHopSession(ctx, proxy, resolvers, sessionTimeout)
 			if result != nil {
-				*result = lfguard.MeasureHopSession(ctx, proxy, resolvers, 1800*time.Millisecond)
+				*result = measurement
 				return nil
 			}
-			return json.NewEncoder(os.Stdout).Encode(lfguard.MeasureHopSession(ctx, proxy, resolvers, 4*time.Second))
+			return json.NewEncoder(os.Stdout).Encode(measurement)
 		}
 		if direction != "" {
 			if peer == "" {

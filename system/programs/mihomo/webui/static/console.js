@@ -30,12 +30,23 @@ const terms = {
   deferred: "已推迟",
   "names-deferred": "仅名称变化，沿用当前连接",
   "exit-deferred": "更新可能改变出口，保留当前配置",
+  fallback: "保留原配置",
+  restored: "已恢复通过验收的配置",
+  "authorization-required": "上次导入需要管理员授权",
+  "choice-missing": "原选择不在候选中",
+  "peer-changed": "逻辑对端已改变",
+  "group-unconfirmed": "无法确认原分组",
+  "group-changed": "分组已改变",
+  "members-changed": "无法保留全部缓存选择，组成员有变",
+  "default-changed": "默认选择已改变",
+  "selection-unconfirmed": "无法确认原选择",
+  "cache-unconfirmed": "无法确认选择已保存",
   "pin-addresses": "节点地址解析与校验",
   "validator-dns": "受管 DNS 解析失败",
   "application-dns": "系统 DNS 解析失败",
   "remote-outage": "远端链路异常",
   "target-unavailable": "探测目标不可用",
-  "session-unavailable": "节点会话不可用",
+  "session-unavailable": "DoH 会话未建立",
   "node-auth": "节点认证被拒绝",
   failed: "失败",
   refused: "已拒绝",
@@ -91,7 +102,7 @@ const errors = {
   "egress-required": "请先选择一个已审核的出口。",
   "egress-selection-changed": "来源或路由已更新，请从刷新后的列表重新选择出口。",
   "chain-catalog-changed": "订阅或路由已更新，请从刷新后的列表重新选择双跳节点。",
-  "invalid-chain-backup": "备用节点须来自同一订阅、与原服务器同城且不与其他角色重复。",
+  "invalid-chain-backup": "备用节点须来自同一订阅，服务器与原选择在同一国家或地区，且不与其他角色重复。",
   "chain-node-unavailable": "所选双跳节点已不可用，请重新选择。",
   "overlapping-chain-endpoints": "所选节点共用服务器地址和端口，请换一个节点。",
   "ambiguous-chain-rules": "分流规则组无法确定唯一动作。请检查订阅规则，或选择仅代理模式。",
@@ -128,7 +139,7 @@ const englishErrors = {
   "egress-required": "Choose a reviewed egress first.",
   "egress-selection-changed": "The source or route changed. Choose an exit from the refreshed list.",
   "chain-catalog-changed": "The subscription or route changed. Select both hops again from the refreshed list.",
-  "invalid-chain-backup": "Choose distinct reserves from the original server’s subscription and city.",
+  "invalid-chain-backup": "Choose distinct reserves from the same subscription and country or region as the original server.",
   "chain-node-unavailable": "A selected hop is no longer available. Choose another node.",
   "overlapping-chain-endpoints": "The selected nodes share a server address and port. Choose a different node.",
   "ambiguous-chain-rules": "A rule group has no unambiguous action. Check the subscription rules or choose Proxy only.",
@@ -184,15 +195,19 @@ const english = {
   "测试完成，{done}/{count} 个节点成功。": "Finished testing. {done}/{count} nodes passed.",
   "已停止测试，保留已完成的数据。": "Testing stopped. Completed results are retained.",
   "该入口会看到本机公网 IP。测试不会切换当前路由。": "The entry will see your public IP. Testing keeps your current route in place.",
-  "受管 DNS · HTTPS 会话。单测每个目标 4 秒，批测每个目标 1.8 秒。主目标失败时沿原路径再试备用目标。": "Managed DNS over HTTPS. Allow 4 s per target for one path or 1.8 s in a batch. Retry a failed primary on the same path with a backup target.",
-  "受管 DNS · HTTPS 会话。每个目标 1.5 秒，失败后重试备用目标。": "Managed DNS over HTTPS. Allow 1.5 s per target, then try a backup on failure.",
+  "延迟只测到受管 DoH 端点的 HTTPS 会话。每个目标单测限时 4.5 秒，批测 2.5 秒，主目标无响应时沿原路再试备用目标。": "Latency tests measure HTTPS sessions to managed DoH endpoints. Allow 4.5 s per target for one path or 2.5 s in a batch. If the primary fails to respond, the test retries on the same path with a backup target.",
+  "DoH 会话未建立": "DoH session failed",
+  "节点拒绝认证": "Node rejected authentication",
+  "本轮未测，请单独重试": "Skipped due to time limit. Retry individually",
+  "已建立 {done}/{count} 个 DoH 会话。": "Established {done}/{count} DoH sessions.",
+  "本轮未测 {count} 个，请单独重试。": "Skipped {count} due to the time limit. Retry individually.",
   "主 DNS 目标": "Primary DNS target",
   "网页复测": "Web check",
   "通过所选路径向 {host} 发送 HTTPS HEAD，连接和响应限时 8 秒，另计解析时间。目标可见路径出口 IP。结果不参与放行或换点。": "Send an HTTPS HEAD to {host} over this path. Allow 8 s for connection and response after DNS. The site sees the exit IP. This check cannot authorize traffic or trigger a switch.",
   "网页目标解析失败": "Web target DNS failed",
   "拨号失败": "Dial failed",
   "网页响应非 2xx": "Web response outside 2xx",
-  "DNS 会话失败时可用网页复测对照。结果仅代表当前路径和测试目标。": "Compare a failed DNS session with a web check. Results apply only to that path and target.",
+  "点「网页复测」可单独测试同一路径的网页延迟。": "Use Web check to measure web latency separately on the same path.",
   "网页目标 {host}，单测 4.5 秒，批测 2.2 秒。": "Web target {host}. Allow 4.5 s for individual tests and 2.2 s in a batch.",
   "备用 DNS 目标": "Backup DNS target",
   "HTTPS 会话超时": "HTTPS session timed out",
@@ -221,18 +236,18 @@ const english = {
   "需要已审核的本地订阅": "An approved local subscription is required",
   "关闭双跳后，身份浏览器将恢复原严格入口。": "Disabling the chain restores the original strict inlet for Firefox Identity.",
   "已提交路由更改。": "Routing changes submitted.",
-  "优先自动尝试同订阅、服务器同城的节点，全部失败后才尝试手选备用。两种候选的 IPv4 和 IPv6 都须与首次实测同城，香港按全港处理。": "Automatic recovery tries servers in the same subscription and city first, then your reserves. Both IPv4 and IPv6 must match the original observed city. Hong Kong counts as one city.",
+  "系统从同一订阅中先试同城服务器，再试同一国家或地区的其他服务器，最后按顺序尝试手选备用。各地址族的实测出口须与原基准在同一国家或地区。": "Recovery tries servers in the same subscription and city first, then others in the same country or region, then your reserves in order. Each verified IP family must exit in the original country or region.",
   "手选备用（按添加顺序）": "Reserves in order of addition",
-  "添加同城备用节点": "Add a same-city reserve",
-  "暂无同城备用节点": "No same-city reserves available",
+  "添加同一国家或地区的备用节点": "Add a reserve in the same country or region",
+  "暂无符合条件的备用节点": "No eligible reserves available",
   "城市未知，无法自动切换": "Unknown city, automatic recovery unavailable",
-  "未通过同城验证，无法自动切换": "City check inconclusive, automatic recovery unavailable",
+  "无法核实出口位置，未切换": "Exit location unverified, selection unchanged",
   "IPv4 城市未知": "IPv4 city unknown",
   "IPv6 城市未知": "IPv6 city unknown",
   "双栈城市未知": "City unknown for both families",
   "国家或地区与观测不符": "Country or region differs from the observation",
   "IPv4 与 IPv6 城市不一致": "IPv4 and IPv6 cities differ",
-  "与首次实测城市不同": "City differs from the original observation",
+  "与首次实测的国家或地区不同": "Country or region differs from the original observation",
   "服务器": "Server",
   "首次实测": "Original observation",
   "首次手选": "Original choice",
@@ -241,10 +256,13 @@ const english = {
   "探测备用入口时，该入口能看到本机公网 IP。": "An entry candidate can see your public IP when probed.",
   "移除备用": "Remove reserve",
   "自动切换": "Automatic recovery",
-  "已记录双栈城市基准": "Dual-stack city references ready",
+  "已记录双栈出口基准": "Dual-stack exit references ready",
+  "已记录出口基准，部分路径仅核实 IPv4": "Exit references ready, some paths verified over IPv4 only",
+  "仅 IPv4 已核实": "IPv4 only verified",
+  "下次重试 {time}": "Next retry at {time}",
   "缺少有效基准，未切换": "No fresh reference, selection unchanged",
   "观测不完整，未切换": "Incomplete observations, selection unchanged",
-  "国家或城市不同，未切换": "Country or city mismatch, selection unchanged",
+  "国家或地区不同，未切换": "Country or region mismatch, selection unchanged",
   "没有符合条件的备选节点": "No eligible standby",
   "候选比对通过，等待整链验证": "Candidate matched, waiting for full verification",
   "当前节点仍有响应，未切换": "Current node responded, selection unchanged",
@@ -281,6 +299,14 @@ const english = {
   "已选订阅，请使用缓存或授权重新下载。": "Source selected. Use the cache or authorize a download.",
   "严格入口未响应，系统会复测 lf-remote。": "The strict inlet did not respond. The system will recheck lf-remote.",
   "受管 DNS 查询失败，系统会检查 lf-dns 和备选节点。": "Managed DNS lookup failed. The system will check lf-dns and its alternatives.",
+  "本轮没有备选节点建立 DoH 会话。": "No alternative established a DoH session in this sample.",
+  "本轮有 {count} 个 DNS 备选节点建立了 DoH 会话。": "DNS alternatives with a working DoH session this round: {count}.",
+  "DoH 会话抽查尚未完成。": "DoH session sampling is incomplete.",
+  "DoH 会话已建立，正在等待本地验证器解析。": "DoH session established. Waiting for the local validator to resolve the name.",
+  "本地验证器已确认解析结果。": "The local validator confirmed the DNS answer.",
+  "保留原 DNS 节点。": "Kept the current DNS node.",
+  "本轮 DNS 恢复时间不足。": "The DNS recovery time limit was reached.",
+  "已恢复原 DNS 节点。": "Restored the previous DNS node.",
   "多个路径使用同一节点。": "Several paths share a node.",
   "系统会自动复查，验证通过后恢复联网。也可在“路由与节点”查看三路检查结果或直接切换节点。": "Automatic checks continue. Service resumes after verification. You can also test current paths or switch nodes under Routes & nodes.",
   "保护模式下，切换只会选择订阅。请使用可用缓存或授权重新下载，验证后才会启用。": "In protected mode, switching selects the source. Use an eligible cache or authorize a download to verify and activate it.",
@@ -288,15 +314,15 @@ const english = {
   "严格入口 HTTP": "Strict HTTP",
   "受管 DNS": "Managed DNS",
   "系统 DNS": "System DNS",
-  "近 30 分钟 DNS 候选已测 {tested}/{total}，可用 {ok}": "DNS sessions over 30 min · {tested}/{total} sampled, {ok} passed",
-  "{time} 已自动切换 lf-remote，出口城市一致。": "lf-remote switched automatically at {time} after verifying the original exit city.",
-  "{time} 已自动切换默认应用节点，出口城市一致。": "The default application node switched automatically at {time} after verifying the original exit city.",
+  "近期 DNS 候选已测 {tested}/{total}，可用 {ok}": "Recent DNS sessions · {tested}/{total} sampled, {ok} passed",
+  "{time} 已自动切换 lf-remote，出口国家或地区一致。": "lf-remote switched automatically at {time} after verifying the exit country or region.",
+  "{time} 已自动切换默认应用节点，出口国家或地区一致。": "The default application node switched automatically at {time} after verifying the exit country or region.",
   "{group} 有 {count} 个备选通过独立 HTTPS 检查。": "{count} alternatives passed the independent HTTPS check for {group}.",
-  "{group} 出口城市不同，保留原选择。": "{group} kept its selection because the exit cities differ.",
+  "{group} 出口国家或地区不同，保留原选择。": "{group} kept its selection because the exit countries or regions differ.",
   "{group} 仅核实了 IPv4 出口城市，IPv6 未建立会话。": "{group} verified the exit city over IPv4 only. No IPv6 session was established.",
   "{group} 无法核实 IPv4 出口，保留原选择。": "{group} kept its selection because the IPv4 exit could not be verified.",
   "{group} 无法核实 IPv6 出口，保留原选择。": "{group} kept its selection because the IPv6 exit could not be verified.",
-  "{group} 无法确定唯一的出口城市，保留原选择。": "{group} kept its selection because the exit city is uncertain.",
+  "{group} 无法核实出口位置，保留原选择。": "{group} kept its selection because the exit location is uncertain.",
   "{group} 缺少有效的出口基准，保留原选择。": "{group} kept its selection because there is no fresh exit reference.",
   "{group} 无法核实双栈出口，保留原选择。": "{group} kept its selection because both exit addresses could not be verified.",
   "未响应": "No response",
@@ -340,7 +366,6 @@ const english = {
   "管理订阅": "Manage sources",
   "网络诊断": "Network diagnostics",
   "解析模式": "Resolver mode",
-  "传输探测": "Transport probe",
   "路由阶段": "Routing phase",
   "查看路由详情": "View routing details",
   "已登记来源": "Registered sources",
@@ -579,12 +604,23 @@ const englishTerms = {
   deferred: "deferred",
   "names-deferred": "only names changed, keeping connections",
   "exit-deferred": "update could change the exit, keeping the current profile",
+  fallback: "previous profile retained",
+  restored: "restored accepted profile",
+  "authorization-required": "the last import requires operator authorization",
+  "choice-missing": "selected member absent",
+  "peer-changed": "logical peer changed",
+  "group-unconfirmed": "group not verified",
+  "group-changed": "group changed",
+  "members-changed": "group membership changed, could not preserve all cached choices",
+  "default-changed": "default selection changed",
+  "selection-unconfirmed": "selection not verified",
+  "cache-unconfirmed": "could not verify saved choices",
   "pin-addresses": "node address resolution and validation",
   "validator-dns": "managed DNS lookup failed",
   "application-dns": "system DNS lookup failed",
   "remote-outage": "remote path unavailable",
   "target-unavailable": "probe target unavailable",
-  "session-unavailable": "node session unavailable",
+  "session-unavailable": "DoH session failed",
   "node-auth": "node authentication rejected",
   failed: "failed",
   refused: "refused",
@@ -1122,9 +1158,8 @@ function cityName(location) {
   return location ? [...new Set([location.country, location.region, location.city].filter(Boolean))].join(" / ") : "";
 }
 
-function sameServerCity(a, b) {
-  return a?.location && b?.location && a.source === b.source
-    && ["country", "region", "city"].every(key => a.location[key] === b.location[key]);
+function sameServerCountry(a, b) {
+  return a?.location?.country && a.source && a.source === b.source && a.location.country === b.location?.country;
 }
 
 function chainName(id) {
@@ -1134,11 +1169,13 @@ function chainName(id) {
 
 const hopLabels = {entry: "入口", exit: "系统出口", identity: "身份出口", identity_entry: "身份入口"};
 const cityIssues = {"missing-v4": "IPv4 城市未知", "missing-v6": "IPv6 城市未知", "missing-both": "双栈城市未知",
-  "country-mismatch": "国家或地区与观测不符", "family-mismatch": "IPv4 与 IPv6 城市不一致", different: "与首次实测城市不同"};
-const checkLabels = {ok: "双栈响应", ipv4: "IPv4 观测失败", ipv6: "IPv6 观测失败", dns: "DNS 会话失败",
+  "country-mismatch": "国家或地区与观测不符", "family-mismatch": "IPv4 与 IPv6 城市不一致", different: "与首次实测的国家或地区不同"};
+const checkLabels = {ok: "双栈响应", "ok-ipv4": "仅 IPv4 已核实", ipv4: "IPv4 观测失败", ipv6: "IPv6 观测失败", dns: "DNS 会话失败",
   "ipv4-timeout": "IPv4 探测超时", "ipv6-timeout": "IPv6 探测超时",
   unreachable: "探测无响应", incomplete: "观测不完整", upstream: "受入口影响",
   "entry-service": "入口服务未运行", "core-service": "核心服务未运行"};
+
+const observationTime = at => new Date(at * 1000).toLocaleTimeString(language === "en" ? "en" : "zh-CN");
 
 function renderDiagnosis(status) {
   const sample = status.chain_checks;
@@ -1147,16 +1184,15 @@ function renderDiagnosis(status) {
   if (!status.chain) return;
   const list = element("chain-checks");
   list.replaceChildren();
-  const when = at => new Date(at * 1000).toLocaleTimeString(language === "en" ? "en" : "zh-CN");
   if (sample) {
     const phase = {baseline: "双栈观测", live: "发生故障时", local: "本机服务"}[sample.phase];
-    list.append(make("span", "hint", tr(phase) + " · " + when(sample.at)));
+    list.append(make("span", "hint", tr(phase) + " · " + observationTime(sample.at)));
     for (const role of chainRoles) {
       const value = sample.checks[role];
       if (!value) continue;
       const city = cityIssues[sample.city_issues?.[role]];
       const badge = tag([hopLabels[role], checkLabels[value], city].filter(Boolean).map(label => tr(label)).join(" · "));
-      badge.classList.toggle("issue", !["ok", "upstream"].includes(value));
+      badge.classList.toggle("issue", !["ok", "ok-ipv4", "upstream"].includes(value));
       list.append(badge);
     }
     if (Object.values(sample.checks).some(value => /^ipv[46]/.test(value))) {
@@ -1164,10 +1200,10 @@ function renderDiagnosis(status) {
     }
   }
   if (status.mode === "blocked" && (!sample || sample.phase === "baseline"
-      || !Object.values(sample.checks).some(v => !["ok", "upstream", "incomplete"].includes(v)))) {
+      || !Object.values(sample.checks).some(v => !["ok", "ok-ipv4", "upstream", "incomplete"].includes(v)))) {
     list.append(tag(tr("故障位置待确认")));
   }
-  text("chain-fault", fault ? [tr("上次异常"), when(fault.at), tr(hopLabels[fault.role]),
+  text("chain-fault", fault ? [tr("上次异常"), observationTime(fault.at), tr(hopLabels[fault.role]),
     chainName(fault.node), tr(checkLabels[fault.issue])].join(" · ") : "");
 }
 
@@ -1186,13 +1222,27 @@ function webButton(role, id, disabled) {
   return button;
 }
 
+const sessionHelp = "延迟只测到受管 DoH 端点的 HTTPS 会话。每个目标单测限时 4.5 秒，批测 2.5 秒，主目标无响应时沿原路再试备用目标。";
+
+function sessionNotice(done, count, skipped = 0) {
+  const summary = tr("已建立 {done}/{count} 个 DoH 会话。", {done, count: count - skipped});
+  notice(summary + (skipped ? " " + tr("本轮未测 {count} 个，请单独重试。", {count: skipped}) : ""), done ? "" : "error");
+}
+
 function pathDelay(sample) {
   const reasons = {timeout: "HTTPS 会话超时", transport: "HTTPS 连接失败", "tls-certificate": "证书验证失败",
-    policy: "测试目标未获授权", failed: "测试进程失败", dns: "网页目标解析失败", dial: "拨号失败", "http-status": "网页响应非 2xx"};
+    policy: "测试目标未获授权", failed: "测试进程失败", dns: "网页目标解析失败", dial: "拨号失败",
+    "http-status": "网页响应非 2xx", "node-auth": "节点拒绝认证"};
   const describe = (ms, reason) => ms ? ms + " ms" : tr(reasons[reason] || "未响应");
   const values = [];
-  if (sample.fallback && sample.primary) values.push(tr("主 DNS 目标"), describe(null, sample.primary));
-  values.push(tr(sample.fallback ? "备用 DNS 目标" : "主 DNS 目标"), describe(sample.delay, sample.reason));
+  if (sample.reason === "budget") values.push(tr("本轮未测，请单独重试"));
+  else if (Object.hasOwn(sample, "delay")) {
+    if (!sample.delay) values.push(tr("DoH 会话未建立"));
+    if (sample.fallback && sample.primary) values.push(tr("主 DNS 目标"), describe(null, sample.primary));
+    if (sample.reason !== "session-unavailable") {
+      values.push(tr(sample.fallback ? "备用 DNS 目标" : "主 DNS 目标"), describe(sample.delay, sample.reason));
+    }
+  }
   if (sample.web) values.push(state.status.delay_target, describe(sample.web.delay, sample.web.reason));
   return values.join(" · ");
 }
@@ -1202,7 +1252,7 @@ function pathSummary(role, id) {
   if (!sample) return "";
   if (sample.issue) return tr(sample.issue);
   const values = [];
-  if (Object.hasOwn(sample, "delay")) values.push(pathDelay(sample));
+  if (Object.hasOwn(sample, "delay") || sample.web) values.push(pathDelay(sample));
   for (const key of directions) {
     const value = sample[key];
     if (value) values.push((key === "download" ? "↓ " : "↑ ") + (value.status === "ok"
@@ -1289,7 +1339,7 @@ function renderPathTools(box, role, id) {
       button.setAttribute("aria-label", tr(hopLabels[role]) + " · " + chainName(id) + " · " + button.textContent);
       tools.append(button);
     }
-    if (webAvailable() && state.pathSamples.get(key)?.delay !== undefined) {
+    if (webAvailable() && id) {
       tools.append(webButton(role, id, disabled));
     }
     if (box.id) {
@@ -1326,7 +1376,7 @@ async function testPath(role, id, kind) {
       + " " + tr("测试不会切换当前路由。");
   const cost = kind === "web-delay"
     ? tr("通过所选路径向 {host} 发送 HTTPS HEAD，连接和响应限时 8 秒，另计解析时间。目标可见路径出口 IP。结果不参与放行或换点。", {host: state.status.delay_target})
-    : kind === "delay" ? tr("受管 DNS · HTTPS 会话。单测每个目标 4 秒，批测每个目标 1.8 秒。主目标失败时沿原路径再试备用目标。")
+    : kind === "delay" ? tr(sessionHelp)
     : tr("下载和上传合计最多 {mib} MiB，另有协议开销。speed.cloudflare.com 可见测试路径的出口 IP。", {mib: count * 1.5});
   const current = () => state.token === token && state.view === "routes" && !testsPaused()
     && state.status?.speed_binding === generation && state.chainCatalog?.binding === binding;
@@ -1372,15 +1422,16 @@ function renderBackups(role, active, reserved) {
     baseline && !same && tr("首次实测") + " · " + cityName(baseline)];
   text(prefix + "-location", hint.filter(Boolean).join(" · "));
   renderPathTools(element(prefix + "-test"), role, selected);
-  const signature = JSON.stringify([catalog?.binding, selected, active, reserved, language, state.pending,
+  const signature = JSON.stringify([catalog?.binding, selected, active, reserved, language, state.pending, webAvailable(),
     [...state.pathJob?.busy.keys() || []], Boolean(state.status?.speed_binding), Boolean(state.speedJob || state.delayJob)]);
   if (menu.dataset.signature === signature) return;
   menu.dataset.signature = signature;
-  const options = (catalog?.nodes || []).filter(node => sameServerCity(server, node)
+  const anchor = original ? catalog.nodes.find(node => node.id === original) : server;
+  const options = (catalog?.nodes || []).filter(node => sameServerCountry(anchor, node)
     && !active.includes(node.id) && !reserved.includes(node.id)
     && !Object.values(catalog.chain?.anchors || {}).includes(node.id));
-  menu.replaceChildren(option("", tr(!selected ? "先选择主节点" : options.length ? "添加同城备用节点" : "暂无同城备用节点")));
-  for (const node of options) menu.append(option(node.id, chainName(node.id)));
+  menu.replaceChildren(option("", tr(!selected ? "先选择主节点" : options.length ? "添加同一国家或地区的备用节点" : "暂无符合条件的备用节点")));
+  for (const node of options) menu.append(option(node.id, chainName(node.id) + " · " + cityName(node.location)));
   menu.disabled = state.pending || !options.length;
   list.replaceChildren();
   for (const [index, id] of chainBackups[role].entries()) {
@@ -1500,12 +1551,13 @@ function renderRouting(status) {
   const recovery = path && status.chain_recovery;
   hidden("chain-recovery", !recovery);
   if (recovery) {
-    const results = {ready: "已记录双栈城市基准", unobserved: "缺少有效基准，未切换",
-      unavailable: "观测不完整，未切换", different: "国家或城市不同，未切换",
-      "unknown-city": "未通过同城验证，无法自动切换", "no-candidate": "没有符合条件的备选节点", matched: "候选比对通过，等待整链验证",
+    const results = {ready: "已记录双栈出口基准", "ready-ipv4": "已记录出口基准，部分路径仅核实 IPv4",
+      unobserved: "缺少有效基准，未切换", unavailable: "观测不完整，未切换", different: "国家或地区不同，未切换",
+      "unknown-city": "无法核实出口位置，未切换", "no-candidate": "没有符合条件的备选节点", matched: "候选比对通过，等待整链验证",
       responsive: "当前节点仍有响应，未切换"};
     text("chain-recovery", [tr("自动切换"), recovery.role && tr(chainRoleLabels[recovery.role]),
-      tr(results[recovery.result])].filter(Boolean).join(" · "));
+      tr(results[recovery.result]), recovery.at && tr("上次检查 {time}", {time: observationTime(recovery.at)}),
+      recovery.next_retry && tr("下次重试 {time}", {time: observationTime(recovery.next_retry)})].filter(Boolean).join(" · "));
   }
   if (path) {
     element("recover-cached").disabled = true;
@@ -1642,8 +1694,9 @@ function rulesRecovery(status = state.status) {
 }
 
 function rulesDegraded(status) {
-  return status?.mode === "proxy" && rulesMode(status) && status.last_proxy_health?.ok === false
-    && status.last_proxy_health.failure_stages?.includes("mixed-request");
+  const health = status?.last_proxy_health;
+  return status?.mode === "proxy" && rulesMode(status) && health?.ok === false
+    && (health.failure_stages?.includes("mixed-request") || health.managed_dns_ok === false);
 }
 
 async function updateRuleEgress() {
@@ -1753,20 +1806,21 @@ function renderStatus() {
   const fixed = state.egress.find((item) => item.id === status.egress_requested);
   const activeFixed = activeRoute === "proxy-only";
   const rule = state.ruleEgress;
-  const ruleDelay = rulesRecovery(status) ? state.delays.get(rule?.node)?.delay : rule?.delay;
-  const fixedDelay = state.exitDelays.has(fixed?.id) ? state.exitDelays.get(fixed.id).delay
-    : (!fixed?.name || fixed.name === rule?.node ? rule?.delay : null);
+  const ruleSession = rulesRecovery(status) && state.delays.get(rule?.node);
+  const fixedSession = state.exitDelays.get(fixed?.id);
+  const ruleDelay = !rulesRecovery(status) && rule?.delay;
+  const fixedDelay = !fixed?.name || fixed.name === rule?.node ? rule?.delay : null;
   text("egress-head", mode === "direct" ? tr("出站方式") : status.chain ? tr("链式代理")
     : activeFixed ? tr("固定出口") : activeRoute === "rules" ? tr("规则默认出口") : tr("当前出口"));
   text("current-egress", mode === "direct" ? tr("系统直连")
     : activeFixed ? (fixed?.name || rule?.node || tr("已审核节点"))
     : activeRoute === "rules" ? (rule?.node || tr("规则分流")) : "—");
   text("current-egress-meta", mode === "direct" ? tr("不经过代理核心")
-    : activeFixed ? [fixed?.protocol || rule?.type, fixedDelay ? fixedDelay + " ms"
-        : tr(state.exitDelays.has(fixed?.id) ? "未响应" : "延迟未测"), tr("固定出口")]
+    : activeFixed ? [fixed?.protocol || rule?.type, fixedSession ? pathDelay(fixedSession)
+        : fixedDelay ? fixedDelay + " ms" : tr("延迟未测"), tr("固定出口")]
         .filter(Boolean).join(" · ")
     : activeRoute === "rules" ? (rule?.node
-        ? [rule.group || tr("规则组"), ruleDelay ? ruleDelay + " ms" : tr("延迟未测"), rule.type]
+        ? [rule.group || tr("规则组"), ruleSession ? pathDelay(ruleSession) : ruleDelay ? ruleDelay + " ms" : tr("延迟未测"), rule.type]
             .filter(Boolean).join(" · ")
         : tr("未读取到规则默认出口")) : "—");
   const routeLabel = mode => status.chain && ["rules", "proxy-only"].includes(mode)
@@ -1783,12 +1837,14 @@ function renderStatus() {
   text("metric-lease", status.authorization_lease?.active ? status.authorization_lease.remaining + " s"
        : mode === "proxy" || mode === "blocked" ? tr("未授权") : "—");
   text("overview-dns", term(status.dns_mode));
-  text("overview-transport", status.last_proxy_health ? resultText(status.last_proxy_health.data_plane_ok) : "—");
+  const probe = mode !== "direct" && status.last_proxy_health;
+  text("overview-transport", probe ? resultText(probe.data_plane_ok) : "—");
+  text("overview-managed-dns", probe ? resultText(probe.managed_dns_ok) : "—");
   text("overview-source-requested", state.sources?.selected || "—");
   text("overview-source-active", state.sources?.active_source || "—");
   const refreshResult = status.profile_refresh?.result || state.sources?.verification;
   const rolledBack = refreshResult === "rolled-back" || refreshResult === "rolled_back";
-  text("overview-source-result", term(refreshResult));
+  text("overview-source-result", term(status.profile_refresh?.reason || refreshResult));
   hidden("source-rollback", !(rolledBack && state.sources?.selected
     && state.sources?.active_source && state.sources.selected !== state.sources.active_source));
   hidden("recovery", mode !== "blocked" || Boolean(status.chain));
@@ -1827,6 +1883,11 @@ function renderSources() {
   const fetch = state.status?.source_fetch;
   const info = fetch ? [fetch.result, fetch.phase, fetch.application].filter(Boolean).map(term) : [];
   if (fetch?.http_status) info.push("HTTP " + fetch.http_status);
+  const refresh = state.status?.profile_refresh;
+  for (const record of [fetch, refresh]) {
+    if (record?.reason === "authorization-required") info.push(term(record.reason));
+    for (const [role, issue] of Object.entries(record?.selection_issues || {})) info.push(role + " " + term(issue));
+  }
   const chained = Boolean(state.status?.chain);
   if (chained) info.push(tr("双跳期间暂停订阅切换、刷新和缓存恢复。"));
   else if (blocked) info.push(tr("保护模式下，切换只会选择订阅。请使用可用缓存或授权重新下载，验证后才会启用。"));
@@ -1868,11 +1929,11 @@ function exitChecks(extra, group, sample) {
   if (Number.isInteger(sample.alternatives_ok)) {
     extra.push(tr("{group} 有 {count} 个备选通过独立 HTTPS 检查。", {group, count: sample.alternatives_ok}));
   }
-  const reason = {different: "{group} 出口城市不同，保留原选择。",
+  const reason = {different: "{group} 出口国家或地区不同，保留原选择。",
     "ready-ipv4": "{group} 仅核实了 IPv4 出口城市，IPv6 未建立会话。",
     "ipv4-unavailable": "{group} 无法核实 IPv4 出口，保留原选择。",
     "ipv6-unavailable": "{group} 无法核实 IPv6 出口，保留原选择。",
-    "unknown-city": "{group} 无法确定唯一的出口城市，保留原选择。",
+    "unknown-city": "{group} 无法核实出口位置，保留原选择。",
     unobserved: "{group} 缺少有效的出口基准，保留原选择。",
     unavailable: "{group} 无法核实双栈出口，保留原选择。"}[sample.exit_check];
   if (reason) extra.push(tr(reason, {group}));
@@ -1893,8 +1954,8 @@ function renderNodeChecks(status) {
     const names = paths.map(([, name]) => name).filter(Boolean);
     if (new Set(names).size < names.length) extra.push(tr("多个路径使用同一节点。"));
     for (const [role, name] of paths) {
-      const delay = state.delays.get(name)?.delay;
-      extra.push(role + " " + (name || "—") + (delay ? " " + delay + " ms" : state.delays.has(name) ? " ×" : ""));
+      const session = recovery && state.delays.get(name);
+      extra.push(role + " " + (name || "—") + (session ? " · " + pathDelay(session) : ""));
     }
     extra.push(tr("严格入口 HTTP") + " " + resultText(health.data_plane_ok),
       tr("受管 DNS") + " " + resultText(health.managed_dns_ok),
@@ -1903,13 +1964,24 @@ function renderNodeChecks(status) {
     if (["node-auth", "session-unavailable"].includes(health.dns_leaf_session)) {
       extra.push(tr("DNS 节点会话失败，缓存仍可能回答查询。"));
     }
-    if (health.managed_dns_ok === false) extra.push(tr("受管 DNS 查询失败，系统会检查 lf-dns 和备选节点。"));
-    else if (health.failure_stages?.includes("mixed-request")) {
+    if (health.managed_dns_ok === false && !health.dns_recovery) {
+      extra.push(tr("受管 DNS 查询失败，系统会检查 lf-dns 和备选节点。"));
+    }
+    if (health.data_plane_ok === false && health.failure_stages?.includes("mixed-request")) {
       extra.push(tr("严格入口未响应，系统会复测 lf-remote。"));
     }
   }
+  if ((recovery || status.mode === "proxy") && health.dns_recovery) {
+    const outcome = {"no-session": "本轮没有备选节点建立 DoH 会话。", incomplete: "DoH 会话抽查尚未完成。",
+      "cold-validator": "DoH 会话已建立，正在等待本地验证器解析。", validated: "本地验证器已确认解析结果。",
+      unchanged: "保留原 DNS 节点。", budget: "本轮 DNS 恢复时间不足。", "rolled-back": "已恢复原 DNS 节点。"};
+    if (Object.hasOwn(outcome, health.dns_recovery)) extra.push(tr(outcome[health.dns_recovery]));
+    if (health.dns_candidates_ok > 0) {
+      extra.push(tr("本轮有 {count} 个 DNS 备选节点建立了 DoH 会话。", {count: health.dns_candidates_ok}));
+    }
+  }
   if ((recovery || status.mode === "proxy") && health.dns_survey_total) {
-    extra.push(tr("近 30 分钟 DNS 候选已测 {tested}/{total}，可用 {ok}", {
+    extra.push(tr("近期 DNS 候选已测 {tested}/{total}，可用 {ok}", {
       tested: health.dns_survey_tested, total: health.dns_survey_total, ok: health.dns_survey_ok}));
   }
   if (health.dns_switched_at) {
@@ -1918,14 +1990,14 @@ function renderNodeChecks(status) {
   }
   if (recovery || status.mode === "proxy") exitChecks(extra, "lf-remote", health);
   if (health.remote_recovered_at) {
-    extra.push(tr("{time} 已自动切换 lf-remote，出口城市一致。", {
+    extra.push(tr("{time} 已自动切换 lf-remote，出口国家或地区一致。", {
       time: new Date(health.remote_recovered_at * 1000).toLocaleTimeString()}));
   }
   const sample = status.application_health;
   const visible = status.mode === "proxy" && status.routing_applied === "rules" && sample?.checks;
   if (visible) exitChecks(extra, "MATCH", sample);
   if (visible && sample.recovered_at) {
-    extra.push(tr("{time} 已自动切换默认应用节点，出口城市一致。", {
+    extra.push(tr("{time} 已自动切换默认应用节点，出口国家或地区一致。", {
       time: new Date(sample.recovered_at * 1000).toLocaleTimeString()}));
   }
   hidden("node-checks", !visible && !extra.length);
@@ -2018,8 +2090,8 @@ function renderPathRow(key) {
   const current = state.pathJob?.busy.get(key);
   row.item.classList.toggle("testing", Boolean(current));
   row.delay.textContent = current === "delay" ? tr("测试中…")
-    : sample?.issue ? tr(sample.issue) : sample?.delay === undefined ? tr("延迟未测") : pathDelay(sample);
-  row.web.hidden = !webAvailable() || sample?.delay === undefined || Boolean(current);
+    : sample?.issue ? tr(sample.issue) : sample?.delay === undefined && !sample?.web ? tr("延迟未测") : pathDelay(sample);
+  row.web.hidden = !webAvailable() || Boolean(current);
   renderRates(row.values, sample);
 }
 
@@ -2050,7 +2122,8 @@ function renderChainNodes() {
   text("nodes-description", isEntry(role) ? tr("入口单跳测试。正在使用或已选作出口的节点不参与入口测试。")
     : entry ? tr("经 {entry} 测试双跳。测试后可选作出口，应用前不会切换路由。", {entry: chainName(entry)})
       : tr("先选一个入口，再经该入口测试各出口。"));
-  if (webAvailable()) element("nodes-description").append(" " + tr("DNS 会话失败时可用网页复测对照。结果仅代表当前路径和测试目标。"));
+  element("nodes-description").append(" " + tr(sessionHelp));
+  if (webAvailable()) element("nodes-description").append(" " + tr("点「网页复测」可单独测试同一路径的网页延迟。"));
   text("cancel-speed", tr("停止测试"));
   renderSpeedProgress();
   const list = element("node-list");
@@ -2126,10 +2199,8 @@ function renderNodes() {
     ? (source ? tr("订阅 {source} · ", {source}) : "") + tr("仅显示该订阅中已审核、可用于固定出口的节点。如需使用其他订阅，请到“订阅”页切换。")
       + tr("可先测速，再选择要应用的出口。")
     : tr("在规则组内切换节点、测速或测延迟。"));
-  if (recovery) {
-    element("nodes-description").append(" " + tr("受管 DNS · HTTPS 会话。每个目标 1.5 秒，失败后重试备用目标。"));
-  } else if (fixed) {
-    element("nodes-description").append(" " + tr("受管 DNS · HTTPS 会话。单测每个目标 4 秒，批测每个目标 1.8 秒。主目标失败时沿原路径再试备用目标。"));
+  if (recovery || fixed) {
+    element("nodes-description").append(" " + tr(sessionHelp));
   } else if (state.status?.delay_target) {
     element("nodes-description").append(" " + tr("网页目标 {host}，单测 4.5 秒，批测 2.2 秒。", {host: state.status.delay_target}));
   }
@@ -2168,7 +2239,7 @@ function renderNodes() {
     label.parentElement.append(values);
     state.speedRows.set(key, values);
     renderRates(values, state.speeds.get(key));
-    const session = fixed && state.exitDelays.get(node.id);
+    const session = fixed ? state.exitDelays.get(node.id) : recovery && state.delays.get(name);
     const delay = fixed
       ? (node.id === activeExit && state.ruleEgress?.node === name ? state.ruleEgress.delay : null)
       : (state.delays.has(name) || recovery ? state.delays.get(name)?.delay : node.delay);
@@ -2606,9 +2677,9 @@ async function runTests({keys, kind, single, path, generation, binding, current,
             if (single) notice(errorText(result.error), "error");
           } else if (latency) {
             if (direction === "web-delay") {
-              samples.set(id, {...samples.get(id), web: result});
+              samples.set(id, {...samples.get(id), issue: undefined, web: result});
             } else if (path) samples.set(id, {...samples.get(id), issue: undefined, delay: result.delay,
-              reason: result.reason, primary: result.primary, fallback: result.fallback, web: undefined});
+              reason: result.reason, primary: result.primary, fallback: result.fallback});
             else state.exitDelays.set(id, result);
             if (result.delay) done++;
           } else {
@@ -2643,9 +2714,11 @@ async function runTests({keys, kind, single, path, generation, binding, current,
   try {
     await Promise.all(tasks);
     if (!active()) return;
-    if (path || kind === "delay") {
+    if (kind === "delay") {
+      if (!single) sessionNotice(done, count);
+    } else if (path) {
       if (!single) notice("测试完成，{done}/{count} 个节点成功。", done ? "" : "error",
-        {done: kind === "delay" ? done : keys.filter(key => directions.every(d => samples.get(key)?.[d]?.status === "ok")).length, count});
+        {done: keys.filter(key => directions.every(d => samples.get(key)?.[d]?.status === "ok")).length, count});
     } else {
       const sample = single && samples.get(keys[0]);
       if (sample && (done < 2 || sample.download.reason || sample.upload.reason)) {
@@ -2715,7 +2788,10 @@ async function measure(name = null, paths = false) {
       const value = await request("/api/action", {action: "nodes.delay-group", group: batch, recovery});
       if (state.delayJob !== job) return;
       for (const leaf of names) {
-        if (selected.name || remote.has(leaf)) results.push([leaf, value.delays[leaf] ?? null]);
+        if (selected.name || remote.has(leaf)) {
+          const sample = recovery && value.sessions && Object.hasOwn(value.sessions, leaf) && value.sessions[leaf];
+          results.push([leaf, sample || {delay: value.delays[leaf] ?? null}]);
+        }
       }
     }
     const singles = batch ? (selected.name ? [] : names.filter(leaf => !remote.has(leaf))) : names;
@@ -2724,14 +2800,18 @@ async function measure(name = null, paths = false) {
       while (state.delayJob === job && next < singles.length) {
         const leaf = singles[next++];
         const value = await request("/api/action", {action: "nodes.delay", name: leaf, recovery});
-        results.push([leaf, value.delay]);
+        results.push([leaf, value]);
       }
     }));
     if (state.delayJob !== job) return;
-    for (const [key, delay] of results) state.delays.set(key, {delay, at: performance.now()});
-    const count = results.filter(([, delay]) => delay).length;
-    if (state.noticeVersion === version) notice(name ? tr(count ? "已更新节点延迟。" : "该节点未返回有效延迟。")
-      : tr("「{group}」延迟测试完成，{count}/{total} 个节点返回延迟。", {group, count, total: results.length}), count ? "" : "error");
+    for (const [key, sample] of results) state.delays.set(key, {...sample, at: performance.now()});
+    const count = results.filter(([, sample]) => sample.delay).length;
+    if (state.noticeVersion === version) {
+      if (recovery && name) notice(pathDelay(results[0][1]), count ? "" : "error");
+      else if (recovery) sessionNotice(count, results.length, results.filter(([, sample]) => sample.reason === "budget").length);
+      else notice(name ? tr(count ? "已更新节点延迟。" : "该节点未返回有效延迟。")
+        : tr("「{group}」延迟测试完成，{count}/{total} 个节点返回延迟。", {group, count, total: results.length}), count ? "" : "error");
+    }
   } catch (error) {
     if (state.delayJob === job && state.noticeVersion === version) notice(error.message, "error");
   } finally {

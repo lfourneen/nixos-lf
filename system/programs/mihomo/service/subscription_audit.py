@@ -200,7 +200,7 @@ def rename_projection(before, after, catalog=None):
     return renames, {**other, 'proxies': leaves, 'proxy-groups': projected}
 
 
-def retains_exits(before, after, catalog=None):
+def retains_exits(before, after, catalog=None, *, issues=None):
     """Keep each manual choice and its logical peer across automatic reloads.
 
     Without a running catalog a saved selector could name any former member.
@@ -215,35 +215,51 @@ def retains_exits(before, after, catalog=None):
             raise ValueError('unknown catch-all')
         return name.strip()
 
-    match = catchall(before)
-    if match != catchall(after):
-        return False
-
     def retained(name, seen):
         if name in old:
-            return name in new and node_policy(old[name])[0] == node_policy(new[name])[0]
+            if name not in new:
+                return 'choice-missing'
+            if node_policy(old[name])[0] != node_policy(new[name])[0]:
+                return 'peer-changed'
+            return None
         if name in seen or name not in groups or name not in updated:
-            return False
+            return 'group-unconfirmed'
         a, b = groups[name], updated[name]
         if a['type'] != 'select' or b['type'] != 'select':
             # An explicitly chosen automatic group owns its own switching.
             # Do not allow a refresh to replace it or change its membership.
-            return (a == b and a['type'] in ('url-test', 'fallback')
-                    and all(retained(item, seen | {name}) for item in a['proxies']))
-        choices, candidates = a['proxies'], b['proxies']
-        if not choices or not candidates:
-            return False
-        selected = choices
-        if catalog is not None:
-            live = catalog[name]
-            if live['type'] != 'Selector' or live['all'] != choices or live['now'] not in choices:
-                return False
-            selected = [live['now']]
-        elif choices[0] != candidates[0] or set(choices) != set(candidates):
-            return False
-        return all(item in candidates and retained(item, seen | {name}) for item in selected)
+            if a != b or a['type'] not in ('url-test', 'fallback'):
+                return 'group-changed'
+            selected = a['proxies']
+        else:
+            choices, candidates = a['proxies'], b['proxies']
+            if not choices or not candidates:
+                return 'group-unconfirmed'
+            selected = choices
+            if catalog is not None:
+                live = catalog.get(name) or {}
+                if live.get('type') != 'Selector' or live.get('all') != choices or live.get('now') not in choices:
+                    return 'selection-unconfirmed'
+                if live['now'] not in candidates:
+                    return 'choice-missing'
+                selected = [live['now']]
+            elif set(choices) != set(candidates):
+                return 'members-changed'
+            elif choices[0] != candidates[0]:
+                return 'default-changed'
+        for item in selected:
+            issue = retained(item, seen | {name})
+            if issue:
+                return issue
+        return None
 
-    return all(retained(name, set()) for name in ('lf-remote', match))
+    # Report both affected roles without exposing any subscription group or leaf.
+    match = catchall(before)
+    results = {'lf-remote': retained('lf-remote', set()),
+               'MATCH': retained(match, set()) if match == catchall(after) else 'group-changed'}
+    if issues is not None:
+        issues.update({role: code for role, code in results.items() if code})
+    return not any(results.values())
 
 
 def only_node_names(baseline, candidate, before, after, catalog):
@@ -498,7 +514,10 @@ def main():
         if (args.compare_names or args.retain_defaults) and baseline is not None:
             try:
                 catalog = json.load(sys.stdin)['proxies'] if args.compare_names else None
-                result['exits_preserved'] = retains_exits(baseline, candidate, catalog)
+                issues = {}
+                result['exits_preserved'] = retains_exits(baseline, candidate, catalog, issues=issues)
+                if issues:
+                    result['selection_issues'] = issues
                 if args.compare_names and result['verdict'] in ('pass', 'warn'):
                     result['names_only'] = only_node_names(args.baseline, args.candidate, baseline, candidate, catalog)
             except (OSError, ValueError, IndexError, KeyError, TypeError, AttributeError, yaml.YAMLError, RecursionError):

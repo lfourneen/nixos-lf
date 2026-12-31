@@ -29,6 +29,10 @@ def answer(packet, tcp=False, transport='dot'):
     request = dns.message.from_wire(packet)
     response = dns.message.make_response(request)
     response.flags |= dns.flags.AA
+    if (transport == 'doh' and request.question and request.question[0].name.to_text() == 'node.fixture.example.'
+            and Path('/run/netsec-validator-unavailable').exists()):
+        # The endpoint still accepts TLS and HEAD. Real lookups get no address.
+        return response.to_wire()
     if request.question and request.question[0].name.to_text().endswith('.dns-path.fixture.example.'):
         question = request.question[0]
         if question.rdtype == dns.rdatatype.A:

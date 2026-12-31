@@ -168,7 +168,7 @@ def inherited_source_lock(root):
 
 
 @contextmanager
-def transition_locks(settings):
+def transition_locks(settings, *, blocking=True):
     """The operator lock is held by proxy-control; acquire source, auth, policy."""
     source = read(settings['source_settings'])
     with ExitStack() as stack:
@@ -178,7 +178,7 @@ def transition_locks(settings):
             paths.insert(0, Path(source['root']) / 'source.lock')
         for path in paths:
             stream = stack.enter_context(path.open('a'))
-            fcntl.flock(stream, fcntl.LOCK_EX)
+            fcntl.flock(stream, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield source
 
 

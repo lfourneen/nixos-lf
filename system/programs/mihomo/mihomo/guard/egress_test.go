@@ -105,6 +105,34 @@ func TestLFManagedHopRequiresOneCountry(t *testing.T) {
 	}
 }
 
+func TestLFManagedHopIPv4NeedsTwoFailedIPv6Sessions(t *testing.T) {
+	const missing = "no-ipv6-session"
+	p := &policy{}
+	v4 := p.observeFamily(true, func() ([]byte, string) {
+		return []byte("ip=8.8.8.8\nloc=US\n"), ""
+	})
+	for _, tc := range []struct{ first, second string }{
+		{missing, missing}, {"", missing}, {missing, ""}, {missing, "timeout"},
+		{missing, "tls-certificate"}, {"http-status", missing}, {"timeout", "timeout"},
+	} {
+		failures := []string{tc.first, tc.second}
+		v6 := p.observeFamily(false, func() ([]byte, string) {
+			failure := failures[0]
+			failures = failures[1:]
+			return []byte("ip=2001:4860:4860::8888\nloc=US\n"), failure
+		})
+		report := combineHop(v4, v6)
+		if tc.first == missing && tc.second == missing {
+			if len(failures) != 0 || len(report.Sample) != 3 || report.Sample[1] != "" ||
+				report.IPv6 != missing || report.Sample[2] != "US" {
+				t.Fatal("missing IPv4 reference")
+			}
+		} else if report.Sample != nil || report.IPv6 == missing {
+			t.Error("accepted ambiguous IPv6 evidence", tc)
+		}
+	}
+}
+
 func TestLFManagedExitObservationsRequireOneCompletePublicAddressPerFamily(t *testing.T) {
 	v4 := traceAddress([]byte("fl=dummy\nip=8.8.8.8\nhttp=http/1.1\n"), true)
 	v6 := traceAddress([]byte("ip=2001:4860:4860::8888\n"), false)
@@ -158,11 +186,17 @@ func TestLFManagedRulesCityProof(t *testing.T) {
 	if !commonCity(v4, v6).Complete() || commonCity(v4, v6) != metro.location("JP") {
 		t.Fatal("same-city address rotation prevented recovery")
 	}
-	if commonCity(v4, other.location("JP")).Status() != "unknown-city" ||
+	split := commonCity(v4, other.location("JP"))
+	foreign := place("US", "California", "Oakland").location("US")
+	if split.Status() != "ready" || !split.SameCity(split) || split.SameCity(v4) ||
+		split.Compare(v4) != "matched" || split.Compare(foreign) != "different" {
+		t.Fatal("same-country families must retain their distinct cities")
+	}
+	if commonCity(v4, foreign).Status() != "unknown-city" ||
 		commonCity(v4, observe(false, metro, "8.8.8.8")).Status() != "ipv6-unavailable" ||
 		observe(true, other, "8.8.8.8", "8.8.4.4").Complete() ||
 		observe(true, metro, "10.0.0.1").Complete() {
-		t.Fatal("accepted a partial, private, or cross-city observation")
+		t.Fatal("accepted an incomplete, private, unstable or cross-country observation")
 	}
 	if data, _ := json.Marshal(v4); string(data) != "{}" {
 		t.Fatal("exported location")
@@ -172,7 +206,8 @@ func TestLFManagedRulesCityProof(t *testing.T) {
 	dual := commonCity(v4, v6)
 	if single.Status() != "ready-ipv4" || single.Compare(single) != "matched" ||
 		single.Compare(dual) != "matched" || dual.Compare(single) != "ipv6-unavailable" ||
-		single.Compare(other.location("JP")) != "different" {
+		single.Compare(other.location("JP")) != "matched" || single.Compare(foreign) != "different" ||
+		!single.SameCity(split) || split.Compare(single) != "ipv6-unavailable" {
 		t.Fatal("invalid IPv4 city comparison or downgrade of an existing IPv6 proof")
 	}
 	for _, attempts := range [][]string{

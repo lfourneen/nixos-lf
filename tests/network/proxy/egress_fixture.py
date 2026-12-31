@@ -27,6 +27,8 @@ if Path('/etc/netsec-managed.json').exists() and json.loads(Path('/etc/netsec-ma
     EXITS[4] = ('9.9.9.14', '2606:4700:1111::14')
     EXITS[5], EXITS[6] = EXITS[2], EXITS[3]
 TARGETS = ('203.0.113.10', '2001:db8:ffff::10')
+TRACE_TARGETS = ('1.0.0.1', '2606:4700:4700::1001')
+BACKUP_TRACE = ('9.9.9.15', '2606:4700:1111::15')
 DELAY_PEERS = Path('/run/fixture-exit-delay-peers')
 SPEED_PEERS = Path('/run/fixture-exit-speed-peers')
 
@@ -163,12 +165,19 @@ def node(number, association_override=None):
             if number == 6 and target_port == 18081:
                 # This candidate can reach trace but cannot carry the system exit.
                 return
-            if 3 in EXITS and number == 2 and host == '203.0.113.53' and target_port == 443 and Path('/run/chain-fallback').exists():
-                return
+            if 3 in EXITS and number == 2 and host == '203.0.113.53' and target_port in (443, 444):
+                if Path('/run/chain-no-doh').exists():
+                    time.sleep(6)
+                    return
+                if target_port == 443 and Path('/run/chain-fallback').exists():
+                    return
             family = socket.AF_INET if kind == 1 else socket.AF_INET6
             remote = socket.socket(family, socket.SOCK_STREAM)
             remote.settimeout(5)
-            remote.bind((EXITS[number][0 if kind == 1 else 1], 0))
+            # The spare shares the application address of node 2. Give the
+            # observer a separate path so its country can fail independently.
+            source = BACKUP_TRACE if number == 5 and host in TRACE_TARGETS else EXITS[number]
+            remote.bind((source[0 if kind == 1 else 1], 0))
             # The backup fixture reaches the same local authenticated service.
             backup = 3 in EXITS and host == '203.0.113.53' and target_port == 444
             remote.connect((host, 443 if backup else target_port))
@@ -231,13 +240,14 @@ def origin():
             if self.path == '/cdn-cgi/trace' and 3 in EXITS:
                 assert self.headers['Host'] == 'one.one.one.one'
                 peer = self.client_address[0]
-                mismatch = peer in EXITS[4] and Path('/run/chain-wrong-country').exists()
+                mismatch = (peer in EXITS[4] and Path('/run/chain-wrong-country').exists()
+                            or peer in BACKUP_TRACE and Path('/run/chain-wrong-spare').exists())
                 country = 'DE' if mismatch else 'JP'
                 if peer == EXITS[3][1] and Path('/run/chain-incomplete').exists():
                     country = 'XX'
                 # Return addresses in the pinned DB-IP Tokyo and Osaka ranges.
                 # No traffic leaves the outside fixture namespace.
-                number = next(index for index, pair in EXITS.items() if peer in pair)
+                number = 2 if peer in BACKUP_TRACE else next(index for index, pair in EXITS.items() if peer in pair)
                 prefixes = ('13.208.0.', '2406:da16::') if number == 2 else ('13.112.0.', '2406:da14::')
                 address = prefixes[int(':' in peer)] + str(10 + number)
                 if peer == EXITS[4][1] and Path('/run/chain-split-city').exists():
@@ -696,7 +706,7 @@ def check_chain():
         run('ip', '-n', 'outside', 'addr', 'add', address + '/32', 'dev', 'lo')
     run('ip', '-n', 'outside', '-6', 'addr', 'add', TARGETS[1] + '/128', 'dev', 'lo', 'nodad')
     run('systemctl', 'stop', 'control-node.service')
-    for v4, v6 in {*EXITS.values(), ('1.0.0.1', '2606:4700:4700::1001')}:
+    for v4, v6 in {*EXITS.values(), TRACE_TARGETS, BACKUP_TRACE}:
         run('ip', '-n', 'outside', 'addr', 'add', v4 + '/32', 'dev', 'lo')
         run('ip', '-n', 'outside', '-6', 'addr', 'add', v6 + '/128', 'dev', 'lo', 'nodad')
     for number in EXITS:
@@ -708,7 +718,8 @@ def check_chain():
     cli = ['setpriv', '--reuid=1000', '--regid=users', '--clear-groups', 'mihomo-routing']
     def catalog():
         return json.loads(run(*cli, '--chain', 'list').stdout)
-    def preview(first, last=None, *, expected=None, reject=None, attempts=1, more=None, fixed=False, web=False):
+    def preview(first, last=None, *, expected=None, reject=None, attempts=1, more=None, fixed=False, web=False,
+                no_doh=False):
         # Use the root-only worker socket. The web session and generation
         # ticket are checked separately in the desktop tests.
         tools = json.loads(Path('/etc/netsec-egress.json').read_text())
@@ -740,6 +751,14 @@ def check_chain():
             assert len(result.get('results', [])) == 1 + len(more), result
             assert all(item.get('delay') and item['reason'] == 'ok' for item in result['results']), result
             print('Parallel path measurement passed', len(result['results']), flush=True)
+            return
+        if no_doh:
+            assert not result.get('delay') and result['attempts'] == 2, result
+            assert result['primary'] == 'timeout' and result['reason'] in ('timeout', 'transport'), result
+            comparison = test('web-delay')
+            assert comparison.get('delay') and comparison['reason'] == 'ok', comparison
+            assert DELAY_PEERS.read_text().splitlines()[-1] == EXITS[expected][0]
+            print('Both DoH sessions failed while the same preview path returned HTTP 204.', flush=True)
             return
         assert result.get('delay') and 0 < result['delay'] <= 4500, (expected, result)
         assert result['attempts'] == attempts and result['reason'] == 'ok', result
@@ -933,6 +952,12 @@ chain peer { type filter hook input priority -10; policy accept;
         assert '2 203.0.113.53 444' in Path('/run/chain-hops').read_text()
     finally:
         fallback.unlink()
+    no_doh = Path('/run/chain-no-doh')
+    no_doh.touch()
+    try:
+        preview(entry, second, expected=2, no_doh=True)
+    finally:
+        no_doh.unlink()
     assert not run('systemctl', '--failed', '--no-legend', 'list-units', 'mihomo-chain-measure@*').stdout.strip()
     assert target() == EXITS[1][0] and status()['routing_epoch'] == baseline
     incomplete = Path('/run/chain-incomplete')
@@ -1072,6 +1097,8 @@ with socket.socket(socket.AF_PACKET, socket.SOCK_RAW) as sock:
     assert '4 1.1.1.1 18082' in fresh and '1 1.1.1.1 18081' in fresh, fresh
     assert '1 1.1.1.1 18082' not in fresh and '4 1.1.1.1 18081' not in fresh, fresh
     preview(dedicated, third, expected=3, web=True)
+    spare = Path('/run/chain-wrong-spare')
+    spare.touch()
     run(*outside, '-f', '-', input="""table inet single_entry_loss {
 chain peer { type filter hook input priority -10; policy accept;
  iifname "peer0" ip daddr 1.1.1.1 tcp dport 18083 reject with tcp reset
@@ -1081,7 +1108,7 @@ chain peer { type filter hook input priority -10; policy accept;
     wait(lambda: status().get('identity_ready') is False)
     assert identity() is None
     assert status()['ready'] and target() == EXITS[2][0]
-    # The only unreserved candidate has the wrong observed city. It
+    # The only unreserved candidate reports a conflicting country. It
     # must be tested through a temporary entry slot and then discarded.
     wait(lambda: watch('different', 'identity_entry'))
     assert status()['chain_checks']['checks'] == dict(
@@ -1160,6 +1187,7 @@ chain peer { type filter hook input priority -10; policy accept;
     target(ok=False)
     change('proxy-only', **pair, entry_backup=[items['BackupEntry']])
     wait(lambda: watch('ready'))
+    Path('/run/chain-split-city').touch()
     wrong = Path('/run/chain-wrong-country')
     wrong.touch()
     run('systemctl', 'stop', 'chain-node-1.service')
@@ -1180,6 +1208,12 @@ chain peer { type filter hook input priority -10; policy accept;
     assert target() == EXITS[2][0]
     assert '4 1.1.1.1 18081' in Path('/run/chain-hops').read_text()
     wait(lambda: watch('ready'))
+    checks = status()['chain_checks']
+    assert checks['checks'] == dict(entry='ok', exit='ok') and checks['city_issues'] == dict(entry='family-mismatch'), checks
+    assert status()['chain_recovery']['result'] == 'ready'
+    # The entry has different IPv4 and IPv6 cities. Recovery must still
+    # compare a new exit through that entry, then reconfirm both roles in C.
+    spare.unlink()
     run('systemctl', 'stop', 'chain-node-2.service')
     target(ok=False)
     wait(lambda: status()['mode'] == 'blocked')
@@ -1192,11 +1226,12 @@ chain peer { type filter hook input priority -10; policy accept;
     os.kill(vmm('mihomo-entry'), signal.SIGSTOP)
     os.kill(vmm('mihomo'), signal.SIGSTOP)
     off()
-    Path('/run/chain-split-city').touch()
+    wrong.touch()
     change('proxy-only', action='on', entry=backup, exit=items['BackupExit'])
     wait(lambda: watch('unknown-city', 'entry'))
-    checks = status()['chain_checks']
-    assert checks['checks'] == dict(entry='ok', exit='ok') and checks['city_issues'] == dict(entry='family-mismatch'), checks
+    recovery = status()['chain_recovery']
+    assert recovery['next_retry'] - recovery['at'] == 30, recovery
+    assert status()['chain_checks']['city_issues'] == dict(entry='country-mismatch')
     assert status()['ready'] and target() == EXITS[2][0]
     # No safe automatic promotion is possible without a city baseline.
     # A stalled pair must still be recoverable in place, entirely in C.
@@ -1210,6 +1245,19 @@ chain peer { type filter hook input priority -10; policy accept;
          and vmm('mihomo') != original)
     assert status()['mode'] == 'blocked' and status()['chain']['entry'] == backup
     target(ok=False)
+    # Wait for the new guest's failure streak to reach the same threshold.
+    # The previous restart must continue to enforce the cooldown.
+    retry = Path('/run/proxy-mode/last-guest-retry.json')
+    started = json.loads(retry.read_text())['at']
+    def still_blocked():
+        health = Path('/run/proxy-mode/health.json')
+        result = json.loads(health.read_text()) if health.exists() else {}
+        return (result.get('monotonic_seconds', 0) > started and result.get('failure_streak', 0) >= 5
+                and result.get('failure_stage') in ('leaf-unavailable', 'validator-dns'))
+    wait(still_blocked, 155)
+    assert json.loads(retry.read_text())['at'] == started and status()['mode'] == 'blocked'
+    target(ok=False)
+    wrong.unlink()
     run('systemd-run', '--unit=chain-node-4-recovered', 'ip', 'netns', 'exec', 'outside',
         sys.executable, __file__, 'node', 4)
     wait(lambda: status()['ready'])

@@ -1,6 +1,7 @@
 """Immutable selection, failure boundaries, status binding and real DNS isolation."""
 from contextlib import ExitStack, nullcontext
 import copy
+import fcntl
 import importlib.util
 import json
 import os
@@ -271,7 +272,7 @@ class ChainTests(unittest.TestCase):
         self.nodes[3]['lf-node-alternates'] = self.nodes[0]['lf-node-alternates']
         self.assertFalse(list(watch.candidates(routing, catalog, selected, 'exit', set())))
 
-    def test_city_requires_both_families_and_country_and_never_uses_a_label(self):
+    def test_verified_country_allows_city_variation_and_never_uses_a_label(self):
         def record(country, region, city):
             return dict(country={'iso_code': country}, subdivisions=[{'names': {'en': region}}],
                         city={'names': {'en': city}})
@@ -289,13 +290,22 @@ class ChainTests(unittest.TestCase):
         places = {ip: self.tokyo for ip in (*sample[:2], *changed[:2])}
         self.assertEqual(watch.city_check(sample, places), (self.tokyo, 'initial'))
         self.assertEqual(watch.city_check(changed, places, self.tokyo), (self.tokyo, 'match'))
-        self.assertEqual(watch.city_check(changed, places, self.osaka), (self.tokyo, 'different'))
+        foreign = dict(country='US', region='Oregon', city='Portland')
+        self.assertEqual(watch.city_check(changed, places, self.osaka), (self.tokyo, 'country-match'))
+        self.assertEqual(watch.city_check(changed, places, foreign), (self.tokyo, 'different'))
         self.assertEqual(watch.city_check((*sample[:2], 'US'), places), (None, 'country-mismatch'))
-        for different, reason in ((self.osaka, 'family-mismatch'), (None, 'missing-v6')):
+        self.assertEqual(watch.city_check(sample, places | {sample[1]: self.osaka}), (self.tokyo, 'family-mismatch'))
+        self.assertEqual(watch.city_check((sample[0], '', 'JP'), places), (self.tokyo, 'initial'))
+        for different, reason in ((foreign, 'country-mismatch'), (None, 'missing-v6')):
             self.assertEqual(watch.city_check(sample, places | {sample[1]: different}), (None, reason))
         self.assertEqual(watch.city_check(sample, {}), (None, 'missing-both'))
         selected = self.plan()['chain']
-        for location in (self.osaka, None):
+        self.public['nodes'][2]['location'] = self.osaka
+        self.places[self.nodes[2]['server']] = self.osaka
+        catalog = self.public, dict(zip(self.ids, self.nodes))
+        self.assertEqual(list(watch.candidates(routing, catalog, selected, 'exit', set())), [self.ids[3], self.ids[2]])
+        self.assertEqual(self.plan(**self.request, exit_backup=[self.ids[2]])['chain']['backups'], {'exit': [self.ids[2]]})
+        for location in (foreign, None):
             self.public['nodes'][2].update(name='Tokyo', location=location)
             pool = watch.candidates(routing, (self.public, dict(zip(self.ids, self.nodes))), selected, 'exit', set())
             self.assertEqual(list(pool), [self.ids[3]])
@@ -340,7 +350,8 @@ class ChainTests(unittest.TestCase):
         with patch.object(routing, 'chain_tool', return_value=chain):
             monitor = watch.Watch(dict(self.settings, authorization_tool='auth'), routing)
         monitor.reset(record, ['entry', 'core'])
-        monitor.remember(dict(entry=self.tokyo, exit=self.osaka))
+        samples = dict.fromkeys(('entry', 'exit'), ('13.112.0.11', '2406:da14::11', 'JP'))
+        monitor.remember(dict(entry=self.tokyo, exit=self.osaka), samples)
         for next_id in (auto, reserve):
             with patch.dict(os.environ, LF_CHAIN_CHECK_FD='32'):
                 plan = self.plan(current=record, action='on', entry=next_id, exit=exit_id)
@@ -348,7 +359,7 @@ class ChainTests(unittest.TestCase):
             self.assertEqual(record['chain']['anchors'], {'entry': entry})
             self.assertEqual(record['chain']['backups'], {'entry': [reserve]})
             monitor.reset(record, ['next', 'next'])
-            monitor.remember(dict(entry=self.osaka, exit=self.tokyo))
+            monitor.remember(dict(entry=self.osaka, exit=self.tokyo), samples)
             self.assertEqual(monitor.cities, dict(entry=self.tokyo, exit=self.osaka))
         self.assertEqual((self.root / 'chain-cities.json').stat().st_mode & 0o777, 0o600)
         manual = self.plan(current=record, action='on', entry=auto, exit=exit_id)['chain']
@@ -358,40 +369,50 @@ class ChainTests(unittest.TestCase):
         chain.cleanup(dict(self.settings, runtime=self.root, chain={'runtime': self.root/'entry'}))
         self.assertEqual(chain.baselines(self.settings, selected), {})
 
-    def test_working_entry_that_cannot_reach_the_exit_yields_to_a_verified_reserve(self):
-        entry, exit_id, reserve, auto = self.ids
-        selected = self.plan(**self.request, entry_backup=[reserve])['chain']
+    def watcher(self, **choices):
+        selected = self.plan(**self.request, **choices)['chain']
         record = dict(self.record, chain=selected, routing_phase='ready', routing_requested='rules')
         settings = dict(self.settings, authorization_tool='auth', source_settings=self.root / 'source')
         settings['source_settings'].write_text(json.dumps({'root': str(self.root)}))
         (self.root / 'intent').write_text('proxy')
-        (self.root / 'status').write_text('blocked')
-        routing.atomic(self.root / 'health.json', dict(ok=False, failure_streak=2, core_stamp='core', routing_epoch=2))
+        (self.root / 'status').write_text('proxy')
+        routing.atomic(self.root / 'health.json', dict(ok=True, core_stamp='core', routing_epoch=2))
         stamp = ['entry', 'core']
         self.enterContext(patch.object(routing, 'chain_tool', return_value=chain))
         self.enterContext(patch.object(routing, 'binding', return_value=record))
         self.enterContext(patch.object(watch, 'current_stamp', return_value=stamp))
         self.enterContext(patch.object(watch, 'trial', side_effect=lambda *_: nullcontext()))
+        self.enterContext(patch.object(routing, 'transition_locks', return_value=nullcontext()))
         self.enterContext(patch('builtins.print'))
-        monitor = watch.Watch(settings, routing)
-        monitor.reset(record, stamp)
+        return watch.Watch(settings, routing)
+
+    def test_split_city_entry_yields_to_a_verified_reserve_without_waiting_for_the_next_baseline(self):
+        entry, exit_id, reserve, auto = self.ids
+        monitor = self.watcher(entry_backup=[reserve])
         def sample(index):
             return (f'13.112.0.{index}', f'2406:da14::{index}', 'JP')
         for index in range(1, 5):
             self.places.update(dict.fromkeys(sample(index)[:2], self.tokyo))
-        monitor.cities = dict(entry=self.tokyo, exit=self.tokyo)
-        monitor.reference = dict(entry=sample(1), exit=sample(2))
-        monitor.until = watch.clock() + 900
+        self.places[sample(1)[1]] = self.osaka
+        self.places.update(dict.fromkeys(sample(3)[:2], self.osaka))
         calls = []
+        online = True
         def measure(_settings, _chain, _policy, outer, inner):
             index = self.nodes.index(outer) + 1
             calls.append((index, bool(inner)))
-            if index == 1:
+            if index == 1 and not online:
                 return watch.Probe(None, 'dial', 'dial')
             if index == 4 and inner:
                 return watch.Probe(None, 'ok', 'ok', 'unavailable')
             return watch.Probe(sample(2 if inner else index), 'ok', 'ok', 'ok' if inner else 'skip')
         self.enterContext(patch.object(watch, 'observe', side_effect=measure))
+        monitor.tick()
+        self.assertEqual(routing.read(self.root/'chain-watch.json')['result'], 'ready')
+        self.assertEqual(routing.read(self.root/'chain-checks.json')['city_issues'], {'entry': 'family-mismatch'})
+        self.assertEqual(monitor.cities, dict(entry=self.tokyo, exit=self.tokyo))
+        online = False
+        (self.root / 'status').write_text('blocked')
+        routing.atomic(self.root / 'health.json', dict(ok=False, failure_streak=2, core_stamp='core', routing_epoch=2))
         self.assertIsNone(monitor.tick())
         self.assertIsNone(monitor.tick())
         self.assertIn((4, True), calls)
@@ -404,6 +425,119 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(proof['chain']['entry'], entry)
         self.assertNotIn(str(sample(3)[0]), json.dumps(request))
         self.assertNotIn(auto, json.dumps(request))
+
+    def test_incomplete_baselines_back_off_and_health_changes_interrupt_the_delay(self):
+        monitor = self.watcher()
+        now = self.enterContext(patch.object(watch, 'clock', return_value=100))
+        sample = ('13.112.0.11', '2406:da14::11', 'JP')
+        self.places[sample[0]] = self.tokyo
+        observe = self.enterContext(patch.object(watch, 'observe', return_value=watch.Probe(sample, 'ok', 'ok')))
+        for number, delay in enumerate((30, 60, 120, 240, 300, 300), 1):
+            monitor.tick()
+            report = routing.read(self.root / 'chain-watch.json')
+            self.assertEqual(report['result'], 'unknown-city' if number == 1 else 'unavailable')
+            self.assertEqual(report['next_retry'] - report['at'], delay)
+            self.assertFalse(monitor.reference)
+            now.return_value += delay - 1
+            monitor.tick()
+            self.assertEqual(observe.call_count, 2 * number)
+            if number < 6:
+                now.return_value += 1
+            observe.return_value = watch.Probe(None, 'timeout', 'timeout')
+        (self.root / 'status').write_text('blocked')
+        proof = dict(ok=False, failure_streak=2, core_stamp='core', routing_epoch=2)
+        routing.atomic(self.root / 'health.json', proof | dict(reason='node'))
+        monitor.tick()
+        monitor.tick()
+        self.assertEqual(routing.read(self.root / 'chain-watch.json')['result'], 'unobserved')
+        self.assertEqual(observe.call_count, 14)
+        routing.atomic(self.root / 'health.json', proof | dict(reason='dns'))
+        monitor.tick()
+        self.assertEqual(observe.call_count, 14)
+        (self.root / 'status').write_text('proxy')
+        routing.atomic(self.root / 'health.json', proof | dict(ok=True))
+        self.places[sample[1]] = self.osaka
+        observe.return_value = watch.Probe(sample, 'ok', 'ok')
+        monitor.tick()
+        report = routing.read(self.root / 'chain-watch.json')
+        self.assertEqual(report['result'], 'ready')
+        self.assertNotIn('next_retry', report)
+        self.assertEqual(monitor.next_sample, now.return_value + 300)
+
+    def test_manual_operation_after_live_observation_preempts_trial(self):
+        monitor = self.watcher()
+        sample = ('13.112.0.11', '2406:da14::11', 'JP')
+        self.places.update(dict.fromkeys(sample[:2], self.tokyo))
+        observe = self.enterContext(patch.object(watch, 'observe', return_value=watch.Probe(sample, 'ok', 'ok')))
+        monitor.tick()
+        observe.return_value = watch.Probe(None, 'timeout', 'timeout')
+        (self.root / 'status').write_text('blocked')
+        routing.atomic(self.root / 'health.json', dict(ok=False, failure_streak=3, core_stamp='core', routing_epoch=2))
+        def operator(_):
+            with (self.root / 'operator.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                (self.root / 'intent').write_text('direct')
+        with patch.object(watch.time, 'sleep', side_effect=operator) as handoff:
+            monitor.tick()
+            self.assertIsNone(monitor.tick())
+            handoff.assert_called_once()
+        watch.trial.assert_not_called()
+        self.assertEqual(observe.call_count, 4)
+
+    def test_helper_timeout_does_not_blame_a_hop_or_repeat_each_tick(self):
+        monitor = self.watcher()
+        with patch.object(watch, 'observe', side_effect=subprocess.TimeoutExpired('helper', 6)) as observe:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                monitor.tick()
+            calls = observe.call_count
+            monitor.tick()
+            self.assertEqual(observe.call_count, calls)
+        report = routing.read(self.root / 'chain-watch.json')
+        self.assertEqual(report['result'], 'unavailable')
+        self.assertIsNone(report['role'])
+        self.assertEqual(report['next_retry'] - report['at'], 30)
+        self.assertFalse((self.root / 'chain-fault.json').exists())
+
+    def test_identity_proof_for_a_previous_guest_is_not_a_healthy_baseline(self):
+        monitor = self.watcher(identity=self.ids[2])
+        record = routing.binding(self.settings)
+        stamp = ['entry', 'core']
+        monitor.reset(record, stamp)
+        proof = dict(boot_id='boot', digest='snapshot', authorization_epoch='1',
+                     core_stamp='core', entry_stamp='entry', routing_epoch=2)
+        with patch.object(watch, 'clock', return_value=100):
+            for change, expected in (({}, True), (dict(core_stamp='old'), False),
+                                     (dict(entry_stamp='old'), False), (dict(until=123), False)):
+                identity = dict(proof, until=115) | change
+                with patch.object(routing, 'read', side_effect=[dict(proof, ok=True), identity]):
+                    self.assertEqual(monitor.health_state(record, stamp), ('proxy', expected))
+
+    def test_ipv4_only_reference_can_gain_but_never_lose_a_confirmed_family(self):
+        monitor = self.watcher()
+        v4, v6 = '13.112.0.11', '2406:da14::11'
+        self.places.update({v4: self.tokyo, v6: self.osaka})
+        single = watch.decode_probe(dict(ipv4='ok', ipv6='no-ipv6-session', dns='ok',
+                                         sample=[v4, '', 'JP']), require_dns=True)
+        observe = self.enterContext(patch.object(watch, 'observe', return_value=single))
+        monitor.tick()
+        self.assertEqual(routing.read(self.root / 'chain-watch.json')['result'], 'ready-ipv4')
+        self.assertEqual(routing.read(self.root / 'chain-checks.json')['checks'],
+                         {'entry': 'ok-ipv4', 'exit': 'ok-ipv4'})
+        self.assertEqual(monitor.ipv4_only, {'entry', 'exit'})
+        monitor.epoch = None
+        observe.return_value = watch.Probe((v4, v6, 'JP'), 'ok', 'ok', 'ok')
+        monitor.tick()
+        self.assertEqual(routing.read(self.root / 'chain-watch.json')['result'], 'ready')
+        self.assertFalse(monitor.ipv4_only)
+        monitor.epoch = None
+        observe.return_value = single
+        monitor.tick()
+        self.assertEqual(routing.read(self.root / 'chain-watch.json')['result'], 'unavailable')
+        self.assertFalse(monitor.reference)
+        self.assertFalse(monitor.ipv4_only)
+        for path in ('chain-cities.json', 'chain-checks.json', 'chain-watch.json'):
+            for address in (v4, v6):
+                self.assertNotIn(address, (self.root / path).read_text())
 
     def test_independent_entry_rechecks_its_own_exit_before_promotion(self):
         self.nodes.append(dict(self.nodes[-1], server='1.1.1.5', name='spare'))
@@ -423,7 +557,7 @@ class ChainTests(unittest.TestCase):
         self.enterContext(patch.object(routing, 'chain_tool', return_value=chain))
         self.enterContext(patch.object(routing, 'binding', return_value=record))
         self.enterContext(patch.object(watch, 'current_stamp', return_value=stamp))
-        self.enterContext(patch.object(routing, 'transition_locks', side_effect=lambda *_: nullcontext()))
+        self.enterContext(patch.object(routing, 'transition_locks', return_value=nullcontext()))
         self.enterContext(patch('builtins.print'))
         monitor = watch.Watch(settings, routing)
         monitor.reset(record, stamp)
@@ -460,12 +594,18 @@ class ChainTests(unittest.TestCase):
         monitor = watch.Watch(settings, routing)
         record = dict(self.record, routing_phase='ready', chain=self.request)
         selected = self.enterContext(patch.object(routing, 'binding', return_value=record))
-        self.enterContext(patch.object(routing, 'transition_locks', side_effect=lambda _: nullcontext()))
+        self.enterContext(patch.object(routing, 'transition_locks', return_value=nullcontext()))
+        self.enterContext(patch.object(watch, 'current_core', return_value='core'))
         restart = self.enterContext(patch.object(subprocess, 'run'))
         self.enterContext(patch('builtins.print'))
         (self.root / 'status').write_text('blocked')
-        proof = dict(ok=False, reason='node', failure_streak=5, routing_epoch=2, monotonic_seconds=watch.clock())
-        for invalid in (dict(reason='dns'), dict(ok=True), dict(failure_streak=4), dict(routing_epoch=1),
+        proof = dict(ok=False, reason='node', failure_stage='leaf-unavailable', core_stamp='core',
+                     failure_streak=5, routing_epoch=2, monotonic_seconds=watch.clock())
+        dns_failure = dict(reason='dns', failure_stage='validator-dns', failure_stages=['mixed-request', 'validator-dns'],
+                           managed_dns_ok=False)
+        for invalid in (dict(reason='dns'), dict(failure_stage='node-auth'), dict(core_stamp='other'),
+                        dict(dns_failure, managed_dns_ok=True), dict(dns_failure, failure_stages=['validator-dns']),
+                        dict(ok=True), dict(failure_streak=4), dict(routing_epoch=1),
                         dict(monotonic_seconds=watch.clock()-60)):
             routing.atomic(self.root / 'health.json', proof | invalid)
             monitor.retry_current(record)
@@ -482,12 +622,21 @@ class ChainTests(unittest.TestCase):
         restart.assert_not_called()
         (self.root / 'status').write_text('blocked')
         monitor.retry_current(record)
+        routing.atomic(self.root / 'health.json', proof | dns_failure)
         monitor.retry_current(record)
         restart.assert_called_once()
         self.assertEqual(restart.call_args.args[0],
                          ['systemctl', '--no-block', 'try-restart', 'mihomo.service', 'mihomo-entry.service'])
         routing.atomic(self.root / 'last-guest-retry.json', dict(at=watch.clock()-601))
         selected.return_value = dict(record, chain=None)
+        monitor.retry_current(selected.return_value)
+        restart.assert_called_once()
+        selected.return_value = record
+        monitor.retry_current(record)
+        self.assertEqual(restart.call_count, 2)
+        routing.atomic(self.root / 'last-guest-retry.json', dict(at=watch.clock()-601))
+        selected.return_value = dict(record, chain=None)
+        routing.atomic(self.root / 'health.json', proof)
         monitor.retry_current(selected.return_value)
         self.assertEqual(restart.call_args.args[0], ['systemctl', '--no-block', 'try-restart', 'mihomo.service'])
 
@@ -501,7 +650,10 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(watch.decode_probe(dict(valid, dns='ok'), require_dns=True).sample, report.sample)
         partial = watch.decode_probe(dict(valid, ipv6='timeout'))
         self.assertIsNone(partial.sample)
-        for bad in (dict(valid, ipv6='private-node'), dict(valid, sample=addresses[:2]), {}):
+        for bad in (dict(valid, ipv6='private-node'), dict(valid, sample=addresses[:2]), {},
+                    dict(valid, sample=['127.0.0.1', *addresses[1:]]),
+                    dict(valid, sample=[addresses[0], '::ffff:8.8.8.8', 'US']),
+                    dict(valid, ipv6='no-ipv6-session'), dict(valid, sample=[addresses[0], '', 'US'])):
             with self.assertRaises(ValueError):
                 watch.decode_probe(bad)
         with patch.object(routing, 'chain_tool', return_value=chain):
@@ -576,6 +728,13 @@ class ChainTests(unittest.TestCase):
                          dict(entry='unreachable', exit='upstream', identity='unreachable', identity_entry='ok'))
         self.assertEqual(watch.path_checks(dict(failed, entry=ok, exit=ok, identity_entry=timeout)),
                          dict(entry='ok', exit='ok', identity='upstream', identity_entry='unreachable'))
+        refused = watch.decode_probe(dict(ipv4='dial', ipv6='no-ipv6-session'))
+        self.assertEqual(watch.path_checks(dict(failed, entry=ok, exit=ok, identity_entry=refused)),
+                         dict(entry='ok', exit='ok', identity='upstream', identity_entry='unreachable'))
+        self.assertEqual(watch.path_checks(dict(entry=refused, exit=timeout)),
+                         dict(entry='unreachable', exit='upstream'))
+        self.assertEqual(watch.path_checks(dict(entry=watch.Probe(None, 'invalid-country', 'no-ipv6-session'))),
+                         dict(entry='incomplete'))
         self.assertEqual(watch.path_checks(dict(failed, entry=ok, identity=ok)),
                          dict(entry='ok', exit='unreachable', identity='ok'))
         self.assertEqual(watch.path_checks(dict(entry=ok, exit=watch.Probe(None, 'timeout', 'ok'),
@@ -769,10 +928,17 @@ class SpeedTests(unittest.TestCase):
                 (dict(delay=42, attempts=2, primary='timeout'), dict(delay=42, attempts=2, reason='ok', primary='timeout')),
                 (dict(attempts=2, reason='timeout', primary='private'), dict(delay=None, attempts=2, reason='timeout')),
                 (dict(attempts=1, reason='tls-certificate'), dict(delay=None, attempts=1, reason='tls-certificate')),
+                (dict(attempts=1, reason='node-auth'), dict(delay=None, attempts=1, reason='node-auth')),
                 (dict(attempts=2, reason='timeout'), dict(delay=None, attempts=2, reason='timeout')),
                 (dict(delay=True, attempts=999, reason='private'), dict(delay=None, attempts=0, reason='failed')),
             ]:
                 self.assertEqual(probe.delay_report(dict(report, peer='private'), True), expected)
+            timeout = probe.delay_report(dict(attempts=2, primary='timeout', reason='timeout'), True, batch=True)
+            self.assertEqual(timeout, dict(delay=None, attempts=2, primary='timeout', reason='timeout'))
+            self.assertEqual(probe.delay_report(dict(attempts=1, delay=73), True, web=True),
+                             dict(delay=73, attempts=1, reason='ok'))
+            self.assertIn('target=backup-dns limit_ms=2500', str(journal.call_args_list))
+            self.assertIn('target=primary-dns limit_ms=4500', str(journal.call_args_list))
             probe.delay_report(dict(reason='dns'), False, web=True)
             self.assertIn('target=web limit_ms=8000', str(journal.call_args_list))
             self.assertNotIn('private', str(journal.call_args_list))

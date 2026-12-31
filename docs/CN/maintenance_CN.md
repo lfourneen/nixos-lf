@@ -184,7 +184,9 @@ python3 tests/deployment/test_deployment.py scripts/push-to-dir.sh
 | `proxy-connmarks` | 编译后的 A/B/C 与运行时路由标记命名、订阅源恢复标记匹配、veth 标记冲突断言及从 hook 到非空链的可达性 |
 | `proxy-routing-vm` | 登记来源与生产命名空间：双向子模式切换、原始规则恢复、物理对端仅节点外发、真实 DNS/来源刷新、旧回复、访客拒绝、幂等、并发选择、off/on、重启及内核到期撤权 |
 | `proxy-routing-recovery-vm` | C 中恢复缓存来源、轮测 DNS、受限节点检查与手动恢复，以及回到 A 后结束旧路由代次 |
-| `proxy-routing-automatic-vm` | 系统切换期间的启动请求不会留下旧监督进程。异城备选只恢复 DNS。同城备选即使双栈地址都变化，也能在原快照下恢复严格入口和普通应用。 |
+| `proxy-routing-automatic-vm` | 切换代次时更新监督器，验证器冷启动时独立检查严格入口，拒绝跨国家或地区的替换，恢复严格入口与普通应用，并核对订阅自动刷新、选择保留和健康失败回滚 |
+| `proxy-microvm-vm` | 双跳跨城市基准、同一国家或地区内的自动和手选备用、原路重试冷却、阻断和回到 B，以及网页成功时的 DoH 故障诊断 |
+| `proxy-webui` | 控制台会话、测试权限、延迟分类和脱敏状态。另用装有 Playwright 和 Chromium 的 Node.js 环境运行 `node tests/network/proxy/webui.cjs`，检查浏览器交互和双跳工具栏位置 |
 | `proxy-single-egress-vm` | 两个可控出口：`rules` 独立选组复现、固定叶子的双栈 TCP/UDP 与 DNS 观测、实际 Firefox 和严格入口、UDP 不支持/故障、旧流、并发刷新、上行/节点故障，以及路由与租约回归 |
 | `proxy-ip-tunnel-vm` | 双栈 WireGuard echo、固定 TCP/UDP 出口、relay 限于所声明对端、来源验收、租约撤销和对端换代 |
 | `proxy-rules`、`proxy-egress-rules` | 构建期 LKL `nft` 解析完整兼容/受限模式规则 |

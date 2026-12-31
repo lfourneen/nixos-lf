@@ -391,6 +391,12 @@ class ConsoleTests(unittest.TestCase):
         sent.assert_not_called()
         self.assertEqual(self.request("/api/action", web, headers=headers)[2]["result"], {"delay": 17})
         self.assertEqual(sent.call_args.args[1]["direction"], "web-delay")
+        with patch.object(console, "broker", side_effect=[
+                {"reason": "timeout", "primary": "timeout", "attempts": 2, "address": SECRET_URL},
+                {"attempts": 1, "delay": 78, "reason": "ok", "target": SECRET_URL}]):
+            self.assertEqual(self.request("/api/action", request, headers=headers)[2]["result"],
+                             {"delay": None, "fallback": True, "reason": "timeout", "primary": "timeout"})
+            self.assertEqual(self.request("/api/action", web, headers=headers)[2]["result"], {"delay": 78})
         for mode in ("rules", "proxy-only"):
             current["routing_applied"] = mode
             code, _, body = self.request("/api/action", request, headers=headers)
@@ -478,10 +484,13 @@ class ConsoleTests(unittest.TestCase):
                    "DIRECT": dict(type="Direct"), "local": dict(type="Socks5")}
         action = dict(action="nodes.delay-group", group=group, recovery=True)
         with patch.object(console, "node_catalog", return_value=catalog), patch.object(
-                console, "controller", return_value={"东京 · 01": 35, "香港 · 02": 4, "local": 1}) as get:
+                console, "controller", return_value={"东京 · 01": dict(delay=35, attempts=2, primary="timeout",
+                                                                     private=SECRET_URL),
+                                                      "香港 · 02": 4, "local": 1}) as get:
             self.assertEqual(self.request("/api/action", action)[0], 401)
             self.assertEqual(self.request("/api/action", action, headers=token)[2]["result"],
-                             {"delays": {"东京 · 01": 35}})
+                             {"delays": {"东京 · 01": 35},
+                              "sessions": {"东京 · 01": {"delay": 35, "fallback": True, "primary": "timeout"}}})
             get.assert_called_once_with(self.web.settings, "GET",
                                         f"/proxies/{quote(group, safe='')}/recovery-delay", timeout=40)
             get.reset_mock()
@@ -493,6 +502,12 @@ class ConsoleTests(unittest.TestCase):
             get.return_value = {"delay": 33}
             self.assertEqual(console.perform({}, "nodes.delay", dict(name="东京 · 01", recovery=True)), {"delay": 33})
             self.assertTrue(get.call_args.args[2].endswith("/recovery-delay"))
+            for reason in ("timeout", "transport", "tls-certificate", "node-auth", "budget", SECRET_URL):
+                get.return_value = {"reason": reason, "raw": SECRET_URL}
+                sample = console.perform({}, "nodes.delay", dict(name="东京 · 01", recovery=True))
+                self.assertEqual(sample, {"delay": None, "reason": reason if reason != SECRET_URL else "session-unavailable"})
+            self.assertEqual(console.recovery_delay_result(12), {"delay": 12})
+            self.assertEqual(console.recovery_delay_result(0), {"delay": None, "reason": "session-unavailable"})
 
     def test_group_delay_requires_a_paired_session_and_a_selector(self):
         _, token = self.pair()
@@ -506,20 +521,35 @@ class ConsoleTests(unittest.TestCase):
 
     def test_chain_status_never_exports_observation_addresses(self):
         raw = dict(STATUS, chain=dict(entry=EGRESS_A, exit=EGRESS_B, secret=SECRET_URL),
-                   chain_checks=dict(at=1700000000, phase="live", checks=dict(entry="ok", exit="ipv6-timeout",
+                   chain_checks=dict(at=1700000000, phase="live", checks=dict(entry="ok-ipv4", exit="ipv6-timeout",
                                                                              identity=SECRET_URL, alias="ok"),
                                      city_issues=dict(entry="family-mismatch", exit=SECRET_URL, other="different")),
                    chain_fault=dict(at=1700000000, role="exit", issue="dns", node=EGRESS_B, ip="8.8.8.8"),
-                   chain_recovery=dict(result="different", role="entry", addresses=["8.8.8.8"]))
+                   chain_recovery=dict(result="ready-ipv4", role="entry", at=1700000000, next_retry=1700000060,
+                                       addresses=["8.8.8.8"]),
+                   last_proxy_health=dict(data_plane_ok=True, managed_dns_ok=False, dns_recovery="cold-validator",
+                                          dns_candidates_ok=1, alternatives_ok=2, private=SECRET_URL))
         with patch.object(console.subprocess, "run", return_value=subprocess.CompletedProcess(
                 [], 0, stdout=json.dumps(raw).encode())):
             public = console.public_status(self.web.settings)
-        self.assertEqual(public["chain_recovery"], {"result": "different", "role": "entry"})
-        self.assertEqual(public["chain_checks"]["checks"], {"entry": "ok", "exit": "ipv6-timeout"})
+        self.assertEqual(public["chain_recovery"], {"result": "ready-ipv4", "role": "entry",
+                                                   "at": 1700000000, "next_retry": 1700000060})
+        self.assertEqual(public["chain_checks"]["checks"], {"entry": "ok-ipv4", "exit": "ipv6-timeout"})
         self.assertEqual(public["chain_checks"]["city_issues"], {"entry": "family-mismatch"})
         self.assertEqual(public["chain_fault"], dict(at=1700000000, role="exit", issue="dns", node=EGRESS_B))
         self.assertNotIn("8.8.8.8", str(public))
         self.assertNotIn(SECRET_URL, str(public))
+        self.assertEqual(public["last_proxy_health"], dict(data_plane_ok=True, managed_dns_ok=False,
+                                                         dns_recovery="cold-validator", dns_candidates_ok=1, alternatives_ok=2))
+        raw["chain_recovery"].update(at=True, next_retry=SECRET_URL)
+        raw["last_proxy_health"]["dns_recovery"] = "unknown-private-value"
+        raw["last_proxy_health"]["dns_candidates_ok"] = SECRET_URL
+        with patch.object(console.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout=json.dumps(raw).encode())):
+            public = console.public_status(self.web.settings)
+        self.assertEqual(public["chain_recovery"], {"result": "ready-ipv4", "role": "entry"})
+        self.assertNotIn("dns_recovery", public["last_proxy_health"])
+        self.assertNotIn("dns_candidates_ok", public["last_proxy_health"])
 
     def test_chain_cli_and_web_share_an_atomic_bound_request(self):
         location = dict(country="JP", region="Tokyo", city="Shibuya City")
@@ -612,6 +642,24 @@ class ConsoleTests(unittest.TestCase):
             status, _, reply = self.request(path, headers=token)
             self.assertEqual(status, 200)
             self.assertNotIn(SECRET_URL, json.dumps(reply))
+
+    def test_refresh_authorization_details_use_fixed_roles_and_reasons(self):
+        state = {
+            "profile_refresh": {"result": "fallback", "reason": "operator authorization required",
+                                "selection_issues": {"lf-remote": "members-changed", "MATCH": "default-changed"}},
+            "source_fetch": {"result": "downloaded", "application": "exit-deferred",
+                             "selection_issues": {"MATCH": "choice-missing"}},
+        }
+        def public():
+            with patch.object(console.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 0, stdout=json.dumps(state).encode())):
+                return console.public_status({"status": "/fixture/proxy-status"})
+        self.assertEqual(public()["profile_refresh"], dict(state["profile_refresh"], reason="authorization-required"))
+        self.assertEqual(public()["source_fetch"], state["source_fetch"])
+        state["profile_refresh"].update(reason=SECRET_URL, selection_issues={"MATCH": SECRET_URL})
+        state["source_fetch"]["selection_issues"] = {"private-selector": "choice-missing"}
+        self.assertEqual(public()["profile_refresh"], {"result": "fallback"})
+        self.assertEqual(public()["source_fetch"], {"result": "downloaded", "application": "exit-deferred"})
 
     def test_backend_state_words_are_normalized_for_the_ui(self):
         self.assertEqual(console.public_state("rolled_back"), "rolled-back")

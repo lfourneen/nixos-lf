@@ -239,12 +239,13 @@ def apply_queued(settings, stage, *, validate=None, activate=None, wait=time.sle
                 if not stage.read_record(path):
                     path.unlink(missing_ok=True)
             continue
+        details = {}
         try:
             binding = request['binding']
             at = request['at']
             boot = binding['boot_id']
             result = restart_source(settings, stage, validate, activate, expected=binding['candidate'],
-                                    lock_operator=try_operator, request=request)
+                                    lock_operator=try_operator, request=request, details=details)
         except BlockingIOError:
             result = 'busy'
         except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException, subprocess.SubprocessError):
@@ -259,7 +260,7 @@ def apply_queued(settings, stage, *, validate=None, activate=None, wait=time.sle
                 submitted = result in ('verifying', 'decided', 'accepted', 'names-deferred', 'exit-deferred')
                 stage.atomic_record(state / 'source-apply-status.json', dict(
                     at=at, boot_id=boot, decision=result if submitted else 'discarded',
-                    result='submitted' if submitted else 'discarded'))
+                    result='submitted' if submitted else 'discarded', **details))
 
 
 def health_rejected(state, stage, digest):
@@ -364,7 +365,8 @@ def check_candidate(settings, stage, validate, *, serving=None):
             if stage.snapshot_digest(candidate) != digest:
                 raise stage.RefreshError('snapshot mismatch')
             protect = (serving is not None and settings.get('preserve_exits')
-                       and comparison != 'identical' and digest != serving['digest'])
+                       and digest != serving['digest']
+                       and (comparison != 'identical' or identity['baseline'] != serving['digest']))
             catalog = (serving_catalog(settings, stage, serving['core_pid'])
                        if comparison == 'compare-names' or protect else None)
             if catalog is None:
@@ -425,7 +427,7 @@ def finalize_candidate(settings, stage, decision):
 
 
 def restart_source(settings, stage, validate=None, activate=None, expected=None, lock_operator=None,
-                   request=None):
+                   request=None, details=None):
     state = Path(settings['state'])
     if validate is None:
         def validate(directory):
@@ -443,6 +445,7 @@ def restart_source(settings, stage, validate=None, activate=None, expected=None,
     # Capture the service state before looking at the candidate. The parser
     # and content audit run later on private copies with no service locks.
     decision = None
+    retained_baseline = None
     with stage.source_lock(settings, blocking=False) as acquired:
         if not acquired:
             return 'busy'
@@ -507,7 +510,12 @@ def restart_source(settings, stage, validate=None, activate=None, expected=None,
                         if decision['accepted'] and decision.get('protect'):
                             if not decision['choices'] or not retain_choices(
                                     settings, stage, serving['core_pid'], decision['choices']):
+                                if details is not None:
+                                    details['selection_issues'] = stage.selection_issues(
+                                        (decision['findings'] or {}).get('selection_issues'),
+                                        'cache-unconfirmed' if decision['choices'] else 'selection-unconfirmed')
                                 return 'exit-deferred'
+                            retained_baseline = serving['digest']
                         if (decision['accepted'] and not equivalent
                                 and settings.get('refresh_policy', 'strict') == 'strict'):
                             decision.update(accepted=False, reason='operator authorization required')
@@ -532,7 +540,7 @@ def restart_source(settings, stage, validate=None, activate=None, expected=None,
                 permit = state / 'source-activation.json'
                 if expected and settings.get('preserve_exits'):
                     stage.atomic_record(permit, dict(candidate=expected, boot_id=stage.boot_id(state),
-                        at=time.monotonic()), mode=0o600)
+                        retained_baseline=retained_baseline, manual=request is None, at=time.monotonic()), mode=0o600)
                 try:
                     activate()
                 finally:

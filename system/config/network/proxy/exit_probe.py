@@ -229,14 +229,15 @@ def delay_report(result, paired, *, fixed=False, web=False, batch=False):
     if type(delay) is not int or not 0 < delay <= 60000 or not attempts:
         delay = None
     reason = 'ok' if delay else result.get('reason', result.get('status'))
-    if reason not in ('timeout', 'transport', 'tls-certificate', 'policy', 'dns', 'dial', 'http-status') and not delay:
+    if reason not in ('timeout', 'transport', 'tls-certificate', 'policy', 'dns', 'dial', 'http-status',
+                      'node-auth', 'session-unavailable') and not delay:
         reason = 'failed'
     path = 'fixed' if fixed else 'pair' if paired else 'entry'
     report = dict(delay=delay, attempts=attempts, reason=reason)
     if attempts == 2 and result.get('primary') in ('timeout', 'transport', 'tls-certificate'):
         report['primary'] = result['primary']
     target = 'web' if web else 'backup-dns' if attempts == 2 else 'primary-dns'
-    limit = 8000 if web else 1800 if batch else 4000
+    limit = 8000 if web else 2500 if batch else 4500
     print(f'chain delay path={path} attempts={attempts} result={reason} target={target} limit_ms={limit} '
           f'primary={report.get("primary", "n/a")}', file=sys.stderr)
     return report

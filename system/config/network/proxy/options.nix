@@ -453,13 +453,13 @@ in
   options.my.proxy.recoverStrictExit = lib.mkOption {
     type = lib.types.bool;
     default = false;
-    description = "Recover lf-remote after repeated blocked Rules failures only through a leaf in the observed exit city, retaining all verified address families.";
+    description = "Recover lf-remote after repeated blocked Rules failures only within the observed exit country or territory, retaining all verified address families.";
   };
 
   options.my.proxy.recoverApplicationExit = lib.mkOption {
     type = lib.types.bool;
     default = false;
-    description = "Verify desktop HTTPS in ready Rules mode and recover a failed manual MATCH selector only through a remote leaf in the observed exit city, retaining all verified address families.";
+    description = "Verify desktop HTTPS in ready Rules mode and recover a failed manual MATCH selector only within the observed exit country or territory, retaining all verified address families.";
   };
 
   options.my.proxy.delayTestFallbackUrl = lib.mkOption {

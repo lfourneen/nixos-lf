@@ -216,6 +216,15 @@ def source_trust(root, boot):
             'upstream_signature': 'not-verified'}
 
 
+def copy_selection_issues(record, result):
+    issues = record.get('selection_issues')
+    codes = ('choice-missing', 'peer-changed', 'group-unconfirmed', 'group-changed',
+             'members-changed', 'default-changed', 'selection-unconfirmed', 'cache-unconfirmed')
+    if isinstance(issues, dict) and issues and all(role in ('lf-remote', 'MATCH') and code in codes
+                                                   for role, code in issues.items()):
+        result['selection_issues'] = issues
+
+
 def source_fetch(root=Path('/run'), boot=None, now=None):
     directory = Path(root) / 'proxy-mode'
     value = read(directory / 'source-fetch.json')
@@ -239,6 +248,8 @@ def source_fetch(root=Path('/run'), boot=None, now=None):
                 result['application'] = application['result']
             elif application.get('result') == 'submitted' and application.get('decision') in ('names-deferred', 'exit-deferred'):
                 result['application'] = application['decision']
+                if result['application'] == 'exit-deferred':
+                    copy_selection_issues(application, result)
     return result
 
 
@@ -250,6 +261,8 @@ def clean_refresh(value, now, maximum, full_digests=False):
     if value.get('reason') is not None and value.get('reason') not in REFRESH_REASONS:
         return None
     result = {key: value[key] for key in ('at', 'result', 'policy', 'reason')}
+    if result['reason'] == 'operator authorization required':
+        copy_selection_issues(value, result)
     for key in ('digest', 'previous_digest'):
         digest = value.get(key, '')
         if not isinstance(digest, str) or not re.fullmatch(r'(?:[0-9a-f]{64})?', digest):
@@ -404,7 +417,9 @@ def subscription_health(profiles, refresh=None, now=None, fetch=None):
                 break
     accepted = refresh.get('last_accepted_at') if refresh else 0
     reference = max([value for value in (last_update, accepted) if value] or [0]) or None
-    failed = bool(refresh and refresh['result'] in ('fallback', 'rolled_back', 'refused'))
+    deferred = bool(refresh and refresh.get('result') == 'fallback'
+                    and refresh.get('reason') == 'operator authorization required')
+    failed = bool(refresh and not deferred and refresh['result'] in ('fallback', 'rolled_back', 'refused'))
     failed |= bool(fetch and fetch['result'] == 'failed' and fetch['at'] >= (refresh or {}).get('at', 0))
     return dict(stale=reference is not None and now - reference > 3 * 86400, update_failed=failed,
                 last_update=last_update, last_accepted=accepted or None,
@@ -740,12 +755,15 @@ def readiness(root=Path("/run"), target="proxy", maximum=120, now=None,
         watch = read(directory / 'chain-watch.json')
         if (watch.get('routing_epoch') == routing['routing_epoch']
                 and watch.get('role') in (None, 'entry', 'exit', 'identity', 'identity_entry')
-                and watch.get('result') in ('ready', 'unobserved', 'unavailable', 'responsive',
+                and watch.get('result') in ('ready', 'ready-ipv4', 'unobserved', 'unavailable', 'responsive',
                                             'no-candidate', 'unknown-city', 'different', 'matched')):
             routing['chain_recovery'] = dict(result=watch['result'], role=watch.get('role'))
+            for key in ('at', 'next_retry'):
+                if type(watch.get(key)) is int and 0 < watch[key] < 4102444800:
+                    routing['chain_recovery'][key] = watch[key]
         checks = read(directory / 'chain-checks.json')
         roles = ('entry', 'exit', 'identity', 'identity_entry')
-        issues = ('ok', 'ipv4', 'ipv6', 'ipv4-timeout', 'ipv6-timeout', 'dns', 'unreachable',
+        issues = ('ok', 'ok-ipv4', 'ipv4', 'ipv6', 'ipv4-timeout', 'ipv6-timeout', 'dns', 'unreachable',
                   'incomplete', 'upstream', 'entry-service', 'core-service')
         if (checks.get('routing_epoch') == routing['routing_epoch'] and type(checks.get('at')) is int
                 and checks.get('phase') in ('baseline', 'live', 'local') and isinstance(checks.get('checks'), dict)):

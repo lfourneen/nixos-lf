@@ -153,7 +153,8 @@
                 <h2 id="network-title">网络诊断</h2>
                 <dl class="properties">
                   <dt>解析模式</dt><dd id="overview-dns">—</dd>
-                  <dt>传输探测</dt><dd id="overview-transport">—</dd>
+                  <dt>严格入口 HTTP</dt><dd id="overview-transport">—</dd>
+                  <dt>受管 DNS</dt><dd id="overview-managed-dns">—</dd>
                   <dt>路由阶段</dt><dd id="overview-phase">—</dd>
                 </dl>
                 <a class="text-link" href="#routes">查看路由详情 <span aria-hidden="true">↗</span></a>
@@ -254,7 +255,7 @@
                   </div>
                 </div>
                 <p id="path-test-help" class="hint"></p>
-                <p class="hint">优先自动尝试同订阅、服务器同城的节点，全部失败后才尝试手选备用。两种候选的 IPv4 和 IPv6 都须与首次实测同城，香港按全港处理。</p>
+                <p class="hint">系统从同一订阅中先试同城服务器，再试同一国家或地区的其他服务器，最后按顺序尝试手选备用。各地址族的实测出口须与原基准在同一国家或地区。</p>
                 <p class="hint"><a href="https://db-ip.com" target="_blank" rel="noreferrer noopener">IP Geolocation by DB-IP</a></p>
               </div>
               <div class="route-submit">
@@ -281,7 +282,7 @@
               </div>
               <section id="route-nodes" aria-labelledby="nodes-title" hidden>
                 <div class="section-toolbar">
-                  <div><h2 id="nodes-title">规则组</h2><p id="nodes-description">在规则组内切换节点、测速或测延迟。</p></div>
+                  <h2 id="nodes-title">规则组</h2>
                   <div class="button-group">
                     <button id="test-paths" type="button" class="button outline" hidden>三路检查</button>
                     <button id="speed-all-nodes" type="button" class="button outline" disabled>全部测速</button>
@@ -289,6 +290,7 @@
                     <button id="reload-nodes" type="button" class="button outline">重新读取</button>
                   </div>
                 </div>
+                <p id="nodes-description">在规则组内切换节点、测速或测延迟。</p>
                 <div class="speed-progress" id="speed-progress" hidden>
                   <span id="speed-current" role="status"></span>
                   <progress id="speed-complete" aria-labelledby="speed-current"></progress>

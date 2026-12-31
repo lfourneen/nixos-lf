@@ -53,15 +53,15 @@ def exit_evidence(sample):
     parts = []
     if type(sample.get('alternatives_ok')) is int:
         parts.append(f"{sample['alternatives_ok']} alternatives passed independent HTTPS")
-    result = {'ready': 'Exit city verified over IPv4 and IPv6',
-              'ready-ipv4': 'Exit city verified over IPv4 only, no IPv6 session',
+    result = {'ready': 'Exit country or territory verified over IPv4 and IPv6',
+              'ready-ipv4': 'Exit verified over IPv4 only, no IPv6 session',
               'unobserved': 'No fresh reference, keeping selection',
-              'different': 'Exit city mismatch, keeping selection',
+              'different': 'Exit country or territory differs, keeping selection',
               'ipv4-unavailable': 'IPv4 exit unverified, keeping selection',
               'ipv6-unavailable': 'IPv6 exit unverified, keeping selection',
               'unknown-city': 'Missing or inconsistent exit city, keeping selection',
               'unavailable': 'Exit check incomplete, keeping selection',
-              'matched': 'Exit city matched'}.get(sample.get('exit_check'))
+              'matched': 'Exit country or territory matched'}.get(sample.get('exit_check'))
     if result:
         parts.append(result)
     return ' · '.join(parts)
@@ -146,7 +146,6 @@ def runtime_text(value):
 
 
 def refresh_text(value):
-    stamp = lambda at: time.strftime('%H:%M', time.localtime(at)) if at else 'unknown'
     policy, result = value['policy'], value['result']
     if policy == 'strict' and result == 'refused' and value['reason'] == 'operator authorization required':
         return 'strict · refused · run mihomo-on'
@@ -159,6 +158,18 @@ def refresh_text(value):
         return f"{policy} · verifying · snapshot from {stamp(value['snapshot_at'])}"
     label = {'fallback': 'fallback', 'rolled_back': 'rolled back', 'refused': 'refused'}[result]
     return f"{policy} · {label} · {reason} · running snapshot from {stamp(value['snapshot_at'])}"
+
+
+def selection_text(record):
+    reasons = {'choice-missing': 'selected member absent',
+               'peer-changed': 'logical peer changed',
+               'group-unconfirmed': 'group not verified',
+               'group-changed': 'group changed',
+               'members-changed': 'cached membership changed',
+               'default-changed': 'default changed',
+               'selection-unconfirmed': 'selection not verified',
+               'cache-unconfirmed': 'unable to confirm saved choices'}
+    return ' · '.join(f'{role} {reasons[code]}' for role, code in record['selection_issues'].items())
 
 
 def audit_rows(findings, controlled):
@@ -220,7 +231,9 @@ def rows(state):
         elif fetch.get('application') == 'names-deferred':
             label = 'checked · node name changes deferred'
         elif fetch.get('application') == 'exit-deferred':
-            label = 'update could change the exit · keeping the current profile'
+            label = 'downloaded · keeping the current profile'
+            if fetch.get('selection_issues'):
+                label += ' · ' + selection_text(fetch)
         elif fetch.get('application') == 'discarded':
             label = 'downloaded · application discarded'
         detail = fetch.get('reason') or fetch.get('phase') or ''
@@ -233,6 +246,8 @@ def rows(state):
             yield from audit_rows(findings, trust.get('provenance') == 'controlled-fetch')
         yield 'Profile refresh', refresh_text(state['profile_refresh'])
         yield 'Update result', update_result_text(state['profile_refresh'])
+        if state['profile_refresh'].get('selection_issues'):
+            yield 'Exit selection', selection_text(state['profile_refresh'])
         automatic = state['profile_refresh'].get('last_auto_approval')
         if automatic:
             categories = ', '.join(f'{key}={count}' for key, count in sorted(automatic['categories'].items()))
@@ -257,14 +272,20 @@ def rows(state):
         yield 'Core mode', state.get('core_mode', 'unknown')
         if state.get('chain'):
             chain = state['chain']
-            path = lambda exit_id: chain['entry'][:12] + ' → ' + exit_id[:12]
+            def path(exit_id, entry=None):
+                return (entry or chain['entry'])[:12] + ' → ' + exit_id[:12]
             yield 'Requested TCP chain', path(chain['exit'])
             yield 'Active TCP chain', path(chain['exit']) if state.get('ready') else 'Blocked'
-            yield 'Firefox Identity', path(chain.get('identity') or chain['exit']) + (
+            yield 'Firefox Identity', path(chain.get('identity') or chain['exit'], chain.get('identity_entry')) + (
                 ' · verified' if state.get('identity_ready') else ' · blocked')
             recovery = state.get('chain_recovery')
             if recovery:
-                yield 'Chain recovery', ' · '.join(filter(None, (recovery.get('role'), recovery['result'])))
+                summary = [recovery.get('role'), recovery['result']]
+                if recovery.get('at'):
+                    summary.append(stamp(recovery['at']))
+                if recovery.get('next_retry'):
+                    summary.append('retry at ' + stamp(recovery['next_retry']))
+                yield 'Chain recovery', ' · '.join(filter(None, summary))
         yield 'Sampled TCP leaf', state.get('sampled_egress_identity') or 'Not proven'
         capabilities = state.get('capabilities', {})
         udp = capabilities.get('udp', 'not-probed')
@@ -317,7 +338,7 @@ def rows(state):
         if evidence := exit_evidence(application):
             yield 'MATCH exit check', evidence
         if application.get('recovered_at'):
-            yield 'Default application exit', 'Switched automatically within the same city · ' + stamp(application['recovered_at'])
+            yield 'Default application exit', 'Switched within the same country or territory · ' + stamp(application['recovered_at'])
     if state.get('mode') == 'direct':
         encryption = {'strict': 'Strict encryption', 'opportunistic': 'Bounded plaintext recovery allowed'}.get(state.get('dns_encryption'), 'Unknown policy')
         yield 'DNS policy', encryption
@@ -354,17 +375,28 @@ def rows(state):
             yield 'lf-dns leaf', health['dns_leaf'] + ' · ' + SESSION_RESULTS.get(health.get('dns_leaf_session'), 'Session not sampled')
         if health.get('dns_survey_total'):
             yield 'DNS candidate sessions', (f"{health['dns_survey_ok']} passed · "
-                f"{health['dns_survey_tested']}/{health['dns_survey_total']} sampled in the last 30 min")
+                f"{health['dns_survey_tested']}/{health['dns_survey_total']} recent samples")
+        if health.get('dns_recovery'):
+            results = {'incomplete': 'Session probe incomplete', 'no-session': 'No alternative DoH session',
+                       'cold-validator': 'Replacement selected in C, waiting for a validated answer',
+                       'validated': 'Replacement resolved the probe name', 'rolled-back': 'Trial rolled back',
+                       'budget': 'Insufficient time for another trial', 'unchanged': 'No alternative available'}
+            verdict = results.get(health['dns_recovery'], 'Unknown')
+            if type(health.get('dns_candidates_ok')) is int:
+                verdict += f" · {health['dns_candidates_ok']} alternatives passed DoH"
+            yield 'DNS recovery', verdict
         if health.get('dns_switched_at'):
             yield 'DNS transport', 'lf-dns switched automatically · ' + stamp(health['dns_switched_at'])
         if evidence := exit_evidence(health):
             yield 'lf-remote exit check', evidence
         if health.get('remote_recovered_at'):
-            yield 'Strict exit', 'lf-remote switched automatically within the same city · ' + stamp(health['remote_recovered_at'])
+            yield 'Strict exit', 'lf-remote switched within the same country or territory · ' + stamp(health['remote_recovered_at'])
         if mode == 'blocked' and state.get('routing_requested') == 'rules':
             yield 'Recovery', 'Automatic rechecks · select lf-remote in mihomo-ui → Routes & nodes'
         if samples := health.get('leaf_sessions'):
             yield 'Leaf session sample', f"{samples['ok']} passed · {samples['node-auth']} auth rejected · {samples['session-unavailable']} unavailable at DoH endpoints"
+        if reasons := health.get('session_failures'):
+            yield 'DoH session failures', ' · '.join(f'{key} {count}' for key, count in sorted(reasons.items()))
         fields = [('data_plane_ok', 'Mixed HTTP'), ('route_ok', 'Route'),
                   ('dns_ok', 'TUN DNS'), ('managed_dns_ok', 'Managed DNS'),
                   ('application_dns_ok', 'System DNS'), ('tun_ok', 'TUN'),

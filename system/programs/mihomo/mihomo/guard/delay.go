@@ -16,6 +16,8 @@ import (
 
 	"github.com/metacubex/mihomo/common/utils"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/transport/socks5"
+	"github.com/metacubex/tls"
 	"golang.org/x/exp/slices"
 	"golang.org/x/sys/unix"
 	"golang.org/x/time/rate"
@@ -24,6 +26,9 @@ import (
 const BackgroundDelayConcurrency = 10
 const interactiveConcurrency = 64
 const MaxInteractiveDelay = 10 * time.Second
+const HealthSessionTimeout = 2200 * time.Millisecond
+const BatchSessionTimeout = 2500 * time.Millisecond
+const SingleSessionTimeout = 4500 * time.Millisecond
 
 var ErrDesktopRevoked = errors.New("desktop network requests require active proxy authorization")
 
@@ -68,6 +73,22 @@ func SessionCheck(ctx context.Context, target string) bool {
 	return target != "" && ctx.Value(sessionCheckKey{}) == target
 }
 
+// URLTest uses Mihomo's TLS fork. Keep node authentication distinct from
+// failures to verify the endpoint and never return adapter error text.
+func SessionFailure(ctx context.Context, err error) string {
+	var cert *tls.CertificateVerificationError
+	switch {
+	case err == nil && ctx.Err() == nil:
+		return ""
+	case errors.Is(err, socks5.ErrAuth) || err != nil && err.Error() == "HTTP need auth":
+		return "node-auth"
+	case errors.As(err, &cert):
+		return "tls-certificate"
+	default:
+		return traceFailure(ctx, err)
+	}
+}
+
 // A literal DoH endpoint works even when the validator has lost its upstream.
 // The caller never supplies a URL and the sample never updates URLTest history.
 func RecoverySession(ctx context.Context, index int) (context.Context, string) {
@@ -81,6 +102,10 @@ func RecoverySession(ctx context.Context, index int) (context.Context, string) {
 		return ctx, ""
 	}
 	return context.WithValue(check, recoveryCheckKey{}, true), target
+}
+
+func MeasureRecoverySession(ctx context.Context, leaf C.Proxy, timeout time.Duration) HopSession {
+	return measureSessions(ctx, leaf, timeout, 2, RecoverySession)
 }
 
 func WithInteractiveDelay(ctx context.Context) context.Context {

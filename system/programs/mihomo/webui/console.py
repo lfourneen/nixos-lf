@@ -342,8 +342,8 @@ def node_action(settings, action, args):
             name = args["name"]
             if name not in eligible:
                 raise RequestError("node-not-in-group")
-            value = controller(settings, "GET", f"/proxies/{quote(name, safe='')}/recovery-delay")
-            return {"delay": delay_ms(value.get("delay"))}
+            value = controller(settings, "GET", f"/proxies/{quote(name, safe='')}/recovery-delay", timeout=12)
+            return recovery_delay_result(value)
     if action in ("nodes.use", "nodes.delay-group"):
         group = args["group"]
         record = catalog.get(group)
@@ -363,7 +363,8 @@ def node_action(settings, action, args):
                 raise RequestError("node-not-in-group")
             delays = controller(settings, "GET", f"/proxies/{quote(group, safe='')}/recovery-delay",
                                 timeout=GROUP_DELAY_SECONDS)
-            return {"delays": {name: delay_ms(value) for name, value in delays.items() if name in names}}
+            sessions = {name: recovery_delay_result(value) for name, value in delays.items() if name in names}
+            return {"delays": {name: value["delay"] for name, value in sessions.items()}, "sessions": sessions}
         query = urlencode({"timeout": BATCH_DELAY_MS, "url": settings["delay_url"]})
         # The managed core budgets up to 30 additional seconds for queued probes.
         # Its group endpoint returns 504 when no member produces a result.
@@ -434,10 +435,13 @@ def public_status(settings):
         public["identity_ready"] = state.get("identity_ready") is True
         comparison = state.get("chain_recovery")
         if (isinstance(comparison, dict) and comparison.get("role") in (None, *CHAIN_ROLES)
-                and comparison.get("result") in ("ready", "unobserved", "unavailable", "different",
+                and comparison.get("result") in ("ready", "ready-ipv4", "unobserved", "unavailable", "different",
                                                  "no-candidate", "unknown-city", "matched", "responsive")):
             public["chain_recovery"] = {key: comparison.get(key) for key in ("role", "result")}
-        issues = ("ok", "ipv4", "ipv6", "ipv4-timeout", "ipv6-timeout", "dns", "unreachable",
+            for key in ("at", "next_retry"):
+                if type(comparison.get(key)) is int and 0 < comparison[key] < 4102444800:
+                    public["chain_recovery"][key] = comparison[key]
+        issues = ("ok", "ok-ipv4", "ipv4", "ipv6", "ipv4-timeout", "ipv6-timeout", "dns", "unreachable",
                   "incomplete", "upstream", "entry-service", "core-service")
         checks = state.get("chain_checks")
         if (isinstance(checks, dict) and type(checks.get("at")) is int
@@ -491,8 +495,23 @@ def public_status(settings):
             code = public_state(value)
             if code is not None:
                 item[field] = code
+        if key == "profile_refresh" and record.get("reason") == "operator authorization required":
+            item["reason"] = "authorization-required"
+        if key in ("profile_refresh", "source_fetch"):
+            issues = record.get("selection_issues")
+            codes = ("choice-missing", "peer-changed", "group-unconfirmed", "group-changed",
+                     "members-changed", "default-changed", "selection-unconfirmed", "cache-unconfirmed")
+            if isinstance(issues, dict) and issues and all(role in ("lf-remote", "MATCH") and code in codes
+                                                           for role, code in issues.items()):
+                item["selection_issues"] = issues
         public[key] = item
     health = state.get("last_proxy_health")
+    if isinstance(health, dict) and health.get("dns_recovery") in (
+            "no-session", "incomplete", "cold-validator", "validated", "unchanged", "budget", "rolled-back"):
+        public["last_proxy_health"]["dns_recovery"] = health["dns_recovery"]
+    if (isinstance(health, dict) and type(health.get("dns_candidates_ok")) is int
+            and 0 <= health["dns_candidates_ok"] <= 7):
+        public["last_proxy_health"]["dns_candidates_ok"] = health["dns_candidates_ok"]
     if isinstance(health, dict) and valid_digest(health.get("digest")) and health.get("core_stamp"):
         public["node_generation"] = hashlib.sha256(json_bytes([health["digest"], health["core_stamp"]])).hexdigest()
     # Identify the running subscription before the independent source list
@@ -541,8 +560,20 @@ def path_delay_result(value):
         result["fallback"] = True
         if value.get("primary") in ("timeout", "transport", "tls-certificate"):
             result["primary"] = value["primary"]
-    if not result["delay"] and value.get("reason") in ("timeout", "transport", "tls-certificate", "policy", "failed", "dns", "dial", "http-status"):
+    if not result["delay"] and value.get("reason") in ("timeout", "transport", "tls-certificate", "policy",
+                                                       "failed", "dns", "dial", "http-status", "node-auth",
+                                                       "session-unavailable", "budget"):
         result["reason"] = value["reason"]
+    return result
+
+
+def recovery_delay_result(value):
+    # A running core from the previous generation can still return milliseconds.
+    result = path_delay_result({"delay": value} if type(value) is int else value)
+    if "error" in result:
+        raise RequestError("invalid-backend-response", 502)
+    if not result["delay"]:
+        result.setdefault("reason", "session-unavailable")
     return result
 
 

@@ -22,10 +22,11 @@ import (
 	"github.com/oschwald/maxminddb-golang"
 )
 
-// Single-hop Rules retains only a city. Keep the raw addresses inside the
-// core, including when a provider rotates addresses between connections.
+// Raw addresses never leave the core. Retain a distinct IPv6 location
+// only when its city or subdivision differs from IPv4.
 type ObservedExit struct {
 	country, region, city string
+	v6Region, v6City      string
 	issue                 string
 	ipv4Only              bool
 }
@@ -57,10 +58,16 @@ func (e ObservedExit) Compare(candidate ObservedExit) string {
 	if candidate.ipv4Only && !e.ipv4Only {
 		return "ipv6-unavailable"
 	}
-	if e.country != candidate.country || e.region != candidate.region || e.city != candidate.city {
+	if e.country != candidate.country {
 		return "different"
 	}
 	return "matched"
+}
+
+// Prefer a candidate that preserves every known city within the allowed country.
+func (e ObservedExit) SameCity(candidate ObservedExit) bool {
+	return e.Compare(candidate) == "matched" && e.region == candidate.region && e.city == candidate.city &&
+		(e.ipv4Only || e.v6Region == candidate.v6Region && e.v6City == candidate.v6City)
 }
 
 // Use the same DB-IP City Lite fields and Hong Kong boundary as chain.location.
@@ -153,30 +160,51 @@ type HopSession struct {
 // selected adapter. Measure only the successful attempt, never the time
 // spent waiting for a previous resolver to fail.
 func MeasureHopSession(ctx context.Context, leaf C.Proxy, resolvers []string, timeout time.Duration) HopSession {
-	result := HopSession{Reason: "policy"}
-	for _, resolver := range resolvers {
-		check, ok := WithSessionCheck(ctx, resolver)
+	return measureSessions(ctx, leaf, timeout, len(resolvers), func(parent context.Context, index int) (context.Context, string) {
+		resolver := resolvers[index]
+		check, ok := WithSessionCheck(parent, resolver)
 		if !ok {
+			return parent, ""
+		}
+		return check, resolver
+	})
+}
+
+func measureSessions(ctx context.Context, leaf C.Proxy, timeout time.Duration, count int,
+	target func(context.Context, int) (context.Context, string)) HopSession {
+	result := HopSession{Reason: "policy"}
+	for i := 0; i < count && ctx.Err() == nil; i++ {
+		check, resolver := target(ctx, i)
+		if resolver == "" {
 			continue
 		}
-		if ctx.Err() != nil {
-			break
+		// The chain watcher shares its deadline with the preceding trace
+		// requests. Reserve a turn for the backup even on a slow path.
+		limit := timeout
+		if deadline, ok := ctx.Deadline(); ok {
+			if share := time.Until(deadline) / time.Duration(count-i); share < limit {
+				limit = share
+			}
 		}
 		result.Attempts++
-		attempt, cancel := context.WithTimeout(check, timeout)
+		attempt, cancel := context.WithTimeout(check, limit)
 		start := time.Now()
 		_, err := leaf.URLTest(attempt, resolver, nil)
-		if err == nil && attempt.Err() == nil {
+		result.Reason = SessionFailure(attempt, err)
+		cancel()
+		if result.Reason == "" {
 			result.Delay = (time.Since(start) + time.Millisecond - 1).Milliseconds()
-			result.Reason = ""
-			cancel()
+			if result.Delay == 0 {
+				result.Delay = 1
+			}
 			break
 		}
-		result.Reason = traceFailure(attempt, err)
+		if result.Reason == "node-auth" {
+			break
+		}
 		if result.Attempts == 1 {
 			result.Primary = result.Reason
 		}
-		cancel()
 	}
 	return result
 }
@@ -232,7 +260,7 @@ func MeasureHopWeb(ctx context.Context, leaf C.Proxy, peer netip.Addr) HopSessio
 
 // Force the destination family *inside* the approved remote adapter. Never
 // dial the observer from the host, follow redirects or accept caller URLs.
-func traceBody(ctx context.Context, leaf C.Proxy, target netip.Addr, singleHop bool) ([]byte, string) {
+func traceBody(ctx context.Context, leaf C.Proxy, target netip.Addr) ([]byte, string) {
 	transport := &http.Transport{
 		DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16384,
 		DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
@@ -256,7 +284,7 @@ func traceBody(ctx context.Context, leaf C.Proxy, target netip.Addr, singleHop b
 	req.Header.Set("Cache-Control", "no-store")
 	req.Header.Set("User-Agent", "")
 	var connected atomic.Bool
-	if singleHop && target.Is6() {
+	if target.Is6() {
 		req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 			GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
 		}))
@@ -266,7 +294,7 @@ func traceBody(ctx context.Context, leaf C.Proxy, target netip.Addr, singleHop b
 		failure := traceFailure(ctx, err)
 		// Some IPv4-only relays accept CONNECT then close immediately.
 		// A timeout, certificate error or failure after TLS cannot establish this.
-		if singleHop && target.Is6() && !connected.Load() && (failure == "dial" ||
+		if target.Is6() && !connected.Load() && (failure == "dial" ||
 			failure == "transport" && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET))) {
 			return nil, "no-ipv6-session"
 		}
@@ -307,8 +335,8 @@ func hopTrace(body []byte, v4 bool) hopSample {
 	return sample
 }
 
-// Only the private helper pipe carries Sample. A partial result contains
-// diagnostics for both families and no addresses.
+// Only the private helper pipe carries Sample. An empty second address
+// requires two pre-TLS failures. All other partial reports omit Sample.
 type hopObservation struct {
 	Sample []string `json:"sample,omitempty"`
 	IPv4   string   `json:"ipv4"`
@@ -325,6 +353,16 @@ func (p *policy) observeFamily(v4 bool, request func() ([]byte, string)) familyO
 	var first hopSample
 	for attempt := 0; attempt < 2; attempt++ {
 		body, failure := request()
+		if !v4 && failure == "no-ipv6-session" {
+			if attempt == 0 {
+				_, second := request()
+				if second != "" {
+					return familyObservation{status: second}
+				}
+			}
+			// One successful connection and one failure is ambiguous.
+			return familyObservation{status: "transport"}
+		}
 		if failure != "" {
 			return familyObservation{status: failure}
 		}
@@ -349,6 +387,9 @@ func (p *policy) observeFamily(v4 bool, request func() ([]byte, string)) familyO
 }
 
 func combineHop(v4, v6 familyObservation) hopObservation {
+	if v4.address.Is4() && v6.status == "no-ipv6-session" {
+		return hopObservation{Sample: []string{v4.address.String(), "", v4.country}, IPv4: "ok", IPv6: v6.status}
+	}
 	if !v4.address.Is4() || !v6.address.Is6() {
 		return hopObservation{IPv4: v4.status, IPv6: v6.status}
 	}
@@ -366,7 +407,7 @@ func ObserveHop(ctx context.Context, leaf C.Proxy) hopObservation {
 	sample := func(address string) familyObservation {
 		target := netip.MustParseAddr(address)
 		return p.observeFamily(target.Is4(), func() ([]byte, string) {
-			return traceBody(ctx, leaf, target, false)
+			return traceBody(ctx, leaf, target)
 		})
 	}
 	result := make(chan familyObservation, 1)
@@ -410,8 +451,11 @@ func commonCity(a, b ObservedExit) ObservedExit {
 	if !b.Complete() {
 		return b
 	}
-	if a != b {
+	if a.country != b.country {
 		return ObservedExit{issue: "unknown-city"}
+	}
+	if a.region != b.region || a.city != b.city {
+		a.v6Region, a.v6City = b.region, b.city
 	}
 	return a
 }
@@ -445,7 +489,7 @@ func ObserveExit(parent context.Context, leaf C.Proxy) ObservedExit {
 	observe := func(address string) ObservedExit {
 		target := netip.MustParseAddr(address)
 		return p.observeCity(target.Is4(), func() ([]byte, string) {
-			return traceBody(ctx, leaf, target, true)
+			return traceBody(ctx, leaf, target)
 		}, lookup)
 	}
 	v6 := make(chan ObservedExit, 1)

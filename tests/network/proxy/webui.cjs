@@ -325,6 +325,13 @@ async function checkChainList(page, calls, status, pause) {
   const filter = page.locator("#node-filter");
   const delay = page.locator("#test-all-nodes");
   const speed = page.locator("#speed-all-nodes");
+  const toolbar = () => page.locator("#route-nodes .section-toolbar").evaluate(bar => {
+    const {right, top} = bar.getBoundingClientRect();
+    return [...bar.querySelectorAll("button:not([hidden])")].map(button => {
+      const box = button.getBoundingClientRect();
+      return [button.id, Math.round(right - box.right), Math.round(box.top - top)];
+    });
+  });
   const confirm = page.locator('#confirmation [value="continue"]');
   const pressed = () => page.waitForRequest(req => req.url().endsWith("/api/action"));
   const run = async () => {
@@ -338,6 +345,10 @@ async function checkChainList(page, calls, status, pause) {
   assert.equal(await rows.count(), chainNodes.length);
   assert(await rows.first().locator("[data-measure=delay]").isDisabled());
   assert(await rows.nth(2).locator("[data-measure=delay]").isEnabled());
+  assert(await rows.nth(4).locator("[data-measure=web-delay]").isEnabled());
+  const position = await toolbar();
+  assert.deepEqual(position.map(([id]) => id), ["speed-all-nodes", "test-all-nodes", "reload-nodes"]);
+  assert.equal(position.at(-1)[1], 0);
   assert(await page.locator("#node-group-wrapper").isHidden());
   const start = calls.length;
   await speed.click();
@@ -346,6 +357,7 @@ async function checkChainList(page, calls, status, pause) {
   await page.locator('#confirmation [value="cancel"]').click();
   assert.equal(calls.length, start);
   await delay.click();
+  assert.match(await page.locator("#confirmation-copy").innerText(), /DoH.*4\.5.*2\.5/);
   const measured = await run();
   assert.equal(measured.length, 1);
   assert.deepEqual(measured.flatMap(item => [item.exit, ...item.more]), chainNodes.slice(1).map(node => node.id));
@@ -353,6 +365,8 @@ async function checkChainList(page, calls, status, pause) {
     && item.entry === ids[0] && item.generation === status.speed_binding && item.binding === ids[0]));
   assert.match(await rows.last().innerText(), /64 ms/);
   assert.match(await rows.nth(4).innerText(), /HTTPS 会话超时|HTTPS session timed out/);
+  assert.match(await rows.nth(4).innerText(), /DoH 会话未建立|DoH session failed/);
+  assert.doesNotMatch(await rows.nth(4).innerText(), /节点不可用|Node unavailable/);
   assert.match(await rows.nth(5).innerText(), /备用 DNS 目标|Backup DNS target/);
   assert.match(await rows.nth(4).innerText(), /证书验证失败|Certificate verification failed/);
   await rows.nth(4).locator("[data-measure=web-delay]").click();
@@ -362,11 +376,15 @@ async function checkChainList(page, calls, status, pause) {
     direction: "web-delay", generation: status.speed_binding, binding: ids[0], sample: "batch"});
   assert.match(await rows.nth(4).innerText(), /delay\.fixture\.example · 78 ms/);
   assert.match(await rows.nth(4).innerText(), /HTTPS 会话超时|HTTPS session timed out/);
+  assert.deepEqual(await toolbar(), position);
   if (page.viewportSize().width > 1000) {
     const positions = await rows.evaluateAll(items => items.map(item =>
       [...item.querySelectorAll(".data-actions button")].map(button => Math.round(button.getBoundingClientRect().right))));
     assert.equal(positions[0].length, 3);
     assert.deepEqual(positions[4], positions[0], "wrapped timeout moved the actions");
+    const bodyShares = await rows.evaluateAll(items => items.map(item =>
+      item.querySelector(".data-body").getBoundingClientRect().width / item.getBoundingClientRect().width));
+    assert(bodyShares.every(share => share > .3), "long diagnostics squeezed node labels: " + bodyShares);
   }
   assert.doesNotMatch(await rows.nth(2).innerText(), /备用 DNS 目标|Backup DNS target/);
   assert(await list.evaluate(el => el.scrollWidth <= el.clientWidth));
@@ -391,6 +409,7 @@ async function checkChainList(page, calls, status, pause) {
   await filter.fill("");
   assert.equal(await page.locator("#chain-identity").inputValue(), ids[1]);
   await page.locator("#browse-entry").check();
+  assert.deepEqual(await toolbar(), position);
   assert(await rows.nth(1).locator("[data-measure=delay]").isDisabled());
   assert(await rows.nth(2).locator("[data-measure=delay]").isDisabled());
   assert.doesNotMatch(await rows.nth(5).innerText(), /Mbps/);
@@ -551,10 +570,15 @@ async function checkChain(page, calls, fixed, status, pause) {
   assert(await page.locator("#chain-identity_entry-picker").isHidden());
   assert.doesNotMatch(await page.locator("#chain-identity-test").innerText(), / ms/);
   const backups = page.locator("#chain-entry-backup");
-  assert.equal(await backups.locator("option").count(), 2);
+  assert.deepEqual(await backups.locator("option").evaluateAll(options => options.map(option => option.value)),
+    ["", reserve, chainNodes[4].id]);
+  assert(!await page.evaluate(() => sameServerCountry(state.chainCatalog.nodes[0],
+    {source: "one", location: {country: "US", region: "California", city: "Los Angeles"}})));
   assert.match(await page.locator("#chain-entry-location").innerText(), /JP.*Tokyo.*Shibuya/);
   await backups.selectOption(reserve);
+  await backups.selectOption(chainNodes[4].id);
   assert(await page.locator("#chain-exit-backup").isDisabled());
+  await page.locator("#chain-entry-backups li > button").last().click();
   await page.locator("#chain-entry-backups li > button").click();
   assert(await page.locator("#chain-exit-backup").isEnabled());
   await backups.selectOption(reserve);
@@ -579,12 +603,18 @@ async function checkChain(page, calls, fixed, status, pause) {
   await page.evaluate(() => refresh());
   await page.evaluate(() => refresh());
   assert.match(await page.locator("#chain-status").innerText(), /Aurora.*Orion/);
-  assert.match(await page.locator("#chain-recovery").innerText(), /国家或城市不同|city mismatch/);
+  assert.match(await page.locator("#chain-recovery").innerText(), /国家或地区不同|country or region mismatch/i);
+  assert.match(await page.locator("#chain-recovery").innerText(), /下次重试|Next retry/);
+  assert.match(await page.locator("#chain-checks").innerText(), /仅 IPv4 已核实|IPv4 only verified/);
   assert.match(await page.locator("#chain-entry-backups").innerText(), /Dawn/);
   assert.match(await page.locator("#chain-checks").innerText(), /IPv6 探测超时|IPv6 probe timed out/);
   assert.match(await page.locator("#chain-checks").innerText(), /不会改走直连|never retries over a direct connection/);
   assert.match(await page.locator("#chain-identity-status").innerText(), /当前已放行|Traffic allowed/);
   assert.match(await page.locator("#chain-checks").innerText(), /城市不一致|cities differ/);
+  status.chain_recovery = {result: "ready-ipv4", at: 1700000060};
+  await page.evaluate(() => refresh());
+  assert.match(await page.locator("#chain-recovery").innerText(), /已记录出口基准|Exit references ready/);
+  assert.doesNotMatch(await page.locator("#chain-recovery").innerText(), /下次重试|Next retry/);
   assert.match(await page.locator("#chain-fault").innerText(), /Dawn/);
   assert.doesNotMatch(await page.locator("#chain-exit-test").innerText(), /Mbps/);
   await checkChainList(page, calls, status, pause);
@@ -776,8 +806,8 @@ async function check(browser, {fixed, language, width}) {
           chain: body.chain === "on" ? {entry, exit, identity, backups: {entry: body.entry_backup},
             identity_entry: body.identity_entry === "follow" ? undefined : body.identity_entry} : null,
           routing_applied: body.mode, routing_requested: body.mode, egress_requested: exit || body.egress,
-          identity_ready: true, chain_recovery: {role: "entry", result: "different"},
-          chain_checks: {at: 1700000000, phase: "baseline", checks: {entry: "ok", exit: "ok", identity: "ipv6-timeout"},
+          identity_ready: true, chain_recovery: {role: "entry", result: "different", at: 1700000000, next_retry: 1700000060},
+          chain_checks: {at: 1700000000, phase: "baseline", checks: {entry: "ok", exit: "ok-ipv4", identity: "ipv6-timeout"},
             city_issues: {entry: "family-mismatch"}},
           chain_fault: {at: 1699999900, role: "entry", issue: "unreachable", node: reserve},
           routing_epoch: status.routing_epoch + 1});
@@ -792,7 +822,8 @@ async function check(browser, {fixed, language, width}) {
         return route.fulfill({json: {ok: true, result: {selected: body.name}}});
       }
       if (body.action === "nodes.delay") {
-        return route.fulfill({json: {ok: true, result: {delay: body.name === "Orion" ? null : 32}}});
+        return route.fulfill({json: {ok: true, result: body.name === "Orion" ?
+          {delay: null, reason: "timeout", primary: "timeout", fallback: true} : {delay: 32}}});
       }
       if (hold) await hold;
       if (body.action === "speed.measure" && body.entry) {
@@ -814,7 +845,9 @@ async function check(browser, {fixed, language, width}) {
         return route.fulfill({json: {ok: true, result}}).catch(() => {});
       }
       if (body.action === "nodes.delay-group") {
-        return route.fulfill({json: {ok: true, result: {delays: {Aurora: 41, Gemini: null}}}});
+        return route.fulfill({json: {ok: true, result: {delays: {Aurora: 41, Gemini: null},
+          sessions: body.recovery ? {Aurora: {delay: 41}, Gemini: {delay: null, reason: "node-auth"},
+            Orion: {delay: null, reason: "budget"}} : undefined}}});
       }
       result = single ? single[body.direction] : body.direction === "upload" && (body.id === ids[0] || body.name === "Aurora")
         ? {status: "timeout"} : {status: "ok", mbps: 16.75, setup_ms: 34};
@@ -965,16 +998,40 @@ async function check(browser, {fixed, language, width}) {
       await page.evaluate(() => refresh());
       assert.equal(await picker.inputValue(), appGroup);
       assert.match(await page.locator("#source-detail").textContent(), cn ? /重试.*节点地址/ : /retrying.*node address/);
+      const earlierFetch = status.source_fetch;
+      status.profile_refresh = {result: "fallback", reason: "authorization-required",
+        selection_issues: {"lf-remote": "members-changed", MATCH: "default-changed"}};
+      status.source_fetch = {result: "downloaded"};
+      await page.evaluate(() => refresh());
+      assert.match(await page.locator("#overview-source-result").textContent(), cn ? /管理员授权/ : /operator authorization/);
+      assert.match(await page.locator("#source-detail").textContent(), cn
+        ? /已下载.*管理员授权.*lf-remote.*组成员.*MATCH.*默认选择/
+        : /downloaded.*operator authorization.*lf-remote.*membership.*MATCH.*default selection/);
+      delete status.profile_refresh;
+      status.source_fetch = {result: "downloaded", application: "exit-deferred", selection_issues: {MATCH: "choice-missing"}};
+      await page.evaluate(() => refresh());
+      assert.match(await page.locator("#source-detail").textContent(), cn ? /MATCH 原选择不在候选中/ : /MATCH selected member absent/);
+      status.source_fetch = earlierFetch;
+      await page.evaluate(() => refresh());
       assert.match(await page.locator("#node-checks").innerText(), /MATCH Aurora.*lf-remote Orion.*lf-dns Aurora/);
-      assert.match(await page.locator("#node-checks").innerText(), cn ? /2 个备选.*出口城市不同/ : /2 alternatives.*exit cities differ/);
+      assert.match(await page.locator("#node-checks").innerText(), cn ? /2 个备选.*出口国家或地区不同/ : /2 alternatives.*exit countries or regions differ/);
+      Object.assign(status.last_proxy_health, {managed_dns_ok: false, data_plane_ok: true, dns_recovery: "cold-validator",
+        dns_candidates_ok: 1, dns_survey_ok: 1, dns_survey_tested: 7, dns_survey_total: 119, failure_stages: ["validator-dns"]});
+      await page.evaluate(() => refresh());
+      assert.match(await page.locator("#node-checks").innerText(), cn
+        ? /严格入口 HTTP 已通过.*受管 DNS 未通过.*DoH 会话已建立.*本轮有 1 个 DNS 备选.*近期 DNS 候选已测 7\/119/
+        : /Strict HTTP Passed.*Managed DNS Failed.*DoH session established.*DNS alternatives.*round: 1.*Recent DNS sessions.*7\/119/);
+      assert.match(await page.locator("#overview-transport").textContent(), cn ? /已通过/ : /Passed/);
+      assert.match(await page.locator("#overview-managed-dns").textContent(), cn ? /未通过/ : /Failed/);
       assert.match(await page.locator("#node-group-help").innerText(), cn ? /切换并恢复.*lf-remote/ : /Switch & recover.*lf-remote/);
       const missing = await page.evaluate(() => failureSummary({...state.status, reason: "core-gone"}));
       assert.match(missing, cn ? /匹配的核心进程/ : /core matches/);
       assert.equal(await page.locator("#node-list .data-row").last().locator("button").count(), 3);
       assert.doesNotMatch(await first.innerText(), /23 ms/);
       await page.locator("#test-paths").click();
-      await page.waitForFunction(() => document.querySelector("#node-checks").innerText.includes("MATCH Aurora 32 ms"));
-      assert.match(await page.locator("#node-checks").innerText(), /lf-remote Orion ×.*lf-dns Aurora 32 ms/);
+      await page.waitForFunction(() => /MATCH Aurora.*32 ms/.test(document.querySelector("#node-checks").innerText));
+      assert.match(await page.locator("#node-checks").innerText(), /lf-remote Orion.*DoH.*lf-dns Aurora.*32 ms/);
+      assert.match(await page.locator("#node-checks").innerText(), cn ? /DoH 会话未建立.*HTTPS 会话超时/ : /DoH session failed.*HTTPS session timed out/);
       assert.deepEqual(calls.slice(12).map(call => call.name).sort(), ["Aurora", "Orion"]);
       assert(calls.slice(12).every(call => call.recovery));
       assert(await all.isDisabled());
@@ -995,7 +1052,7 @@ async function check(browser, {fixed, language, width}) {
       release();
       await page.waitForSelector("#test-all-nodes:enabled");
       assert.match(await first.innerText(), /41 ms/);
-      assert.match(await second.innerText(), cn ? /未响应/ : /No response/);
+      assert.match(await second.innerText(), cn ? /节点拒绝认证/ : /Node rejected authentication/);
       await page.evaluate(() => refresh());
       assert.match(await first.innerText(), /41 ms/);
       await first.locator("button").nth(2).click();
@@ -1052,6 +1109,7 @@ async function check(browser, {fixed, language, width}) {
       await page.locator("#test-all-nodes").click();
       await page.waitForFunction(() => !state.delayJob && state.delays.has("Aurora"));
       assert.deepEqual(calls.at(-1), {action: "nodes.delay-group", group: "lf-remote", recovery: true});
+      assert.match(await page.locator("#notice").innerText(), cn ? /本轮未测 1 个/ : /Skipped 1/);
       await picker.selectOption(appGroup);
     }
     await page.locator('nav a[href="#overview"]').click();

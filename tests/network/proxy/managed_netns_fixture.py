@@ -154,6 +154,14 @@ def source():
                 candidate['proxies'][0]['server'] = 'source-node-updated.fixture.example'
                 if Path('/run/managed-source-block').exists():
                     candidate['hosts'] = {'blocked.fixture.example': '1.1.1.1'}
+            rotation = Path('/run/managed-source-rotation')
+            if SETTINGS.get('automaticRecovery') and self.path == '/one' and rotation.exists():
+                change = rotation.read_text()
+                # The selected Standby is the only live peer. An incorrect
+                # password can pass the parser but must fail probation.
+                candidate['proxies'][1 if change == 'selected' else 0]['port'] = 18086
+                if change == 'bad-auth':
+                    candidate['proxies'][1]['password'] += '-rejected'
             if self.path == '/one' and Path('/run/managed-source-cached-fixture').exists():
                 good = dict(candidate['proxies'][0], name='Recovered', port=18081)
                 candidates = [dict(good, name=f'Unavailable-{port}', port=port) for port in range(18084, 18089)]

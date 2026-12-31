@@ -69,14 +69,18 @@ def anchor(selection, role):
     return selection.get('anchors', {}).get(role, selection[role])
 
 
-def baselines(settings, selection):
-    """Locations only. A restart or promotion cannot move the original city."""
+def baseline_records(settings, selection):
+    """Retain each manual anchor's location and confirmed address families."""
     try:
         saved = json.loads((Path(settings['state']) / 'chain-cities.json').read_bytes())
     except FileNotFoundError:
         return {}
-    return {role: item['location'] for role, item in saved.items()
+    return {role: item for role, item in saved.items()
             if role in ROLES and selection.get(role) and item['node'] == anchor(selection, role)}
+
+
+def baselines(settings, selection):
+    return {role: item['location'] for role, item in baseline_records(settings, selection).items()}
 
 
 def catalog(routing, settings, source_settings, record):
@@ -217,8 +221,8 @@ def preferences(routing, public, nodes, current, selection, request):
         for identifier in dict.fromkeys([anchor, active, *reserves]):
             node = items.get(identifier)
             if not node or (identifier != anchor and (
-                    not original['location'] or node['source'] != original['source']
-                    or node['location'] != original['location'])):
+                    not original['location'] or not node['location'] or node['source'] != original['source']
+                    or node['location']['country'] != original['location']['country'])):
                 raise ValueError('invalid chain backup')
             endpoints = routing.chain_peers(nodes[identifier])
             if not endpoints or claimed.intersection(endpoints):

@@ -77,6 +77,17 @@ in
     (lib.mapAttrs (role: _: pkgs.runCommand "vm-${role}-validator.conf" { } ''
       grep -v 'trust-anchor-file: ${signed}/trust.key' ${testConfig role} > "$out"
       printf '  trust-anchor: "%s"\n' "$(cut -d';' -f1 ${signed}/trust.key)" >> "$out"
+      ${lib.optionalString (config.my.proxy.recoverStrictExit && role == "application") ''
+      # Force a cold lookup for the recovery target while keeping the normal validator.
+      cat >> "$out" <<'EOF'
+      forward-zone:
+        name: "node.fixture.example."
+        forward-tcp-upstream: yes
+        forward-first: no
+        forward-no-cache: yes
+        forward-addr: 127.0.0.1@${toString config.my.machine.ports.coreDnsTransport}
+      EOF
+      ''}
     '') config.my.proxy.coreValidatorConfigs);
 
   systemd.services = lib.optionalAttrs (!config.my.proxy.runtimeRouting) (lib.genAttrs [ "mihomo-dns-application" "mihomo-dns-infrastructure" ] (name:

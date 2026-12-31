@@ -26,13 +26,19 @@ def clock():
     return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
-def observation(data):
-    if not isinstance(data, list) or len(data) != 3:
+def observation(data, *, ipv4_only=False):
+    if not isinstance(data, list) or len(data) != 3 or not all(isinstance(item, str) for item in data):
         return None
     v4, v6, country = data
-    if (ipaddress.ip_address(v4).version != 4 or ipaddress.ip_address(v6).version != 6
-            or not re.fullmatch('[A-Z]{2}', country) or country in ('XX', 'ZZ')):
+    if ipv4_only != (v6 == '') or not re.fullmatch('[A-Z]{2}', country) or country in ('XX', 'ZZ'):
         return None
+    for family, value in ((4, v4), (6, v6)):
+        if family == 6 and ipv4_only:
+            continue
+        address = ipaddress.ip_address(value)
+        if (address.version != family or not address.is_global or address.is_multicast
+                or family == 6 and (address.scope_id or address.ipv4_mapped)):
+            return None
     return tuple(data)
 
 
@@ -48,34 +54,38 @@ def decode_probe(data, *, require_dns=False):
     if not isinstance(data, dict):
         raise ValueError('invalid probe report')
     v4, v6 = data.get('ipv4'), data.get('ipv6')
-    if v4 not in PROBE_STATUS or v6 not in PROBE_STATUS:
+    ipv4_only = v6 == 'no-ipv6-session'
+    if v4 not in PROBE_STATUS or not ipv4_only and v6 not in PROBE_STATUS:
         raise ValueError('invalid probe status')
-    if v4 != 'ok' or v6 != 'ok':
+    if v4 != 'ok' or not ipv4_only and v6 != 'ok':
         return Probe(None, v4, v6)
     if require_dns and data.get('dns') != 'ok':
         return Probe(None, v4, v6, 'unavailable')
-    sample = observation(data.get('sample'))
+    sample = observation(data.get('sample'), ipv4_only=ipv4_only)
     if not sample:
         raise ValueError('incomplete probe report')
     return Probe(sample, v4, v6, 'ok' if require_dns else 'skip')
 
 
 def city_check(sample, places, baseline=None):
+    """Use IPv4 for the displayed city. Both families must confirm the same country."""
     if not sample:
         return None, 'skip'
     v4, v6, country = sample
     a, b = places.get(v4), places.get(v6)
-    if not a or not b:
-        if not a and not b:
+    if not a or v6 and not b:
+        if v6 and not a and not b:
             return None, 'missing-both'
         return None, 'missing-v4' if not a else 'missing-v6'
-    if a['country'] != country or b['country'] != country:
+    if a['country'] != country or v6 and b['country'] != country:
         return None, 'country-mismatch'
-    if a != b:
-        return None, 'family-mismatch'
+    if baseline and baseline['country'] != country:
+        return a, 'different'
+    if v6 and a != b:
+        return a, 'family-mismatch'
     if not baseline:
         return a, 'initial'
-    return a, 'match' if a == baseline else 'different'
+    return a, 'match' if a == baseline else 'country-match'
 
 
 def upstream(path, role):
@@ -87,22 +97,22 @@ def path_checks(reports):
     checks = {}
     for role, probe in reports.items():
         if probe.sample:
-            result = 'ok'
+            result = 'ok' if probe.sample[1] else 'ok-ipv4'
         elif probe.dns == 'unavailable':
             result = 'dns'
         elif probe.ipv4 == 'ok':
             result = 'ipv6-timeout' if probe.ipv6 == 'timeout' else 'ipv6'
         elif probe.ipv6 == 'ok':
             result = 'ipv4-timeout' if probe.ipv4 == 'timeout' else 'ipv4'
-        elif any(value not in ('timeout', 'dial', 'transport', 'tls-certificate', 'http-status')
+        elif any(value not in ('timeout', 'dial', 'transport', 'tls-certificate', 'http-status', 'no-ipv6-session')
                  for value in (probe.ipv4, probe.ipv6)):
             result = 'incomplete'
         else:
             result = 'unreachable'
         checks[role] = result
     for role in ('exit', 'identity'):
-        if (role in checks and checks.get(upstream(reports, role)) != 'ok'
-                and checks[role] not in ('ok', 'dns')):
+        if (role in checks and checks.get(upstream(reports, role)) not in ('ok', 'ok-ipv4')
+                and checks[role] not in ('ok', 'ok-ipv4', 'dns')):
             checks[role] = 'upstream'
     return checks
 
@@ -183,8 +193,10 @@ def candidates(routing, catalog, selected, role, excluded):
         for identifier in choices:
             reserved.update(endpoints(identifier))
     def eligible(item):
-        return item['source'] == original['source'] and item.get('location') == original['location']
-    for identity, item in items.items():
+        return (item['source'] == original['source'] and item.get('location')
+                and item['location']['country'] == original['location']['country'])
+    # Preserve catalog order inside each tier. Manual reserves remain last.
+    for identity, item in sorted(items.items(), key=lambda pair: pair[1].get('location') != original['location']):
         if not eligible(item):
             continue
         peers = endpoints(identity)
@@ -198,9 +210,12 @@ def candidates(routing, catalog, selected, role, excluded):
             yield identity
 
 
+def current_core():
+    return Path('/sys/fs/cgroup/system.slice/mihomo.service/cgroup.procs').read_text().strip()
+
+
 def current_stamp(authorization):
-    return [authorization.entry_stamp(),
-            Path('/sys/fs/cgroup/system.slice/mihomo.service/cgroup.procs').read_text().strip()]
+    return [authorization.entry_stamp(), current_core()]
 
 
 def confirmation():
@@ -256,13 +271,24 @@ class Watch:
         self.epoch = self.stamp = None
         self.excluded = {key: set() for key in ROLES}
 
-    def report(self, record, result, role=None):
+    def report(self, record, result, role=None, *, delay=None):
         info = (record['routing_epoch'], result, role)
         if info != getattr(self, 'last_report', None):
             print('chain observation', *info, flush=True)
             self.last_report = info
-        self.routing.atomic(self.state / 'chain-watch.json', dict(
-            routing_epoch=record['routing_epoch'], result=result, role=role))
+        report = dict(routing_epoch=record['routing_epoch'], result=result, role=role, at=int(time.time()))
+        if delay:
+            report['next_retry'] = report['at'] + delay
+        self.routing.atomic(self.state / 'chain-watch.json', report)
+
+    def defer(self, record, result, role=None, *, retry=False):
+        """Defer expensive observations, but allow a bounded in-place retry in C."""
+        self.delay = min(300, max(30, 2 * self.delay))
+        self.next_sample = clock() + self.delay
+        self.retry_allowed = retry
+        self.report(record, result, role, delay=self.delay)
+        if retry:
+            self.retry_current(record)
 
     def diagnose(self, record, phase, checks, city_issues=None):
         epoch = record['routing_epoch']
@@ -278,7 +304,7 @@ class Watch:
         self.routing.atomic(self.state / 'chain-checks.json', report)
         if phase == 'baseline':
             return
-        failed = [role for role in checks if checks[role] not in ('ok', 'upstream', 'incomplete')]
+        failed = [role for role in checks if checks[role] not in ('ok', 'ok-ipv4', 'upstream', 'incomplete')]
         role = failed[0] if len(failed) == 1 else 'unknown'
         if changed:
             print(f'chain diagnosis epoch={epoch} role={role} ' +
@@ -291,18 +317,30 @@ class Watch:
         self.epoch, self.stamp = record['routing_epoch'], stamp
         self.reference, self.cursor = {}, {}
         self.last_probes = {}
-        self.until = self.next_sample = self.failures = 0
-        self.next_diagnostic_probe = 0
+        self.until = self.next_sample = self.failures = self.delay = 0
+        self.activity, self.retry_allowed = None, False
         self.selected = record['chain']
-        self.cities = self.chain.baselines(self.settings, self.selected)
+        saved = self.chain.baseline_records(self.settings, self.selected)
+        self.cities = {role: item['location'] for role, item in saved.items()}
+        # Older records always required both families.
+        self.ipv4_only = {role for role, item in saved.items() if item.get('ipv4_only') is True}
 
-    def remember(self, cities):
+    def remember(self, cities, samples):
         for role, city in cities.items():
-            if city and role not in self.cities and role not in self.selected.get('anchors', {}):
+            if not city:
+                continue
+            if role not in self.cities and role not in self.selected.get('anchors', {}):
                 self.cities[role] = city
+                if not samples[role][1]:
+                    self.ipv4_only.add(role)
+            if samples[role][1] and self.matches(role, city):
+                self.ipv4_only.discard(role)
         self.routing.atomic(self.state / 'chain-cities.json', {
-            role: dict(node=self.chain.anchor(self.selected, role), location=city)
+            role: dict(node=self.chain.anchor(self.selected, role), location=city, ipv4_only=role in self.ipv4_only)
             for role, city in self.cities.items()}, 0o600)
+
+    def matches(self, role, city):
+        return bool(city and role in self.cities and city['country'] == self.cities[role]['country'])
 
     def probe_status(self, phase, role, probe, places):
         previous = self.reference.get(role)
@@ -341,12 +379,23 @@ class Watch:
         # tick already owns operator.lock. Don't interrupt a manual preview.
         with (state / 'exit-probe.lock').open('a') as job:
             fcntl.flock(job, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with self.routing.transition_locks(self.settings):
+            with self.routing.transition_locks(self.settings, blocking=False):
                 health = self.routing.read(state / 'health.json')
-                if (health.get('ok') is not False or health.get('reason') != 'node'
+                # A broken chain can alternate between mixed HTTP and DNS
+                # failures. Unrelated DNS errors and rejected credentials do
+                # not justify recycling guests.
+                failed = (health.get('reason'), health.get('failure_stage'))
+                if failed != ('node', 'leaf-unavailable') and not (
+                        record.get('chain') and failed == ('dns', 'validator-dns')
+                        and 'mixed-request' in health.get('failure_stages', ())
+                        and health.get('managed_dns_ok') is False):
+                    return
+                if (health.get('ok') is not False or (state / 'status').read_text().strip() != 'blocked'
                         or health.get('failure_streak', 0) < 5
                         or not 0 <= clock() - health['monotonic_seconds'] <= 45
                         or health['routing_epoch'] != record['routing_epoch']
+                        or not health.get('core_stamp') or health['core_stamp'] != current_core()
+                        or record.get('chain') and not self.auth.chain_proof(record, health)
                         or self.routing.binding(self.settings) != record
                         or self.auth.speed_binding(state.parent) is None):
                     return
@@ -360,7 +409,34 @@ class Watch:
                                timeout=3, check=True, capture_output=True)
                 print('retry current route in C', record['routing_epoch'], len(units), flush=True)
 
+    def health_state(self, record, stamp):
+        mode = (self.state / 'status').read_text().strip()
+        health = self.routing.read(self.state / 'health.json')
+        if (not self.auth.chain_proof(record, health) or health.get('core_stamp') != stamp[1]
+                or health.get('routing_epoch') != self.epoch):
+            return
+        if mode == 'proxy':
+            if not health.get('ok') or not self.auth.lease_active(core_stamp=stamp[1]):
+                return
+            identity_ok = True
+            if self.selected['identity']:
+                try:
+                    identity = self.routing.read(self.state.parent / 'mihomo-identity-health/status.json')
+                    fields = ('boot_id', 'digest', 'authorization_epoch', 'core_stamp', 'entry_stamp', 'routing_epoch')
+                    identity_ok = (0 < identity['until'] - clock() <= 22
+                                   and all(identity.get(k) is not None and identity[k] == health.get(k) for k in fields))
+                except ERRORS:
+                    identity_ok = False
+            return mode, identity_ok
+        if mode == 'blocked' and health.get('ok') is False and health.get('failure_streak', 0) >= 2:
+            return mode, False
+
     def tick(self):
+        with (self.state / 'operator.lock').open('a') as operator:
+            fcntl.flock(operator, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return self.check(operator)
+
+    def check(self, operator):
         state, routing, settings = self.state, self.routing, self.settings
         if not (state / 'intent').exists() or (state / 'intent').read_text().strip() != 'proxy':
             self.epoch, self.reference = None, {}
@@ -389,36 +465,29 @@ class Watch:
             self.reset(record, stamp)
         if record['chain'] != self.selected:
             return
-        mode = (state / 'status').read_text().strip()
-        health = routing.read(state / 'health.json')
-        if (not self.auth.chain_proof(record, health) or health.get('core_stamp') != stamp[1]
-                or health.get('routing_epoch') != self.epoch):
+        activity = self.health_state(record, stamp)
+        if not activity:
             return
-        if mode == 'proxy':
-            if not health.get('ok') or not self.auth.lease_active(core_stamp=stamp[1]):
-                return
-            identity_ok = True
-            if self.selected['identity']:
-                try:
-                    identity = routing.read(state.parent / 'mihomo-identity-health/status.json')
-                    identity_ok = identity['routing_epoch'] == self.epoch and identity['until'] > clock()
-                except ERRORS:
-                    identity_ok = False
-            if identity_ok:
-                self.failures = 0
-                self.cursor.clear()
-                if clock() < self.next_sample:
-                    return
-        elif mode != 'blocked' or health.get('ok') or health.get('failure_streak', 0) < 2:
-            return
+        mode, identity_ok = activity
+        # A transition to C or an identity outage must cut short a healthy
+        # sampling interval. Alternating node/DNS errors in C are one outage.
+        if activity != self.activity:
+            self.activity = activity
+            self.delay = self.next_sample = 0
+            self.retry_allowed = False
+        if identity_ok:
+            self.failures = 0
+            self.cursor.clear()
         else:
-            identity_ok = False
-        if not identity_ok:
             self.failures += 1
             if self.failures < 2:
                 return
-            if (not self.reference or clock() >= self.until) and clock() < getattr(self, 'next_diagnostic_probe', 0):
-                return
+        if clock() < self.next_sample:
+            if self.retry_allowed:
+                self.retry_current(record)
+            return
+        if mode == 'blocked' and self.auth.speed_binding(state.parent) is None:
+            return
         sources = routing.read(settings['source_settings'])
         with (Path(sources['root']) / 'source.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -444,15 +513,25 @@ class Watch:
                 entry = nodes[path[upstream(path, key)]]
                 return observe(settings, self.chain, policy, entry,
                                None if key in ENTRIES else nodes[path[key]])
-            with ThreadPoolExecutor(max_workers=len(checks)) as workers:
-                reports = dict(zip(checks, workers.map(check, checks)))
-            addresses = (ip for report in reports.values() if report.sample for ip in report.sample[:2])
+            try:
+                with ThreadPoolExecutor(max_workers=len(checks)) as workers:
+                    reports = dict(zip(checks, workers.map(check, checks)))
+            except ERRORS:
+                # A local helper failure cannot identify a faulty hop.
+                self.defer(record, 'unavailable')
+                raise
+            addresses = (ip for report in reports.values() if report.sample for ip in report.sample[:2] if ip)
             places = self.chain.locations(settings, addresses)
             city_issues = {}
             for key, probe in reports.items():
                 samples[key] = probe.sample
                 cities[key], result = self.probe_status(phase, key, probe, places)
-                if result not in ('initial', 'match', 'skip'):
+                if probe.sample and not probe.sample[1] and key in self.cities and key not in self.ipv4_only:
+                    # A renewed or replacement path must keep every family
+                    # already verified for this role, including after restart.
+                    samples[key] = cities[key] = None
+                    reports[key] = probe._replace(sample=None)
+                if result not in ('initial', 'match', 'country-match', 'skip'):
                     city_issues[key] = result
             # City eligibility is separate from connectivity. A live path
             # can respond on both families without a usable recovery city.
@@ -461,25 +540,25 @@ class Watch:
 
         measure(self.selected, roles, 'baseline' if identity_ok else 'live')
         if identity_ok:
-            self.next_sample = clock() + 60
-            self.until = 0
             if not self.auth.lease_active(core_stamp=stamp[1]):
                 return
-            self.remember(cities)
+            self.remember(cities, samples)
+            # An incomplete refresh cannot extend the 15-minute reference.
+            # Conflicting or unknown geography revokes it immediately.
+            if any(samples[k] and not self.matches(k, cities[k]) for k in roles):
+                self.until = 0
             for key in roles:
                 if not samples[key]:
-                    self.report(record, 'unavailable', key)
-                    return
+                    return self.defer(record, 'unavailable', key)
                 if not cities[key] or not self.cities.get(key):
-                    self.report(record, 'unknown-city', key)
-                    return
-                if cities[key] != self.cities[key]:
-                    self.report(record, 'different', key)
-                    return
+                    return self.defer(record, 'unknown-city', key)
+                if not self.matches(key, cities[key]):
+                    return self.defer(record, 'different', key)
             self.reference = samples
             self.until = clock() + 900
             self.next_sample = clock() + 300
-            self.report(record, 'ready')
+            self.delay = 0
+            self.report(record, 'ready-ipv4' if self.ipv4_only else 'ready')
             return
 
         if mode == 'proxy':
@@ -487,27 +566,28 @@ class Watch:
         else:
             role = 'entry' if samples['entry'] is None else 'exit'
         if not self.reference or clock() >= self.until:
-            self.next_diagnostic_probe = clock() + 30
-            self.report(record, 'unobserved', role if samples[role] is None else None)
-            self.retry_current(record)
-            return
+            return self.defer(record, 'unobserved', role if samples[role] is None else None, retry=mode == 'blocked')
         if samples[role] is not None:
-            self.report(record, 'responsive' if cities[role] == self.cities[role] else 'different', role)
-            self.retry_current(record)
-            return
+            result = 'responsive' if self.matches(role, cities[role]) else 'different'
+            return self.defer(record, result, role, retry=mode == 'blocked')
         affected = [k for k in roles if k == role or upstream(self.selected, k) == role]
-        if any(cities[k] != self.cities[k] for k in roles if k not in affected):
-            self.report(record, 'different', role)
-            return
+        if any(not self.matches(k, cities[k]) for k in roles if k not in affected):
+            return self.defer(record, 'different', role, retry=mode == 'blocked')
         pool = list(candidates(routing, catalog, self.selected, role, self.excluded[role]))
         if not pool:
-            self.report(record, 'no-candidate', role)
-            self.retry_current(record)
+            return self.defer(record, 'no-candidate', role, retry=mode == 'blocked')
+        # Let waiting manual operations run before a second network probe.
+        # Each probe still owns the namespace and route for its full lifetime.
+        fcntl.flock(operator, fcntl.LOCK_UN)
+        time.sleep(0)
+        fcntl.flock(operator, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if ((state / 'intent').read_text().strip() != 'proxy' or routing.binding(settings) != record
+                or current_stamp(self.auth) != stamp or self.health_state(record, stamp) != activity
+                or mode == 'blocked' and self.auth.speed_binding(state.parent) is None):
             return
-        # One trial per round releases the operator lock between attempts.
+        # One trial per round.
         # Every automatic candidate precedes every manually reserved node.
         index = self.cursor.get(role, 0) % len(pool)
-        self.cursor[role] = index + 1
         choice = pool[index]
         path = {key: self.selected[key] for key in roles}
         path[role] = choice
@@ -521,22 +601,26 @@ class Watch:
                 probe = routing.module(settings['exit_probe']['tool'], 'identity_preview')
                 candidate = nodes[choice]
                 addr = ipaddress.ip_address(candidate['server'])
-                with routing.transition_locks(settings):
+                with routing.transition_locks(settings, blocking=False):
                     if routing.binding(settings) != record or not self.auth.lease_active(core_stamp=stamp[1]):
                         return
                     probe.preview_lease(settings, self.chain, True, False,
                                         [(addr.version, str(addr), 'tcp', candidate['port'])], stack)
             # Prove every dependent exit through its own entry.
             measure(path, affected, phase)
+        self.cursor[role] = index + 1
         if clock() >= self.until:
-            self.report(record, 'unobserved', role)
-            return
-        if not all(samples.values()) or cities != self.cities:
-            self.report(record, 'different' if all(samples.values()) else 'unavailable', role)
+            return self.defer(record, 'unobserved', role, retry=mode == 'blocked')
+        if not all(samples.values()) or not all(self.matches(k, cities[k]) for k in roles):
+            result = 'different' if all(samples.values()) else 'unavailable'
+            if index + 1 == len(pool):
+                # Recycling the guests discards the live reference. Give
+                # transient candidate failures a second pass before doing so.
+                return self.defer(record, result, role, retry=mode == 'blocked' and self.delay > 0)
+            self.report(record, result, role)
             return
         request = dict(action='on', binding=public['binding'], **path)
-        # Cities must match the original selection. For this specific trial
-        # also bind the exact new pair until the independent recheck in C.
+        # Also bind the exact address(es) until the independent recheck in C.
         proof = dict(chain=self.selected, epoch=self.epoch, mode=mode, stamp=stamp,
                      at=clock(), until=self.until, reference=samples)
         self.report(record, 'matched', role)
@@ -562,9 +646,7 @@ def run(settings, routing, control):
     while True:
         time.sleep(4)
         try:
-            with (watch.state / 'operator.lock').open('a') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                change = watch.tick()
+            change = watch.tick()
             if change:
                 apply(control, *change)
         except BlockingIOError:

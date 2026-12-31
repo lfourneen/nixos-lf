@@ -33,6 +33,15 @@ PASS = dict(verdict='pass', deny={}, warn={}, unknown={})
 DENY = dict(verdict='deny', deny={'node_identity': 1}, warn={}, unknown={})
 
 
+def approval_as_root(path):
+    info = path.stat(follow_symlinks=False)
+    if path.name == 'approval.json':
+        fields = list(info)
+        fields[4] = 0
+        return os.stat_result(fields)
+    return info
+
+
 class SourceRefreshTests(unittest.TestCase):
     def test_prepared_startup_rejects_a_replaced_generation(self):
         expected = stage.snapshot_digest(self.candidate)
@@ -329,22 +338,15 @@ class SourceRefreshTests(unittest.TestCase):
                              audit_settings=str(audit_settings))
         # Keep real file and permission checks; map only root ownership to the
         # unprivileged builder. The VM exercises actual root-owned approvals.
-        read, lstat = stage.read_input, Path.lstat
+        read = stage.read_input
         def owned_input(directory, relative, uid):
             return read(directory, relative, os.getuid() if uid == 0 else uid)
-        def owned_stat(path):
-            info = lstat(path)
-            if path.name == 'approval.json':
-                fields = list(info)
-                fields[4] = 0
-                return os.stat_result(fields)
-            return info
         def findings(settings, candidate, baseline):
             return audit.audit(audit.load(candidate / 'mihomo.yaml'),
                 audit.load(baseline / 'mihomo.yaml') if baseline else None, {'strict_semantics': True,
                     'protected_routes': {'account.example': 'proxy'}})
         for target, name, replacement in ((stage, 'read_input', owned_input),
-                (Path, 'lstat', owned_stat), (stage, 'run_audit', findings)):
+                (Path, 'lstat', approval_as_root), (stage, 'run_audit', findings)):
             context = patch.object(target, name, replacement)
             context.start()
             self.addCleanup(context.stop)
@@ -904,9 +906,13 @@ class SourceRoutingTests(unittest.TestCase):
         digest = stage.snapshot_digest(self.source / 'current')
         with patch.object(refresh, 'serving_catalog', return_value=None):
             self.assertEqual(self.apply_download(digest), 'exit-deferred')
+        self.assertEqual(stage.read_record(self.state / 'source-apply-status.json')['selection_issues'],
+                         dict.fromkeys(('lf-remote', 'MATCH'), 'selection-unconfirmed'))
         self.activate.assert_not_called()
         with patch.object(refresh, 'retain_choices', return_value=False):
             self.assertEqual(self.apply_download(digest), 'exit-deferred')
+        self.assertEqual(stage.read_record(self.state / 'source-apply-status.json')['selection_issues'],
+                         dict.fromkeys(('lf-remote', 'MATCH'), 'cache-unconfirmed'))
         self.activate.assert_not_called()
         self.activate.side_effect = lambda: self.assertEqual(self.launch(), digest)
         with patch.object(refresh, 'retain_choices', return_value=True) as save:
@@ -921,6 +927,8 @@ class SourceRoutingTests(unittest.TestCase):
         self.document['rules'].insert(0, 'DOMAIN,changed.example,DIRECT')
         digest = self.rename_download()
         self.assertEqual(self.apply_download(digest), 'exit-deferred')
+        self.assertEqual(stage.read_record(self.state / 'source-apply-status.json')['selection_issues'],
+                         {'MATCH': 'choice-missing'})
         self.activate.assert_not_called()
         self.assertEqual(self.launch(), self.old)
         self.assertEqual(stage.read_record(self.state / 'profile-refresh.json')['reason'],
@@ -934,11 +942,87 @@ class SourceRoutingTests(unittest.TestCase):
         window = self.state / 'authorize-window'
         window.write_text('automatic:' + digest)
         self.assertEqual(self.launch(), self.old)
-        self.assertEqual(stage.read_record(self.state / 'profile-refresh.json')['reason'],
-                         'operator authorization required')
+        record = stage.read_record(self.state / 'profile-refresh.json')
+        self.assertEqual(record['reason'], 'operator authorization required')
+        self.assertEqual(record['selection_issues'], dict.fromkeys(('lf-remote', 'MATCH'), 'members-changed'))
+        self.assertEqual(record['audit']['changed_nodes'], 0)
+        self.assertEqual(record['audit']['verdict'], 'pass')
         self.cold()
         window.write_text(digest)
         self.assertEqual(self.launch(), digest)
+
+    def test_only_confirmed_live_choices_can_revisit_a_cold_selection_pin(self):
+        self.settings['preserve_exits'] = True
+        self.serving_source()
+        self.document['proxy-groups'][0]['proxies'] = ['other', 'remote', 'DIRECT']
+        self.download()
+        digest = stage.snapshot_digest(self.source / 'current')
+        self.assertEqual(self.launch(), self.old)
+        record = stage.read_record(self.state / 'profile-refresh.json')
+        self.assertEqual(record['result'], 'fallback')
+        self.assertEqual(record['selection_issues'], {'MATCH': 'default-changed'})
+        self.assertEqual(record['audit']['changed_nodes'], 0)
+        self.assertEqual(record['audit']['verdict'], 'pass')
+        pin = self.state / 'profile-refresh-pin.json'
+        original = pin.read_bytes()
+        # An unrelated approval must not reenable the old candidate.
+        (self.source / 'approval.json').write_text('{}')
+        self.assertEqual(self.launch(), self.old)
+        self.assertEqual(pin.read_bytes(), original)
+        (self.source / 'approval.json').unlink()
+        for change in (dict(at=time.monotonic() - 91), dict(boot_id='another'),
+                       dict(candidate='a' * 64), dict(retained_baseline='b' * 64)):
+            permit = dict(candidate=digest, boot_id=self.boot, at=time.monotonic(), retained_baseline=self.old)
+            stage.atomic_record(self.state / 'source-activation.json', permit | change, mode=0o600)
+            self.assertEqual(self.launch(), self.old)
+            self.assertEqual(pin.read_bytes(), original)
+        with patch.object(refresh, 'retain_choices', return_value=False):
+            self.assertEqual(self.apply_download(digest), 'exit-deferred')
+        self.activate.assert_not_called()
+        self.assertEqual(pin.read_bytes(), original)
+        self.activate.side_effect = lambda: self.assertEqual(self.launch(), digest)
+        with patch.object(refresh, 'retain_choices', return_value=True) as retain:
+            self.assertEqual(self.apply_download(digest), 'verifying')
+            self.assertEqual(retain.call_args.args[-1], {'Choice': 'remote', 'lf-remote': 'other'})
+        self.assertEqual(stage.read_record(self.state / 'profile-refresh.json')['result'], 'verifying')
+        self.assertTrue((self.state / 'profile-refresh-verifying.json').is_file())
+        self.settle()
+        self.assertEqual(stage.read_record(self.state / 'profile-refresh.json')['result'], 'accepted')
+        self.assertFalse(pin.exists())
+
+    def test_live_rotation_of_an_unused_peer_and_selected_transport_needs_fresh_health(self):
+        self.settings.update(preserve_exits=True, audit_auto_approve=sorted(stage.AUTO_APPROVAL_CATEGORIES))
+        first = self.document['proxies'][0]
+        first.update(tls=True, username='fixture', password='initial')
+        self.document['proxies'].append(dict(first, name='spare', server='9.9.9.9'))
+        self.serving_source()
+        self.catalog['proxies']['lf-remote']['all'].insert(1, 'spare')
+        first.update(password='rotated', udp=False)
+        self.document['proxies'][1]['port'] = 8443
+        self.download()
+        digest = stage.snapshot_digest(self.source / 'current')
+        self.activate.side_effect = lambda: self.assertEqual(self.launch(), digest)
+        with patch.object(Path, 'lstat', approval_as_root), patch.object(refresh, 'retain_choices', return_value=True) as save:
+            self.assertEqual(self.apply_download(digest), 'verifying')
+            self.assertEqual(save.call_args.args[-1], {'lf-remote': 'other', 'Choice': 'remote'})
+        record = stage.read_record(self.state / 'profile-refresh.json')
+        self.assertEqual(record['result'], 'verifying')
+        self.assertEqual(record['audit']['auto_approval']['categories'],
+                         {'node_identity': 1, 'node_authentication': 1, 'node_transport': 1})
+        self.assertEqual(stage.read_record(self.state / 'profile-refresh-settled.json')['digest'], self.old)
+        self.settle()
+        self.assertEqual(stage.read_record(self.state / 'profile-refresh-settled.json')['digest'], digest)
+
+    def test_blocking_audit_result_takes_priority_over_cold_selection_failure(self):
+        self.settings['preserve_exits'] = True
+        self.serving_source()
+        self.document['hosts'] = {'blocked.example': '1.1.1.1'}
+        self.rename_download()
+        self.assertEqual(self.launch(), self.old)
+        record = stage.read_record(self.state / 'profile-refresh.json')
+        self.assertEqual(record['reason'], 'blocked by audit')
+        self.assertNotIn('selection_issues', record)
+        self.assertNotIn('selection', stage.read_record(self.state / 'profile-refresh-pin.json'))
 
     def test_live_exit_projection_accepts_auth_and_address_refresh_but_not_peer_replacement(self):
         self.serving_source()

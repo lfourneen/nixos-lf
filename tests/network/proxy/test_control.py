@@ -724,6 +724,18 @@ else:
         self.assertEqual(self.verify(), old)
         self.assertTrue((self.state / 'profile-refresh-pin.json').exists())
 
+    def test_exit_selection_audit_never_publishes_worker_names(self):
+        fields = dict(verdict='pass', warn={}, deny={}, unknown={}, changed_nodes=0)
+        for issues in ({'private-selector': 'choice-missing'}, {'MATCH': 'private-member'}):
+            stage.audit(self.state, 'fallback', 'auto', 'b' * 64, 'a' * 64,
+                        'operator authorization required', findings=dict(fields, selection_issues=issues))
+            record = self.record()
+            self.assertEqual(record['selection_issues'], dict.fromkeys(('lf-remote', 'MATCH'), 'selection-unconfirmed'))
+            self.assertNotIn('private-', json.dumps(record))
+        stage.audit(self.state, 'fallback', 'auto', 'b' * 64, 'a' * 64,
+                    'blocked by audit', findings=dict(fields, selection_issues={'MATCH': 'peer-changed'}))
+        self.assertNotIn('selection_issues', self.record())
+
     def test_audit_indeterminate_blocks_in_enforce(self):
         old = self.auto_baseline()
         self.enable_audit()
@@ -1021,6 +1033,33 @@ class HealthLeafTests(unittest.TestCase):
                       monotonic_seconds=time.clock_gettime(time.CLOCK_BOOTTIME))
         (runtime / 'health.json').write_text(json.dumps(record | changes))
 
+    def test_healthy_transition_does_not_wait_for_periodic_doh_sampling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            for mode in ('blocked', 'proxy'):
+                probe = self.blocked_probe(runtime)
+                (runtime / 'status').write_text(mode)
+                probe.settings.update(listener_check='listeners', socket='controller', curl='curl')
+                probe.initial_config = Mock(return_value={'mode': 'rule'})
+                probe.attempt_targets = Mock()
+                probe.observe_dns_leaf = Mock()
+                probe.observe_strict = Mock()
+                identity = hashlib.sha256(b'b').hexdigest()
+                probe.exit_identities.update(mixed=identity, TUN=identity)
+                probe.tun_test = Mock()
+                with (patch.object(health_probe, 'check_config', return_value='verified'),
+                      patch.object(subprocess, 'run', return_value=Mock(returncode=0)),
+                      patch.object(subprocess, 'Popen'), patch.object(time, 'sleep')):
+                    self.assertEqual(probe.run(), 'verified')
+                probe.attempt_targets.assert_called_once()
+                probe.tun_test.assert_called_once()
+                probe.real_dns.assert_called_once()
+                if mode == 'blocked':
+                    probe.observe_dns_leaf.assert_not_called()
+                    self.assertEqual(probe.diagnostics['dns_leaf_session'], 'unmeasured')
+                else:
+                    probe.observe_dns_leaf.assert_called_once()
+
     def test_cached_dns_answer_does_not_hide_a_dead_doh_session_in_c(self):
         with tempfile.TemporaryDirectory() as directory:
             runtime = Path(directory)
@@ -1099,6 +1138,98 @@ class HealthLeafTests(unittest.TestCase):
             self.assertEqual(self.trials(probe), [('lf-remote', 'c')])
             probe.target.assert_called_once_with(self.url, None, maximum=2.5)
             probe.tun_test.assert_called_once()
+
+    def test_cold_dns_compares_strict_candidates_but_only_a_full_later_proof_can_switch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            probe = self.blocked_probe(runtime, session=lambda leaf: 'ok' if leaf == 'c' else 'session-unavailable')
+            previous = dict(reason='dns', managed_dns_ok=False, failure_stage='validator-dns',
+                            failure_stages=['mixed-request', 'validator-dns'])
+            self.previous_failure(runtime, probe, **previous)
+            probe.dns_answer = Mock(return_value=False)
+            with self.assertRaises(health_probe.ProbeFailure) as failure:
+                probe.data_paths(None)
+            self.assertEqual(failure.exception.layer, 'dns')
+            self.assertEqual(self.trials(probe), [('lf-dns', 'c')])
+            self.assertEqual(probe.diagnostics['dns_recovery'], 'cold-validator')
+            self.assertEqual(probe.diagnostics['dns_candidates_ok'], 1)
+            self.assertEqual(probe.diagnostics['exit_check'], 'matched')
+            self.assertFalse(probe.diagnostics['managed_dns_ok'])
+            self.assertFalse(any('/health-delay?' in call.args[0] for call in probe.api.call_args_list))
+            self.assertIn('strict_recovery', probe.timings)
+            probe.tun_test.assert_not_called()
+
+            after = self.blocked_probe(runtime)
+            self.previous_failure(runtime, after, **previous)
+            after.data_paths(None)
+            self.assertEqual(self.trials(after), [('lf-remote', 'c')])
+            self.assertTrue(after.diagnostics['managed_dns_ok'])
+            after.tun_test.assert_called_once()
+            after.real_dns.assert_called_once()
+
+    def test_cold_recovery_overlaps_validator_and_larger_bounded_session_batch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            lookup, measuring = threading.Event(), threading.Event()
+            def session(name):
+                measuring.set()
+                self.assertTrue(lookup.wait(1))
+                return 'ok' if name == 'n2' else 'session-unavailable'
+            def answer(*args):
+                if lookup.is_set():
+                    return True
+                lookup.set()
+                self.assertTrue(measuring.wait(1))
+                return False
+            probe = self.blocked_probe(runtime, session=session)
+            probe.selector = Mock(return_value=('bad', [f'n{i}' for i in range(118)]))
+            probe.dns_answer = Mock(side_effect=answer)
+            self.assertEqual(probe.recover_dns(self.host), self.host)
+            self.assertEqual(self.trials(probe), [('lf-dns', 'n2')])
+            self.assertEqual(probe.diagnostics['dns_survey_tested'], 8)
+            self.assertEqual(probe.diagnostics['dns_survey_total'], 119)
+            self.assertEqual(probe.diagnostics['dns_recovery'], 'validated')
+            self.assertIn('session_sample', probe.timings)
+            self.assertIn('validator_dns', probe.timings)
+
+    def test_failed_sessions_expire_and_late_success_is_ranked_without_authorization(self):
+        with tempfile.TemporaryDirectory() as directory:
+            probe = self.blocked_probe(Path(directory))
+            probe.sessions = {'a': 'ok', 'b': 'session-unavailable'}
+            probe.session_ms = {'a': 2100}
+            self.assertEqual(probe.survey(['a', 'b'], update=True), ['a'])
+            probe.sessions.clear()
+            with patch.object(health_probe.time, 'clock_gettime',
+                              return_value=time.clock_gettime(time.CLOCK_BOOTTIME) + 61):
+                self.assertEqual(probe.survey(['a', 'b'], update=True), ['a'])
+                self.assertEqual(probe.diagnostics['dns_survey_tested'], 1)
+            self.assertFalse(self.trials(probe))
+
+    def test_incomplete_controller_sample_cannot_retire_a_leaf(self):
+        with tempfile.TemporaryDirectory() as directory:
+            probe = self.blocked_probe(Path(directory))
+            probe.settings['session_urls'].append('https://203.0.113.54/dns-query')
+            probe.api.side_effect = [dict(session='session-unavailable', reason='timeout'),
+                                     health_probe.ProbeFailure('obs', 'controller reply unavailable')]
+            probe.sample_sessions(['a'])
+            self.assertNotIn('a', probe.sessions)
+            self.assertEqual(probe.diagnostics['session_failures'], {})
+            probe.api.side_effect = [dict(session='session-unavailable', reason='private-name'),
+                                     dict(session='session-unavailable', reason='tls-certificate')]
+            probe.sample_sessions(['b'])
+            self.assertEqual(probe.diagnostics['session_failures'], {'tls-certificate': 1})
+
+    def test_current_city_ranks_first_among_country_matches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            probe = self.blocked_probe(Path(directory), live=('c', 'd'))
+            original = probe.api.side_effect
+            def compare(path, *args, **kwargs):
+                if kwargs.get('body', {}).get('action') == 'compare':
+                    return dict(exit='matched', same_city=kwargs['body']['name'] == 'd')
+                return original(path, *args, **kwargs)
+            probe.api.side_effect = compare
+            choice = probe.remote_alternative('b', ['c', 'd'], self.url, dict(path='/selection', token='v1'))
+            self.assertEqual(choice, 'd')
 
     def test_similar_labels_are_checked_first_but_cannot_authorize_an_exit(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1467,11 +1598,11 @@ class HealthLeafTests(unittest.TestCase):
 
     def test_validated_transport_can_warm_the_resolver_in_c_without_proving_b(self):
         with tempfile.TemporaryDirectory() as directory:
-            status = Path(directory) / 'status'
+            runtime = Path(directory)
+            status = runtime / 'status'
             for mode, action in (('blocked', 'commit'), ('proxy', 'rollback')):
+                probe = self.blocked_probe(runtime)
                 status.write_text(mode)
-                probe = self.probe(runtime=directory)
-                probe.routing = {'routing_requested': 'rules'}
                 probe.selector = Mock(return_value=('failed', ['transport-only']))
                 probe.sessions = {'failed': 'session-unavailable', 'transport-only': 'ok'}
                 probe.dns_answer = Mock(return_value=False)

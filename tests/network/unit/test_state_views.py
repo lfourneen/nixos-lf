@@ -167,6 +167,20 @@ class StateTests(unittest.TestCase):
         self.assertEqual(value['result'], 'retrying')
         self.assertFalse(state.subscription_health('/missing/profiles', now=1100, fetch=value)['update_failed'])
 
+    def test_authorization_deferral_is_separate_from_the_next_download(self):
+        issues = {'lf-remote': 'members-changed', 'MATCH': 'default-changed'}
+        self.write_refresh(result='fallback', reason='operator authorization required',
+                           selection_issues=issues)
+        record = state.profile_refresh(self.root, now=1100, boot=BOOT)
+        self.assertEqual(record['selection_issues'], issues)
+        for result, failed in (('downloaded', False), ('failed', True)):
+            health = state.subscription_health(self.profiles, record, now=1100, fetch=dict(result=result, at=1090))
+            self.assertEqual(health['update_failed'], failed)
+            self.assertEqual(health['last_accepted'], 1000)
+        self.write_refresh(result='fallback', reason='operator authorization required',
+                           selection_issues={'MATCH': 'private-member'})
+        self.assertNotIn('selection_issues', state.profile_refresh(self.root, now=1100, boot=BOOT))
+
     def test_leaf_history_is_bound_to_the_snapshot_and_never_promotes_old_success(self):
         directory = self.root / 'proxy-mode'
         current = dict(boot_id=BOOT, routing_epoch=2, routing_policy_digest='a' * 64, digest='b' * 64, ok=False)
@@ -193,6 +207,12 @@ class StateTests(unittest.TestCase):
             self.assertEqual(state.source_fetch(self.root, now=1100).get('application'), expected)
         status.write_text(json.dumps(dict(at=1000, boot_id=BOOT, result='submitted', decision='exit-deferred')))
         self.assertEqual(state.source_fetch(self.root, now=1100)['application'], 'exit-deferred')
+        for at, issues, expected in ((1000, {'MATCH': 'choice-missing'}, {'MATCH': 'choice-missing'}),
+                                     (999, {'MATCH': 'choice-missing'}, None),
+                                     (1000, {'private': 'choice-missing'}, None)):
+            status.write_text(json.dumps(dict(at=at, boot_id=BOOT, result='submitted', decision='exit-deferred',
+                                               selection_issues=issues)))
+            self.assertEqual(state.source_fetch(self.root, now=1100).get('selection_issues'), expected)
 
     def test_profile_vs_runtime_digest_reconciliation(self):
         (self.root / 'mihomo.yaml').write_text(

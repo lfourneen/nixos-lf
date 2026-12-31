@@ -2,7 +2,6 @@ package route
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/url"
 	"strconv"
@@ -14,7 +13,6 @@ import (
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	"github.com/metacubex/mihomo/component/lfguard"
 	C "github.com/metacubex/mihomo/constant"
-	"github.com/metacubex/mihomo/transport/socks5"
 	"github.com/metacubex/mihomo/tunnel"
 	"golang.org/x/sys/unix"
 )
@@ -94,7 +92,12 @@ func lfSessionCheck(w http.ResponseWriter, r *http.Request) {
 		lfRefuseDelay(w, r, http.StatusForbidden, "session check is not authorized")
 		return
 	}
-	target := r.URL.Query().Get("url")
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query) != 1 || len(query["url"]) != 1 {
+		lfRefuseDelay(w, r, http.StatusForbidden, "session check is not authorized")
+		return
+	}
+	target := query.Get("url")
 	ctx, allowed := lfguard.WithSessionCheck(r.Context(), target)
 	if !allowed {
 		lfRefuseDelay(w, r, http.StatusForbidden, "session check is not authorized")
@@ -107,17 +110,18 @@ func lfSessionCheck(w http.ResponseWriter, r *http.Request) {
 		lfRefuseDelay(w, r, http.StatusForbidden, "session check requires a remote leaf")
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, lfguard.HealthSessionTimeout)
 	defer cancel()
-	_, err := proxy.URLTest(ctx, target, nil)
-	result := "ok"
-	if err != nil {
-		result = "session-unavailable"
-		if errors.Is(err, socks5.ErrAuth) || err.Error() == "HTTP need auth" {
-			result = "node-auth"
-		}
+	_, err = proxy.URLTest(ctx, target, nil)
+	reason := lfguard.SessionFailure(ctx, err)
+	session := "session-unavailable"
+	switch reason {
+	case "":
+		session, reason = "ok", "ok"
+	case "node-auth":
+		session = reason
 	}
-	render.JSON(w, r, render.M{"session": result})
+	render.JSON(w, r, render.M{"session": session, "reason": reason})
 }
 
 // Intersect the requested selector with the actual remote leaf objects.
@@ -154,25 +158,6 @@ func lfRecoveryLeaves(proxy C.Proxy, remote C.Proxy) ([]C.Proxy, bool) {
 	return leaves, true
 }
 
-func lfRecoverySample(ctx context.Context, leaf C.Proxy) uint16 {
-	for i := 0; i < 2 && ctx.Err() == nil; i++ {
-		check, target := lfguard.RecoverySession(ctx, i)
-		if target == "" {
-			break
-		}
-		probe, cancel := context.WithTimeout(check, 1500*time.Millisecond)
-		delay, err := leaf.URLTest(probe, target, nil)
-		cancel()
-		if err == nil {
-			if delay == 0 {
-				return 1
-			}
-			return delay
-		}
-	}
-	return 0
-}
-
 func lfRecoveryDelay(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery != "" || !lfguard.ManagedDelay() || lfguard.SingleEgress() {
 		lfRefuseDelay(w, r, http.StatusForbidden, "recovery test not authorized")
@@ -191,8 +176,10 @@ func lfRecoveryDelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := ""
+	timeout := lfguard.SingleSessionTimeout
 	if batch {
 		key = "recovery"
+		timeout = lfguard.BatchSessionTimeout
 	}
 	release := lfReserveDelay(key)
 	if release == nil {
@@ -203,9 +190,10 @@ func lfRecoveryDelay(w http.ResponseWriter, r *http.Request) {
 	round, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	var workers sync.WaitGroup
-	results := make(map[string]uint16, len(leaves))
+	results := make(map[string]lfguard.HopSession, len(leaves))
 	work := make(chan C.Proxy, len(leaves))
 	for _, leaf := range leaves {
+		results[leaf.Name()] = lfguard.HopSession{Reason: "budget"}
 		work <- leaf
 	}
 	close(work)
@@ -216,12 +204,14 @@ func lfRecoveryDelay(w http.ResponseWriter, r *http.Request) {
 		go func() {
 			defer workers.Done()
 			for leaf := range work {
-				delay := lfRecoverySample(round, leaf)
-				if round.Err() != nil {
+				// Do not report a slow node when the queue used up the
+				// remaining round before both endpoints could be tried.
+				if deadline, _ := round.Deadline(); time.Until(deadline) < 2*timeout || round.Err() != nil {
 					return
 				}
+				sample := lfguard.MeasureRecoverySession(round, leaf, timeout)
 				lock.Lock()
-				results[leaf.Name()] = delay
+				results[leaf.Name()] = sample
 				lock.Unlock()
 			}
 		}()
@@ -232,7 +222,7 @@ func lfRecoveryDelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !batch {
-		render.JSON(w, r, render.M{"delay": results[proxy.Name()]})
+		render.JSON(w, r, results[proxy.Name()])
 		return
 	}
 	render.JSON(w, r, results)

@@ -3,6 +3,7 @@ package route
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/transport/socks5"
+	"github.com/metacubex/tls"
 )
 
 func TestLFManagedSpeedControllerRejectsDesktopAndVariableTargets(t *testing.T) {
@@ -256,12 +258,16 @@ func TestLFManagedSessionCheckRequiresRootAndReportsExplicitAuthenticationReject
 		err    error
 		status int
 		result string
+		reason string
 	}{
-		{false, target, nil, 403, ""},
-		{true, "https://203.0.113.53/other", nil, 403, ""},
-		{true, target, nil, 200, `"session":"ok"`},
-		{true, target, socks5.ErrAuth, 200, `"session":"node-auth"`},
-		{true, target, context.DeadlineExceeded, 200, `"session":"session-unavailable"`},
+		{false, target, nil, 403, "", ""},
+		{true, "https://203.0.113.53/other", nil, 403, "", ""},
+		{true, target, nil, 200, `"session":"ok"`, `"reason":"ok"`},
+		{true, target, socks5.ErrAuth, 200, `"session":"node-auth"`, `"reason":"node-auth"`},
+		{true, target, context.DeadlineExceeded, 200, `"session":"session-unavailable"`, `"reason":"timeout"`},
+		{true, target, errors.New("private peer"), 200, `"session":"session-unavailable"`, `"reason":"transport"`},
+		{true, target, &tls.CertificateVerificationError{Err: errors.New("private peer")},
+			200, `"session":"session-unavailable"`, `"reason":"tls-certificate"`},
 	} {
 		req, err := http.NewRequest(http.MethodGet, "/proxies/fixture/session?url="+url.QueryEscape(tt.url), nil)
 		if err != nil {
@@ -276,11 +282,42 @@ func TestLFManagedSessionCheckRequiresRootAndReportsExplicitAuthenticationReject
 		if status == 0 {
 			status = http.StatusOK
 		}
-		if status != tt.status || !strings.Contains(recorder.body.String(), tt.result) {
+		body := recorder.body.String()
+		if status != tt.status || !strings.Contains(body, tt.result) || !strings.Contains(body, tt.reason) || strings.Contains(body, "private") {
 			t.Fatalf("root=%t target=%q: code=%d body=%s", tt.root, tt.url, recorder.code, recorder.body.String())
 		}
 	}
-	if started.Load() != 3 {
+	if started.Load() != 5 {
+		t.Fatalf("started=%d", started.Load())
+	}
+}
+
+func TestLFManagedRecoverySessionReportsDoHFailuresSeparately(t *testing.T) {
+	const web = "https://probe.fixture/delay"
+	if err := lfguard.Configure(map[string]any{
+		"prefixes": []string{"10.0.0.0/8"}, "delay-test-url": web,
+		"require-protected-node-transport": true,
+	}, "https://203.0.113.53/dns-query", "https://203.0.113.54/dns-query"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lfguard.Configure(nil) })
+	var started atomic.Int32
+	leaf := lfDelayFixtureProxy{started: &started, err: context.DeadlineExceeded}
+	probe := func() lfguard.HopSession {
+		return lfguard.MeasureRecoverySession(context.Background(), leaf, lfguard.BatchSessionTimeout)
+	}
+	if sample := probe(); sample.Attempts != 2 || sample.Delay != 0 || sample.Primary != "timeout" || sample.Reason != "timeout" {
+		t.Fatal(sample)
+	}
+	leaf.err = socks5.ErrAuth
+	if sample := probe(); sample.Attempts != 1 || sample.Reason != "node-auth" {
+		t.Fatal(sample)
+	}
+	leaf.err = nil
+	if sample := probe(); sample.Attempts != 1 || sample.Delay <= 0 || sample.Reason != "" {
+		t.Fatal(sample)
+	}
+	if started.Load() != 4 {
 		t.Fatalf("started=%d", started.Load())
 	}
 }

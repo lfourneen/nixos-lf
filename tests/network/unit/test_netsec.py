@@ -3977,6 +3977,16 @@ class SubscriptionAndStatusTests(unittest.TestCase):
                 self.assertEqual(rows['Routing applied'], 'rules')
                 self.assertIn('UDP: not-probed', rows['Protocol coverage'])
 
+    def test_chain_status_uses_the_independent_identity_entry_when_selected(self):
+        status = module('status')
+        chain = dict(entry='a' * 64, exit='b' * 64, identity='c' * 64)
+        value = dict(mode='proxy', routing_schema=1, chain=chain, ready=True, identity_ready=True)
+        self.assertEqual(dict(status.rows(value))['Firefox Identity'], 'a' * 12 + ' → ' + 'c' * 12 + ' · verified')
+        chain['identity_entry'] = 'd' * 64
+        rows = dict(status.rows(value))
+        self.assertEqual(rows['Firefox Identity'], 'd' * 12 + ' → ' + 'c' * 12 + ' · verified')
+        self.assertEqual(rows['Active TCP chain'], 'a' * 12 + ' → ' + 'b' * 12)
+
     def test_probe_layers_explain_partial_failure_without_claiming_readiness(self):
         status = module('status')
         value = dict(mode='blocked', target='proxy', ready=False, observations={},
@@ -4070,6 +4080,21 @@ class SubscriptionAndStatusTests(unittest.TestCase):
         rows = dict(status.rows(value))
         self.assertEqual(rows['Content audit'], 'Auto-approved')
         self.assertNotIn('Approved changes', rows)
+
+    def test_status_reports_selection_deferral_separately_from_download(self):
+        status = module('status')
+        value = dict(mode='direct', target='direct',
+            source_fetch=dict(result='downloaded', at=1200),
+            profile_refresh=dict(policy='auto', result='fallback', reason='operator authorization required',
+                                 at=1100, snapshot_at=900, selection_issues={'lf-remote': 'default-changed'}))
+        rows = dict(status.rows(value))
+        self.assertIn('downloaded', rows['Subscription download'])
+        self.assertIn('operator authorization required', rows['Profile refresh'])
+        self.assertEqual(rows['Exit selection'], 'lf-remote default changed')
+        self.assertNotIn('Subscription update', rows)
+        value['source_fetch'].update(application='exit-deferred', selection_issues={'MATCH': 'choice-missing'})
+        rows = dict(status.rows(value))
+        self.assertIn('MATCH selected member absent', rows['Subscription download'])
 
     def test_ready_status_does_not_claim_publisher_signature_verification(self):
         status = module('status')

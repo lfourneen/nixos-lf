@@ -844,7 +844,7 @@ pkgs.testers.runNixOSTest {
         try:
             print(machine.succeed("python3 -u /etc/netsec-routing.py automatic-recovery", timeout=780))
         except Exception:
-            print(machine.execute("cat /run/proxy-mode/{state,routing,health,health-observations}.json /run/proxy-application-health/status.json; journalctl -u proxy-mode -u mihomo -u proxy-application-health --no-pager -n 55"))
+            print(machine.execute("cat /run/proxy-mode/{state,routing,health,health-observations,profile-refresh,source-fetch,source-apply-status}.json /run/proxy-application-health/status.json; journalctl -u proxy-mode -u mihomo -u proxy-application-health -u mihomo-source-apply --no-pager -n 55"))
             raise
     ''}
     ${pkgs.lib.optionalString (recoveryOnly && !automaticRecovery) ''

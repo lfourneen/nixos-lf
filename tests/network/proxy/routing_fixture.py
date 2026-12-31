@@ -237,7 +237,10 @@ def blocked_node_recovery():
     assert control('Recovered/recovery-delay?url=https://203.0.113.53/dns-query')[0] == 403
     assert control('DIRECT/recovery-delay')[0] == 403
     code, values = control('Choice/recovery-delay')
-    assert code == 200 and values.get('Recovered', 0) > 0 and values.get('Unavailable-18084') == 0, (code, values)
+    assert code == 200 and values['Recovered']['delay'] > 0, (code, values)
+    failed = values['Unavailable-18084']
+    assert not failed.get('delay') and failed['reason'] in ('timeout', 'transport'), failed
+    assert failed['attempts'] == 1, failed
     assert control('Recovered/recovery-delay')[1]['delay'] > 0
     assert status()['mode'] == 'blocked'
     request('domestic.fixture.example', allowed=False)
@@ -306,16 +309,36 @@ def automatic_recovery():
     wait(lambda: ':18084' in run('ip', 'netns', 'exec', 'outside', 'ss', '-lnt').stdout, timeout=20)
     started = time.time()
     different = Path('/run/netsec-different-exit')
-    different.touch()
-    run('systemctl', 'stop', 'control-node.service')
-    wait(lambda: status()['mode'] == 'blocked', timeout=105)
+    cold = Path('/run/netsec-validator-unavailable')
+    cold.touch()
+    try:
+        run('systemctl', 'stop', 'control-node.service')
+        wait(lambda: status()['mode'] == 'blocked', timeout=105)
+
+        def independent_comparison():
+            sample = json.loads(health.read_text())
+            return (sample.get('managed_dns_ok') is False and sample.get('failure_stage') == 'validator-dns'
+                    and sample.get('alternatives_ok') == 1 and sample.get('exit_check') == 'matched')
+
+        wait(independent_comparison, timeout=95)
+        history = json.loads((runtime / 'health-observations.json').read_text())
+        assert any(item.get('dns_recovery') == 'cold-validator' and item.get('dns_candidates_ok') == 1
+                   and not item['ok'] and not item['managed_dns_ok'] and item['duration_ms'] < 18000
+                   for item in history if item['at'] >= started), history
+        assert status()['mode'] == 'blocked' and not status()['authorization_lease']['active']
+        assert control('lf-dns') == 'Standby' and control('lf-remote') == control('Choice') == 'Fixture'
+        request('domestic.fixture.example', allowed=False)
+        print('C tested a strict alternative without authorizing traffic on a DoH session alone.', flush=True)
+        different.touch()
+    finally:
+        cold.unlink(missing_ok=True)
     wait(lambda: json.loads(health.read_text()).get('exit_check') == 'different', timeout=95)
     assert status()['mode'] == 'blocked'
     assert control('lf-dns') == 'Standby'
     assert control('Choice') == control('lf-remote') == 'Fixture'
     assert json.loads(health.read_text())['alternatives_ok'] == 1
     request('domestic.fixture.example', allowed=False)
-    print('A responsive node in a different city could only carry DNS.', flush=True)
+    print('A responsive node in another country could only carry DNS.', flush=True)
     Path('/run/netsec-new-exit').touch()
     different.unlink()
     wait(lambda: status()['mode'] == 'proxy', timeout=120)
@@ -346,7 +369,70 @@ def automatic_recovery():
     assert json.loads(health.read_text())['core_stamp'] == stamp
     assert all(control(group) == 'Standby' for group in groups)
     print('Manual recovery passed without changing DNS or restarting the core.', flush=True)
+    guarded_refresh(runtime, control)
     run('proxy-control', 'off')
+
+
+def guarded_refresh(runtime, control):
+    """Keep live choices through a queued rotation and a failed health check."""
+    fixture = runpy.run_path('/etc/netsec-managed.py')
+    stage = fixture['stage_tool']()
+    marker = Path('/run/managed-source-rotation')
+    report = runtime / 'profile-refresh.json'
+    settled = Path('/var/lib/mihomo-source/selected/approved/rules/settled.json')
+    authority = runtime / 'authorized-config'
+    original = authority.read_text().strip()
+
+    def update(change, decision):
+        wait(lambda: not (runtime / 'source-apply.json').exists()
+             and stage.read_record(runtime / 'health.json').get('ok') is True)
+        marker.write_text(change)
+        start = time.time()
+        run('systemctl', 'start', 'mihomo-source-refresh.service')
+        fixture['advance_refresh_window'](runtime, stage)
+        path = runtime / 'source-apply-status.json'
+        wait(lambda: stage.read_record(path).get('at', 0) >= start
+             and stage.read_record(path).get('result') != 'pending', timeout=120)
+        result = stage.read_record(path)
+        assert result.get('decision') == decision, result
+        return result
+
+    def confirmed(digest):
+        wait(lambda: status()['mode'] == 'proxy')
+        current = ready_proxy('rules')
+        assert current['authorization_lease']['active']
+        assert current['last_proxy_health']['ok']
+        assert stage.read_record(settled)['digest'] == authority.read_text().strip() == digest
+        assert control('Choice') == control('lf-remote') == 'Standby'
+
+    try:
+        result = update('selected', 'exit-deferred')
+        assert result['selection_issues'] == {'lf-remote': 'peer-changed', 'MATCH': 'peer-changed'}
+        assert status()['source_fetch']['selection_issues'] == result['selection_issues']
+        confirmed(original)
+
+        update('unselected', 'verifying')
+        candidate = stage.read_record(report)
+        assert candidate['result'] == 'verifying' and candidate['previous_digest'] == original, candidate
+        assert candidate['audit']['auto_approval']['categories'] == {'node_identity': 1}
+        rotated = candidate['digest']
+        assert rotated != original and stage.read_record(settled)['digest'] == original
+        wait(lambda: stage.read_record(report).get('result') == 'accepted')
+        confirmed(rotated)
+
+        update('bad-auth', 'verifying')
+        broken = stage.read_record(report)
+        assert broken['result'] == 'verifying' and broken['previous_digest'] == rotated, broken
+        assert broken['audit']['auto_approval']['categories'] == {'node_authentication': 1}
+        wait(lambda: status()['mode'] == 'blocked', timeout=20)
+        assert not status()['authorization_lease']['active']
+        request('domestic.fixture.example', allowed=False)
+        wait(lambda: stage.read_record(report).get('result') == 'rolled_back')
+        assert stage.read_record(runtime / 'profile-refresh-pin.json')['digest'] == broken['digest']
+        confirmed(rotated)
+        print('The live exits survived rotation and a health rollback. Only verified snapshots received B leases.', flush=True)
+    finally:
+        marker.unlink(missing_ok=True)
 
 
 def cached_recovery():
